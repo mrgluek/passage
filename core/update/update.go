@@ -25,10 +25,30 @@ import (
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
-// moreInformative keeps an earlier refusal over a later error that is not one:
-// a route that refused tells more than a way that timed out after it.
+// manifestError is a manifest that a source delivered but that does not
+// verify: it tells more than any refusal or timeout on another way.
+type manifestError struct{ err error }
+
+func (e *manifestError) Error() string { return e.err.Error() }
+func (e *manifestError) Unwrap() error { return e.err }
+
+// IsManifestError reports whether err holds a delivered manifest that failed
+// to verify.
+func IsManifestError(err error) bool {
+	var m *manifestError
+	return errors.As(err, &m)
+}
+
+// moreInformative keeps an earlier manifest error, then an earlier refusal,
+// over a later error that is not one: a route that refused tells more than a
+// way that timed out after it.
 func moreInformative(last, err error) error {
-	if last != nil && errors.Is(last, tunnel.ErrDestinationRefused) && !errors.Is(err, tunnel.ErrDestinationRefused) {
+	switch {
+	case IsManifestError(err):
+		return err
+	case last != nil && IsManifestError(last):
+		return last
+	case last != nil && errors.Is(last, tunnel.ErrDestinationRefused) && !errors.Is(err, tunnel.ErrDestinationRefused):
 		return last
 	}
 	return err
@@ -267,7 +287,7 @@ func (c *Client) manifest(ctx context.Context, source string) (Manifest, error) 
 			if err == nil {
 				return m, nil
 			}
-			last = moreInformative(last, err)
+			last = moreInformative(last, &manifestError{err})
 			continue
 		}
 		var failed *url.Error

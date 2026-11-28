@@ -426,3 +426,20 @@ func TestRefusalSurvivesLaterFailures(t *testing.T) {
 		t.Fatalf("download: %v", err)
 	}
 }
+
+func TestSignatureErrorSurvivesEarlierRefusal(t *testing.T) {
+	r, other := newRelease(t, "1.2.0", content(10)), newRelease(t, "1.2.0", content(10))
+	source := serve(t, r, nil)
+	refused := func(context.Context, string, string) (net.Conn, error) { return nil, tunnel.ErrDestinationRefused }
+	plain := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	timeout := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("timeout") }
+	for _, dials := range [][]Dial{{refused, plain}, {refused, plain, timeout}} {
+		c := &Client{Key: other.key, Sources: []string{source}, Dials: func() []Dial { return dials }}
+		_, err := c.Check(context.Background(), "1.1.0", "arm64")
+		if !IsManifestError(err) || !strings.Contains(err.Error(), "signature") {
+			t.Fatalf("%d ways: %v", len(dials), err)
+		}
+	}
+}
