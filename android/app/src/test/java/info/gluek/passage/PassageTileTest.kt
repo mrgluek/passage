@@ -25,12 +25,22 @@ class PassageTileTest {
     }
 
     @Test
-    fun tileStartOnlyForFreshLaunch() {
-        assertTrue(MainActivity.tileStartWanted(requested = true, recreated = false, active = false, hasLink = true))
-        assertFalse(MainActivity.tileStartWanted(requested = true, recreated = true, active = false, hasLink = true))
-        assertFalse(MainActivity.tileStartWanted(requested = false, recreated = false, active = false, hasLink = true))
-        assertFalse(MainActivity.tileStartWanted(requested = true, recreated = false, active = true, hasLink = true))
-        assertFalse(MainActivity.tileStartWanted(requested = true, recreated = false, active = false, hasLink = false))
+    fun tileFallbackStartsOnlyAStoppedConfiguredProxy() {
+        assertTrue(TileStartActivity.startWanted(active = false, hasLink = true))
+        assertFalse(TileStartActivity.startWanted(active = true, hasLink = true))
+        assertFalse(TileStartActivity.startWanted(active = false, hasLink = false))
+    }
+
+    // Another app must not be able to start the proxy: the entry that starts
+    // it is not exported, and the exported launcher reads no start request.
+    @Test
+    fun startEntryIsNotExported() {
+        val manifest = java.io.File("src/main/AndroidManifest.xml").readText()
+        fun activity(name: String) = Regex("<activity\\s[^>]*android:name=\"\\.$name\"[^>]*>", RegexOption.DOT_MATCHES_ALL).find(manifest)!!.value
+        assertTrue(activity("TileStartActivity").contains("android:exported=\"false\""))
+        assertFalse(activity("TileStartActivity").contains("intent-filter"))
+        val main = java.io.File("src/main/java/info/gluek/passage/MainActivity.kt").readText()
+        assertFalse(main.contains("start_proxy"))
     }
 
     @Test

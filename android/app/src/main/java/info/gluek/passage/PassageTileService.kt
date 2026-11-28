@@ -74,8 +74,7 @@ class PassageTileService : TileService() {
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openApp() {
-        val intent = Intent(this, MainActivity::class.java)
-            .addFlags(OPEN_APP_FLAGS).putExtra(MainActivity.EXTRA_START_PROXY, true)
+        val intent = Intent(this, TileStartActivity::class.java).addFlags(OPEN_APP_FLAGS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 4, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         } else {

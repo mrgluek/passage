@@ -67,11 +67,6 @@ class MainActivity : ThemedActivity() {
     private var testDialog: AlertDialog? = null
 
     companion object {
-        const val EXTRA_START_PROXY = "start_proxy"
-
-        /** The tile's request starts the proxy only for a fresh launch, never when the screen is re-created. */
-        fun tileStartWanted(requested: Boolean, recreated: Boolean, active: Boolean, hasLink: Boolean) =
-            requested && !recreated && !active && hasLink
     }
 
     private val poll = object : Runnable {
@@ -94,19 +89,7 @@ class MainActivity : ThemedActivity() {
         title = "${getString(R.string.app_name)} ${appVersion()}"
         // The proxy was on and is not now: an app update or the system
         // stopped it. Opening the app turns it back on.
-        if (settings.running && !PassageService.active) {
-            PassageService.start(this, "restore on app open")
-            intent?.removeExtra(EXTRA_START_PROXY)
-        } else {
-            startFromTile(intent, savedInstanceState != null)
-        }
-    }
-
-    /** The Quick Settings tile opens the app when the system refused its own start. */
-    private fun startFromTile(intent: Intent?, recreated: Boolean = false) {
-        val requested = intent?.getBooleanExtra(EXTRA_START_PROXY, false) == true
-        intent?.removeExtra(EXTRA_START_PROXY)
-        if (tileStartWanted(requested, recreated, PassageService.active, settings.hasLink)) PassageService.start(this, "tile")
+        if (settings.running && !PassageService.active) PassageService.start(this, "restore on app open")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -133,7 +116,6 @@ class MainActivity : ThemedActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyDebugOverrides(intent)
-        startFromTile(intent)
         showUpdate(intent)
         if (resumed) {
             cleanerKill = if (forcedKill) System.currentTimeMillis() else BackgroundHint.lastCleanerKill(this)
