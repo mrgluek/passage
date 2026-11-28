@@ -197,3 +197,90 @@ func TestAppStrategyOrder(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A write blocked on a peer that does not read must not hold up Close.
+func TestPartConnCloseDuringABlockedWrite(t *testing.T) {
+	c, _ := loopback(t)
+	pc := newPartConn(c, splitSNIPlan)
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		big := make([]byte, 1<<20)
+		for {
+			if _, err := pc.Write(big); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	closed := make(chan struct{})
+	go func() { pc.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close waits for the blocked write")
+	}
+	select {
+	case <-wrote:
+	case <-time.After(3 * time.Second):
+		t.Fatal("write still blocked after Close")
+	}
+}
+
+// blockingSender holds each part until release is closed.
+type blockingSender struct {
+	c       *net.TCPConn
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingSender) write(b []byte) (int, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return s.c.Write(b)
+}
+func (s *blockingSender) writeOOB(b []byte) (int, error) { return s.write(b) }
+func (s *blockingSender) lowTTL() (func(), error)        { return func() {}, nil }
+func (s *blockingSender) waitSent()                      {}
+
+// A write or a half-close that arrives while the timed flush is still sending
+// the first record waits for it: nothing passes the held-back bytes.
+func TestPartConnLaterDataWaitsForTheTimedFlush(t *testing.T) {
+	for _, closeWrite := range []bool{false, true} {
+		old := firstRecordWait
+		firstRecordWait = 10 * time.Millisecond
+		c, srv := loopback(t)
+		bs := &blockingSender{c, make(chan struct{}, 1), make(chan struct{})}
+		pc := &partConn{TCPConn: c, plan: splitSNIPlan, sender: bs}
+		rec := goHello(t, "www.example.org")
+		pc.Write(rec[:len(rec)-1])
+		<-bs.started // the timer's flush is sending
+		go func() {
+			if closeWrite {
+				pc.CloseWrite()
+			} else {
+				pc.Write(rec[len(rec)-1:])
+			}
+		}()
+		time.Sleep(50 * time.Millisecond)
+		close(bs.release)
+		got := make([]byte, len(rec))
+		srv.SetReadDeadline(time.Now().Add(time.Second))
+		_, err := io.ReadFull(srv, got[:len(rec)-1])
+		if !closeWrite && err == nil {
+			_, err = io.ReadFull(srv, got[len(rec)-1:])
+		}
+		if err != nil || !bytes.Equal(got[:len(rec)-1], rec[:len(rec)-1]) || !closeWrite && !bytes.Equal(got, rec) {
+			t.Fatalf("closeWrite=%v: out of order on the wire: %v", closeWrite, err)
+		}
+		if closeWrite {
+			if n, err := srv.Read(got); n != 0 || err != io.EOF {
+				t.Fatalf("after the record: %d bytes, %v", n, err)
+			}
+		}
+		firstRecordWait = old
+	}
+}

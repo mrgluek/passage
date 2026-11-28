@@ -66,6 +66,9 @@ class MainActivity : ThemedActivity() {
     private var networkTest: NetworkTest? = null
     private var testDialog: AlertDialog? = null
 
+    companion object {
+    }
+
     private val poll = object : Runnable {
         override fun run() {
             refresh()
@@ -86,9 +89,7 @@ class MainActivity : ThemedActivity() {
         title = "${getString(R.string.app_name)} ${appVersion()}"
         // The proxy was on and is not now: an app update or the system
         // stopped it. Opening the app turns it back on.
-        if (settings.running && !PassageService.active) {
-            PassageService.start(this, "restore on app open")
-        }
+        if (settings.running && !PassageService.active) PassageService.start(this, "restore on app open")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -550,7 +551,7 @@ class MainActivity : ThemedActivity() {
         secondary.visibility = if (active || !hasLink) View.VISIBLE else View.GONE
         secondary.setText(if (active) R.string.home_turn_off else R.string.home_turn_on)
         manualBox.visibility = if (settings.mode == "auto") View.GONE else View.VISIBLE
-        val notice = Subscriptions.decodeNotice(settings.routesNotice)
+        val notice = Subscriptions.decodeNotice(settings.routesNotice)?.takeUnless { it.stale(System.currentTimeMillis()) }
         routesNoticeBox.visibility = if (notice == null) View.GONE else View.VISIBLE
         if (notice != null) routesNotice.text = notice.clock()?.let {
             getString(R.string.sub_routes_timed, notice.added, notice.removed, it)

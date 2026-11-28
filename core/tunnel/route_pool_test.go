@@ -255,3 +255,18 @@ func TestSiteDialFailureLeavesPoolStateAlone(t *testing.T) {
 		t.Fatalf("app failure not recorded: %v %d", pool.failedUntil, failures)
 	}
 }
+
+func TestShortCooldownKeepsLongerOne(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &routePool{now: func() time.Time { return now }}
+	p.markFor(0, true, routeGoneCooldown)
+	now = now.Add(time.Second)
+	p.mark(0, true)
+	if left := p.failedUntil[0].Sub(now); left < routeGoneCooldown-time.Second {
+		t.Fatalf("cooldown cut to %v", left)
+	}
+	p.mark(0, false)
+	if _, ok := p.failedUntil[0]; ok {
+		t.Fatal("success must clear the cooldown")
+	}
+}

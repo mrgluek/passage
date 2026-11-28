@@ -71,6 +71,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Reached only by the tile's own intent. -->
+        <activity
+            android:name=".TileStartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <activity android:name=".DetailsActivity" android:exported="false"
             android:label="@string/details_title" android:parentActivityName=".MainActivity" />
 
@@ -91,6 +98,16 @@
                 android:value="Local SOCKS5 proxy on 127.0.0.1 that other apps on this device connect through" />
         </service>
 
+        <service
+            android:name=".PassageTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notification"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Sent only to this app, after it is updated. -->
         <receiver

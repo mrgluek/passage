@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -177,6 +178,12 @@ func TestDataProbeAsksAgainWhenTheServerCloses(t *testing.T) {
 				defer c.Close()
 				buf := make([]byte, 64<<10)
 				n, _ := c.Read(buf)
+				// Unread request bytes at close make Windows reset the
+				// connection and drop the reply: read them out first.
+				defer func() {
+					c.SetReadDeadline(time.Now().Add(2 * time.Second))
+					io.Copy(io.Discard, c)
+				}()
 				if strings.Contains(string(buf[:n]), "X-Pad") {
 					return // closes without an answer
 				}
