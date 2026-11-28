@@ -68,6 +68,10 @@ class MainActivity : ThemedActivity() {
 
     companion object {
         const val EXTRA_START_PROXY = "start_proxy"
+
+        /** The tile's request starts the proxy only for a fresh launch, never when the screen is re-created. */
+        fun tileStartWanted(requested: Boolean, recreated: Boolean, active: Boolean, hasLink: Boolean) =
+            requested && !recreated && !active && hasLink
     }
 
     private val poll = object : Runnable {
@@ -92,16 +96,17 @@ class MainActivity : ThemedActivity() {
         // stopped it. Opening the app turns it back on.
         if (settings.running && !PassageService.active) {
             PassageService.start(this, "restore on app open")
+            intent?.removeExtra(EXTRA_START_PROXY)
         } else {
-            startFromTile(intent)
+            startFromTile(intent, savedInstanceState != null)
         }
     }
 
     /** The Quick Settings tile opens the app when the system refused its own start. */
-    private fun startFromTile(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_START_PROXY, false) != true) return
-        intent.removeExtra(EXTRA_START_PROXY)
-        if (!PassageService.active && settings.hasLink) PassageService.start(this, "tile")
+    private fun startFromTile(intent: Intent?, recreated: Boolean = false) {
+        val requested = intent?.getBooleanExtra(EXTRA_START_PROXY, false) == true
+        intent?.removeExtra(EXTRA_START_PROXY)
+        if (tileStartWanted(requested, recreated, PassageService.active, settings.hasLink)) PassageService.start(this, "tile")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -23,6 +23,9 @@ class PassageTileService : TileService() {
             }
         }
 
+        /** Reaches MainActivity even when another Passage screen is on top of the task. */
+        const val OPEN_APP_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+
         /** Without a link or routes there is nothing to start, so the tile is unavailable while off. */
         fun state(active: Boolean, hasLink: Boolean): Int = when {
             active -> Tile.STATE_ACTIVE
@@ -72,7 +75,7 @@ class PassageTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openApp() {
         val intent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(MainActivity.EXTRA_START_PROXY, true)
+            .addFlags(OPEN_APP_FLAGS).putExtra(MainActivity.EXTRA_START_PROXY, true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 4, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         } else {

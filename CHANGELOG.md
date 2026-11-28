@@ -28,7 +28,8 @@
   and one refused or timed-out dial no longer reports "no route" while another
   route is up. A refusal by an exit's address policy does not count against a
   group, and a failure within a minute of a success does not change the
-  status.
+  status. With the mode off or a route pinned, another route that is up no
+  longer makes the status say it works.
 - Desktop, Windows: with WSL installed, the system proxy switch notes that WSL
   asks to restart after the change.
 - Also from 0.9.9: the desktop network test checks the listed sites, takes up
