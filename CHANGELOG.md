@@ -11,8 +11,8 @@
 - Android: fewer router restarts on a mobile network. Network callbacks are
   coalesced, and late updates of the same network wait at least 10 seconds
   after a restart; a different network still restarts after 3 seconds.
-- Telegram addresses on port 80 are no longer tried through the tunnel, where
-  they are always refused.
+- The tunnel's warm-up and confirmation probes no longer try Telegram addresses
+  on port 80, where they are always refused.
 - Desktop: the update error no longer says "selected route" when no route was
   selected, and keeps a route's refusal when the other ways then fail.
 - Desktop, Windows: the WSL restart note shows only with a WSL 2 distribution
