@@ -155,6 +155,9 @@ func freshNetworkFailure(code string, lastOK, now int64) bool {
 	return lastOK > 0 && networkFailure(code) && now-lastOK < 24*3600
 }
 
+// sharedText says how many routes another subscription provides instead.
+func (a *App) sharedText(n int) string { return a.t.quantity("sub_shared", int64(n), n) }
+
 func refreshResult(t tr, before, after tunnel.Subscription) string {
 	if msg := subscriptionFailure(t, after.LastError); msg != "" {
 		return t.f("sub_failed", msg)
@@ -179,6 +182,9 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 	for _, sub := range a.linkCfg.Subscriptions {
 		detail := a.t.quantity("sub_detail", int64(len(sub.RouteIDs)), sub.Revision, len(sub.RouteIDs))
 		status := subscriptionFailure(a.t, sub.LastError)
+		if n := tunnel.SharedRoutes(a.linkCfg, sub.ID); n > 0 && sub.LastError == "collision" {
+			status = a.sharedText(n)
+		}
 		age := ""
 		if sub.LastOK > 0 {
 			mins := max(int64(0), (time.Now().Unix()-sub.LastOK)/60)
@@ -287,6 +293,9 @@ func (a *App) refreshSubscriptionsLocked(id string, initial bool) error {
 			for _, before := range cfg.Subscriptions {
 				if before.ID == after.ID {
 					a.subscriptionResults[after.ID] = refreshResult(a.t, before, after)
+					if n := tunnel.SharedRoutes(out.Config, after.ID); n > 0 && after.LastError == "collision" {
+						a.subscriptionResults[after.ID] = a.sharedText(n)
+					}
 				}
 			}
 		}

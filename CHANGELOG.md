@@ -6,6 +6,8 @@
   tunnel, never directly.
 - Desktop: the report can be saved as a text file in Downloads, with the recent
   log, instead of only copied.
+- Subscriptions that share routes: removing one hands its routes to the others
+  right away, and Settings says how many routes another subscription provides.
 
 ## 0.9.10
 

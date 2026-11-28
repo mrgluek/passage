@@ -94,6 +94,8 @@ object Subscriptions {
         val error = errorResource(code)
         val last = sub.optLong("last_ok")
         val fresh = freshNetworkFailure(code, last, now)
+        val shared = sub.optInt("shared")
+        if (code == "collision" && shared > 0) return heading + "\n" + context.resources.getQuantityString(R.plurals.sub_shared, shared, shared)
         if (error != null && !fresh) return heading + "\n" + context.getString(error)
         if (last <= 0) return heading
         val minutes = ((now - last).coerceAtLeast(0) / 60)

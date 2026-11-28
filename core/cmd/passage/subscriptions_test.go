@@ -527,3 +527,18 @@ func TestLegacyNoticeClearedOnStart(t *testing.T) {
 		t.Fatal("three-day-old notice shown")
 	}
 }
+
+func TestSubscriptionRowSaysRoutesAreShared(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		cfg := tunnel.Config{Subscriptions: []tunnel.Subscription{
+			{ID: "owner", Name: "Owner", Revision: 1, RouteIDs: []string{"one", "two"}},
+			{ID: "other", Name: "Other", Revision: 1, LastError: "collision", Collided: []links.Route{{ID: "one"}, {ID: "two"}}},
+		}}
+		a := &App{t: tr(table(lang)), linkCfg: cfg}
+		rows := a.subscriptionRowsLocked()
+		want := a.sharedText(2)
+		if !strings.Contains(rows[1].Detail, want) || strings.Contains(rows[1].Detail, a.t.f("sub_error_collision")) || strings.Contains(rows[0].Detail, want) {
+			t.Fatal(lang, rows)
+		}
+	}
+}
