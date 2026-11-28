@@ -66,6 +66,8 @@ func siteFailStage(err error) string {
 		return "refused by exit"
 	case errors.Is(err, errSiteDoT):
 		return "dot"
+	case errors.Is(err, errSiteTunnelOnly):
+		return "tunnel off"
 	case err == nil:
 		return "no route"
 	case err.Error() == "all configured routes failed":
@@ -74,13 +76,6 @@ func siteFailStage(err error) string {
 		return "no route"
 	}
 	return transportStage(err)
-}
-
-func viaName(tunnel bool) string {
-	if tunnel {
-		return "tunnel"
-	}
-	return "smart"
 }
 
 // failed records one failed site connection. what is the stage or event,

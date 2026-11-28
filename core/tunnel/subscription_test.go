@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	links "github.com/mrgluek/passage-link/link"
@@ -267,5 +268,88 @@ func TestSameRevisionReapplyAfterRestartIsUnchanged(t *testing.T) {
 	}
 	if !sameApplied(saved, again, 0) {
 		t.Fatal("a byte key reads back as a string and counts as a change")
+	}
+}
+
+func TestRemoveSubscriptionFreesSharedRoutes(t *testing.T) {
+	s, _, bundle := subFixture(t)
+	bundle.Routes = []links.Route{subRoute("one"), subRoute("two"), subRoute("three")}
+	a, b := s, s
+	a.ID = hex.EncodeToString(bytes.Repeat([]byte{3}, 16))
+	b.ID = hex.EncodeToString(bytes.Repeat([]byte{4}, 16))
+	bundleA, bundleB := bundle, bundle
+	bundleA.Sub, _ = hex.DecodeString(a.ID)
+	bundleB.Sub, _ = hex.DecodeString(b.ID)
+	cfg := Config{Subscriptions: []Subscription{a, b}}
+	cfg, err := ApplySubFile(cfg, a, bundleA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = ApplySubFile(cfg, b, bundleB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Subscriptions[1].RouteIDs) != 0 || SharedRoutes(cfg, b.ID) != 3 || SharedRoutes(cfg, a.ID) != 0 {
+		t.Fatalf("setup: %+v", cfg.Subscriptions)
+	}
+	got, err := RemoveSubscription(cfg, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := got.Subscriptions[0]
+	if len(got.Routes) != 3 || len(sub.RouteIDs) != 3 || sub.LastError != "" || len(sub.Collided) != 0 || SharedRoutes(got, b.ID) != 0 {
+		t.Fatalf("routes not taken: %+v", got)
+	}
+	// A route held by a manual entry stays blocked.
+	manual := cfg
+	manual.Subscriptions = slices.Clone(cfg.Subscriptions)
+	manual.Subscriptions[0].RouteIDs = []string{"two", "three"}
+	manual.Routes = []links.Route{subRoute("one"), subRoute("two"), subRoute("three")}
+	got, err = RemoveSubscription(manual, a.ID)
+	if err != nil || len(got.Subscriptions[0].RouteIDs) != 2 {
+		t.Fatalf("partial: %v %+v", err, got.Subscriptions)
+	}
+}
+
+func TestSubscriptionStatusCountsSharedRoutes(t *testing.T) {
+	s, _, bundle := subFixture(t)
+	other := s
+	other.ID = hex.EncodeToString(bytes.Repeat([]byte{4}, 16))
+	other.RouteIDs = []string{"one"}
+	cfg := Config{Subscriptions: []Subscription{s, other}, Routes: []links.Route{subRoute("one")}}
+	got, err := ApplySubFile(cfg, s, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := subscriptionStatuses(got)
+	if st[0].Shared != 1 || st[0].Routes != 0 || st[1].Shared != 0 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestReplacementBundleFreesRoutesForOtherSubscriptions(t *testing.T) {
+	s, _, bundle := subFixture(t)
+	bundle.Routes = []links.Route{subRoute("one"), subRoute("two"), subRoute("three")}
+	a, b := s, s
+	a.ID = hex.EncodeToString(bytes.Repeat([]byte{3}, 16))
+	b.ID = hex.EncodeToString(bytes.Repeat([]byte{4}, 16))
+	bundleA, bundleB := bundle, bundle
+	bundleA.Sub, _ = hex.DecodeString(a.ID)
+	bundleB.Sub, _ = hex.DecodeString(b.ID)
+	cfg, err := ApplySubFile(Config{Subscriptions: []Subscription{a, b}}, a, bundleA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = ApplySubFile(cfg, b, bundleB); err != nil {
+		t.Fatal(err)
+	}
+	bundleA.Revision++
+	bundleA.Routes = bundleA.Routes[:1]
+	cfg, err = ApplySubFile(cfg, cfg.Subscriptions[0], bundleA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Routes) != 3 || len(cfg.Subscriptions[1].RouteIDs) != 2 || SharedRoutes(cfg, b.ID) != 1 {
+		t.Fatalf("freed routes lost: %d routes, B %+v shared %d", len(cfg.Routes), cfg.Subscriptions[1].RouteIDs, SharedRoutes(cfg, b.ID))
 	}
 }

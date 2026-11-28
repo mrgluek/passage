@@ -682,8 +682,12 @@ func TestBrowserViewWSLNote(t *testing.T) {
 		t.Fatal("WSL detected off Windows")
 	}
 	for _, lang := range []string{"en", "ru"} {
-		if s := table(lang)["browser_wsl"]; s == "" {
+		s := table(lang)["browser_wsl"]
+		if s == "" {
 			t.Errorf("%s missing", lang)
+		}
+		if lang == "en" && (!strings.Contains(s, "integration") || !strings.Contains(s, "may ask")) {
+			t.Errorf("WSL note is unconditional: %q", s)
 		}
 	}
 }

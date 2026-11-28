@@ -46,9 +46,12 @@ type Subscription struct {
 	ETag       string   `json:"etag,omitempty"`
 	ETagSource string   `json:"etag_source,omitempty"`
 	RouteIDs   []string `json:"route_ids,omitempty"`
-	LastOK     int64    `json:"last_ok"`
-	LastTry    int64    `json:"last_try"`
-	LastError  string   `json:"last_error,omitempty"`
+	// Collided holds routes of the last applied file that another owner held,
+	// so they can be taken when that owner goes away.
+	Collided  []links.Route `json:"collided_routes,omitempty"`
+	LastOK    int64         `json:"last_ok"`
+	LastTry   int64         `json:"last_try"`
+	LastError string        `json:"last_error,omitempty"`
 }
 
 // DisplayName returns the subscription name as a single line of up to 64 characters.
@@ -77,6 +80,7 @@ type SubscriptionStatus struct {
 	Name      string                     `json:"name"`
 	Revision  uint64                     `json:"revision"`
 	Routes    int                        `json:"routes"`
+	Shared    int                        `json:"shared,omitempty"`
 	LastOK    int64                      `json:"last_ok"`
 	LastTry   int64                      `json:"last_try"`
 	LastError string                     `json:"last_error,omitempty"`
@@ -180,7 +184,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 		lastTry := sub.LastTry
 		sub = cfg.Subscriptions[index]
 		sub.LastTry = lastTry
-		sub.Closed, sub.Revision, sub.RouteIDs = true, bundle.Revision, nil
+		sub.Closed, sub.Revision, sub.RouteIDs, sub.Collided = true, bundle.Revision, nil, nil
 		sub.LastError, sub.LastOK = "", time.Now().Unix()
 		next.Subscriptions = slices.Insert(next.Subscriptions, index, sub)
 		return next.Normalize()
@@ -237,6 +241,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 		}
 	}
 	sub.RouteIDs = nil
+	sub.Collided = nil
 	sub.LastError = ""
 	for _, r := range bundle.Routes {
 		supported, _ := links.ValidateRoute(r)
@@ -245,6 +250,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 		}
 		if blocked[r.ID] {
 			sub.LastError = "collision"
+			sub.Collided = append(sub.Collided, r)
 			continue
 		}
 		routes = append(routes, r)
@@ -288,12 +294,12 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	if trustedAuthor && len(bundle.Updates) > 0 {
 		cfg.UpdateSources = slices.Clone(bundle.Updates)
 	}
-	return cfg.Normalize()
+	return claimFreed(cfg).Normalize()
 }
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 2
+const subscriptionSchema = 3
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -376,7 +382,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 func subscriptionStatuses(cfg Config) []SubscriptionStatus {
 	out := make([]SubscriptionStatus, 0, len(cfg.Subscriptions))
 	for _, s := range cfg.Subscriptions {
-		out = append(out, SubscriptionStatus{Closed: s.Closed, ID: s.ID[:min(8, len(s.ID))], Name: s.DisplayName(), Revision: s.Revision, Routes: len(s.RouteIDs), LastOK: s.LastOK, LastTry: s.LastTry, LastError: s.LastError, Sources: s.sourceStatuses()})
+		out = append(out, SubscriptionStatus{Closed: s.Closed, ID: s.ID[:min(8, len(s.ID))], Name: s.DisplayName(), Revision: s.Revision, Routes: len(s.RouteIDs), Shared: sharedRoutes(cfg, s), LastOK: s.LastOK, LastTry: s.LastTry, LastError: s.LastError, Sources: s.sourceStatuses()})
 	}
 	return out
 }
@@ -419,7 +425,66 @@ func RemoveSubscription(cfg Config, id string) (Config, error) {
 	for rid := range owned {
 		delete(cfg.RouteEdits, rid)
 	}
-	return cfg, nil
+	return claimFreed(cfg), nil
+}
+
+// claimFreed gives each subscription the routes of its stored file that no
+// one holds any more, in subscription order.
+func claimFreed(cfg Config) Config {
+	subs := slices.Clone(cfg.Subscriptions)
+	routes := slices.Clone(cfg.Routes)
+	changed := false
+	for i, sub := range subs {
+		if sub.Closed || len(sub.Collided) == 0 {
+			continue
+		}
+		var keep []links.Route
+		ids := slices.Clone(sub.RouteIDs)
+		for _, r := range sub.Collided {
+			if slices.ContainsFunc(routes, func(x links.Route) bool { return x.ID == r.ID }) {
+				keep = append(keep, r)
+				continue
+			}
+			routes = append(routes, r)
+			ids = append(ids, r.ID)
+			changed = true
+		}
+		if len(keep) == len(sub.Collided) {
+			continue
+		}
+		sub.Collided, sub.RouteIDs = keep, ids
+		if len(keep) == 0 && sub.LastError == "collision" {
+			sub.LastError = ""
+		}
+		subs[i] = sub
+	}
+	if changed {
+		cfg.Subscriptions, cfg.Routes = subs, links.Sorted(routes)
+	}
+	return cfg
+}
+
+// sharedRoutes counts routes of the subscription's file that another
+// subscription provides.
+func sharedRoutes(cfg Config, s Subscription) int {
+	n := 0
+	for _, r := range s.Collided {
+		if slices.ContainsFunc(cfg.Subscriptions, func(o Subscription) bool { return o.ID != s.ID && slices.Contains(o.RouteIDs, r.ID) }) {
+			n++
+		}
+	}
+	return n
+}
+
+// SharedRoutes is the number of routes of the subscription that another
+// subscription provides.
+func SharedRoutes(cfg Config, id string) int {
+	for _, s := range cfg.Subscriptions {
+		if s.ID == id {
+			return sharedRoutes(cfg, s)
+		}
+	}
+	return 0
 }
 
 func mergeSubscriptionSources(bundle, invite []string) []string {

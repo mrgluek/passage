@@ -125,7 +125,7 @@ func (t *Tunnel) Diagnose(ctx context.Context) Diagnosis {
 	for i, tg := range targets {
 		d.Rows[i] = DiagRow{Target: tg.addr, Kind: tg.kind, Results: make([]DiagResult, len(d.Ways))}
 		if tg.site != nil {
-			d.Rows[i].Site, d.Rows[i].Via = tg.site.num, viaName(tg.site.tunnel)
+			d.Rows[i].Site, d.Rows[i].Via = tg.site.num, tg.site.via()
 		}
 		check := func(col int, timeout time.Duration, f func(context.Context) error) {
 			wg.Add(1)
@@ -342,13 +342,13 @@ func (t *Tunnel) diagSite(ctx context.Context, row *DiagRow, e *siteEntry, pre s
 		}
 		ways := append([]strategy{{"direct", directDial}}, strategies...)
 		for col, s := range ways {
-			if s.dial == nil {
+			if s.dial == nil || e.only { // a tunnel-only site never uses these ways
 				res[col] = DiagResult{Skip: true}
 				continue
 			}
 			one(col, func(c context.Context) (int, error) { return probe(c, s.dial, addr, host) })
 		}
-		if otherName == "" {
+		if otherName == "" || e.only {
 			res[otherCol] = DiagResult{Skip: true}
 			return
 		}
@@ -458,8 +458,11 @@ func (t *Tunnel) diagPickSites(order []*siteEntry) (picked []*siteEntry, addrs m
 }
 
 // diagSiteAddr resolves a listed site for the test, with "www." when the
-// bare name has no address.
+// bare name has no address. A tunnel-only site is not resolved here.
 func (t *Tunnel) diagSiteAddr(e *siteEntry) (host, addr string, err error) {
+	if e.only { // the exit resolves it; the device never sees the name
+		return e.name, "", nil
+	}
 	ctx, cancel := context.WithTimeout(t.ctx, 2*pinnedDoTLimit)
 	defer cancel()
 	for _, h := range []string{e.name, "www." + e.name} {

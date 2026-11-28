@@ -86,7 +86,24 @@ object Subscriptions {
 
     fun isClosed(sub: JSONObject): Boolean = sub.optBoolean("closed")
 
-    fun detail(context: Context, sub: JSONObject, now: Long = System.currentTimeMillis() / 1000): String {
+    /**
+     * Routes of this subscription's file that another subscription provides: the router's
+     * count when it gave one, else counted from the saved rows (the router is stopped).
+     */
+    fun sharedRoutes(sub: JSONObject, all: List<JSONObject>): Int {
+        if (sub.has("shared")) return sub.optInt("shared")
+        val collided = sub.optJSONArray("collided_routes") ?: return 0
+        val others = all.filter { it.optString("id") != sub.optString("id") }
+        return (0 until collided.length()).count { i ->
+            val id = collided.optJSONObject(i)?.optString("id").orEmpty()
+            others.any { o ->
+                val ids = o.optJSONArray("route_ids")
+                ids != null && (0 until ids.length()).any { ids.optString(it) == id }
+            }
+        }
+    }
+
+    fun detail(context: Context, sub: JSONObject, now: Long = System.currentTimeMillis() / 1000, all: List<JSONObject> = emptyList()): String {
         if (isClosed(sub)) return context.getString(R.string.sub_closed)
         val count = if (sub.has("routes")) sub.optInt("routes") else sub.optJSONArray("route_ids")?.length() ?: 0
         val heading = context.resources.getQuantityString(R.plurals.sub_detail, count, sub.optLong("revision"), count)
@@ -94,6 +111,8 @@ object Subscriptions {
         val error = errorResource(code)
         val last = sub.optLong("last_ok")
         val fresh = freshNetworkFailure(code, last, now)
+        val shared = sharedRoutes(sub, all)
+        if (shared > 0) return heading + "\n" + context.resources.getQuantityString(R.plurals.sub_shared, shared, shared)
         if (error != null && !fresh) return heading + "\n" + context.getString(error)
         if (last <= 0) return heading
         val minutes = ((now - last).coerceAtLeast(0) / 60)

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.11
+
+- Desktop: a subscription can list browser sites that only ever go through the
+  tunnel, never directly.
+- Desktop: the report can be saved as a text file in Downloads, with the recent
+  log, instead of only copied.
+- Subscriptions that share routes: removing one hands its routes to the others
+  right away, and Settings says how many routes another subscription provides.
+- Android: fewer router restarts on a mobile network. Network callbacks are
+  coalesced, and late updates of the same network wait at least 10 seconds
+  after a restart; a different network still restarts after 3 seconds.
+- The tunnel's warm-up and confirmation probes no longer try Telegram addresses
+  on port 80, where they are always refused.
+- Desktop: the update error no longer says "selected route" when no route was
+  selected, and keeps a route's refusal when the other ways then fail.
+- Desktop, Windows: the WSL restart note shows only with a WSL 2 distribution
+  and says the restart may be asked.
+
 ## 0.9.10
 
 - Desktop: fewer freezes. Closing a connection no longer waits on a stalled

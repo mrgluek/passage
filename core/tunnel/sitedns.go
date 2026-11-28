@@ -23,6 +23,9 @@ const siteAddrMin = time.Second
 // errSiteDoT: DoT gave no answer for a listed site.
 var errSiteDoT = errors.New("DoT lookup failed")
 
+// errSiteTunnelOnly: a tunnel-only site while the tunnel is off or has no route.
+var errSiteTunnelOnly = errors.New("tunnel only: no tunnel")
+
 type siteAnswer struct {
 	addrs []string
 	err   error

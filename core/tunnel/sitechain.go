@@ -44,7 +44,7 @@ func (w siteWay) String() string {
 // siteNextWays are the ways to try after first, in order: the smart
 // strategies not failed lately (failed ones last), then the tunnel.
 func (t *Tunnel) siteNextWays(entry *siteEntry, first siteWay) []siteWay {
-	if first.route == RouteTunnel {
+	if first.route == RouteTunnel || entry.only {
 		return nil
 	}
 	t.mu.Lock()

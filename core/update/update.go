@@ -21,7 +21,38 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mrgluek/passage/core/tunnel"
 )
+
+// manifestError is a manifest that a source delivered but that does not
+// verify: it tells more than any refusal or timeout on another way.
+type manifestError struct{ err error }
+
+func (e *manifestError) Error() string { return e.err.Error() }
+func (e *manifestError) Unwrap() error { return e.err }
+
+// IsManifestError reports whether err holds a delivered manifest that failed
+// to verify.
+func IsManifestError(err error) bool {
+	var m *manifestError
+	return errors.As(err, &m)
+}
+
+// moreInformative keeps an earlier manifest error, then an earlier refusal,
+// over a later error that is not one: a route that refused tells more than a
+// way that timed out after it.
+func moreInformative(last, err error) error {
+	switch {
+	case IsManifestError(err):
+		return err
+	case last != nil && IsManifestError(last):
+		return last
+	case last != nil && errors.Is(last, tunnel.ErrDestinationRefused) && !errors.Is(err, tunnel.ErrDestinationRefused):
+		return last
+	}
+	return err
+}
 
 // Set by the release build.
 var (
@@ -256,14 +287,14 @@ func (c *Client) manifest(ctx context.Context, source string) (Manifest, error) 
 			if err == nil {
 				return m, nil
 			}
-			last = err
+			last = moreInformative(last, &manifestError{err})
 			continue
 		}
 		var failed *url.Error
 		if errors.As(err, &failed) {
 			err = failed.Err
 		}
-		last = err
+		last = moreInformative(last, err)
 		if ctx.Err() != nil {
 			break
 		}
@@ -333,7 +364,7 @@ func (c *Client) Download(ctx context.Context, offer *Offer, dest string, progre
 				used[source] = true
 			}
 			if err != nil {
-				last = err
+				last = moreInformative(last, err)
 				if n == 0 {
 					idle++
 					turn++

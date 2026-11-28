@@ -33,20 +33,25 @@ type BrowserStatus struct {
 }
 
 // buildPAC returns the proxy auto-config for the listed hosts. A stopped
-// proxy refuses the port at once, so the trailing DIRECT keeps browsers working.
-func buildPAC(hosts []string, port int) []byte {
+// proxy refuses the port at once, so the trailing DIRECT keeps browsers working,
+// except for the tunnel-only hosts: those never fall back to DIRECT.
+func buildPAC(hosts, only []string, port int) []byte {
 	var b strings.Builder
 	b.WriteString("function FindProxyForURL(url, host) {\n")
-	b.WriteString("  host = host.toLowerCase();\n  if (isPlainHostName(host)) return \"DIRECT\";\n  var sites = {")
+	b.WriteString("  host = host.toLowerCase().replace(/\\.+$/, \"\");\n  if (isPlainHostName(host)) return \"DIRECT\";\n  var sites = {")
 	for i, h := range hosts {
 		if i > 0 {
 			b.WriteString(",")
 		}
-		b.WriteString(strconv.Quote(h) + ":1")
+		v := 1
+		if slices.Contains(only, h) {
+			v = 2
+		}
+		b.WriteString(strconv.Quote(h) + ":" + strconv.Itoa(v))
 	}
 	b.WriteString("};\n")
 	addr := "127.0.0.1:" + strconv.Itoa(port)
-	fmt.Fprintf(&b, "  for (var d = host; ; ) {\n    if (sites[d] === 1) return \"SOCKS5 %s; SOCKS %s; DIRECT\";\n", addr, addr)
+	fmt.Fprintf(&b, "  for (var d = host; ; ) {\n    if (sites[d] === 2) return \"SOCKS5 %s; SOCKS %s\";\n    if (sites[d] === 1) return \"SOCKS5 %s; SOCKS %s; DIRECT\";\n", addr, addr, addr, addr)
 	b.WriteString("    var i = d.indexOf(\".\");\n    if (i < 0) break;\n    d = d.substring(i + 1);\n  }\n  return \"DIRECT\";\n}\n")
 	return []byte(b.String())
 }
@@ -79,7 +84,7 @@ func (t *Tunnel) startBrowser() {
 		return
 	}
 	t.browserLn = ln
-	t.pac = buildPAC(t.sites.hosts, ln.Addr().(*net.TCPAddr).Port)
+	t.pac = buildPAC(t.sites.hosts, t.sites.onlyHosts(), ln.Addr().(*net.TCPAddr).Port)
 	t.log.add("browser listener started: %d sites", len(t.sites.hosts))
 	t.wg.Add(2)
 	go t.serveBrowser(ln)
@@ -246,6 +251,13 @@ func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, st
 		} else {
 			good = append(good, r)
 		}
+	}
+	if entry.only {
+		// Only the tunnel, whatever failed before; without it the site fails.
+		if mode == ModeOff || ways[RouteTunnel].dial == nil {
+			return nil, RouteTunnel, "", nil, errSiteTunnelOnly
+		}
+		good, late = []Route{RouteTunnel}, nil
 	}
 	win, remembered := entry.winner(now)
 	if remembered && !slices.Contains(good, win.route) {

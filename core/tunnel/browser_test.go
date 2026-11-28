@@ -8,6 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -431,5 +434,47 @@ func TestBrowserPortRefusesOtherDestinationPorts(t *testing.T) {
 	rep := make([]byte, 10)
 	if _, err := io.ReadFull(c, rep); err != nil || rep[1] != repNotAllowed || d.Load() != 0 {
 		t.Fatalf("reply %v, dials %d, %v", rep, d.Load(), err)
+	}
+}
+
+func TestPACTunnelOnlyNeverFallsBackToDirect(t *testing.T) {
+	pac := string(buildPAC([]string{"a.example.org", "only.example.org"}, []string{"only.example.org"}, 1080))
+	if n := strings.Count(pac, "DIRECT"); n != 3 {
+		t.Fatalf("DIRECT appears %d times:\n%s", n, pac)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node")
+	}
+	script := `function isPlainHostName(h) { return h.indexOf(".") < 0; }
+` + pac + `
+var out = [];
+for (var h of process.argv.slice(2)) out.push(FindProxyForURL("http://" + h + "/", h));
+console.log(out.join("\n"));`
+	f := filepath.Join(t.TempDir(), "pac.js")
+	if err := os.WriteFile(f, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hosts := []string{"a.example.org", "a.example.org.", "x.only.example.org", "only.example.org.", "X.Only.Example.Org.", "other.example.net", "plain"}
+	out, err := exec.Command(node, append([]string{f}, hosts...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for i, h := range hosts {
+		switch h {
+		case "a.example.org", "a.example.org.":
+			if !strings.HasSuffix(got[i], "; DIRECT") || !strings.HasPrefix(got[i], "SOCKS5 ") {
+				t.Errorf("%s: %q", h, got[i])
+			}
+		case "x.only.example.org", "only.example.org.", "X.Only.Example.Org.":
+			if !strings.HasPrefix(got[i], "SOCKS5 ") || strings.Contains(got[i], "DIRECT") {
+				t.Errorf("%s: %q", h, got[i])
+			}
+		default:
+			if got[i] != "DIRECT" {
+				t.Errorf("%s: %q", h, got[i])
+			}
+		}
 	}
 }

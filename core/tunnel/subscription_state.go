@@ -131,6 +131,9 @@ func RestoreSubscriptionState(cfg Config, path string) (Config, error) {
 				if blocked[r.ID] {
 					if !trusted || otherOwned[r.ID] {
 						saved.LastError = "collision"
+						if !slices.ContainsFunc(saved.Collided, func(x links.Route) bool { return x.ID == r.ID }) {
+							saved.Collided = append(saved.Collided, r)
+						}
 						continue
 					}
 					routes = slices.DeleteFunc(routes, func(x links.Route) bool { return x.ID == r.ID })

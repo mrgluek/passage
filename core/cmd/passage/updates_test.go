@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -397,11 +400,55 @@ func TestCannotSkipWhileInstalling(t *testing.T) {
 
 func TestUpdateDetailSaysRouteRefused(t *testing.T) {
 	a, _ := testUpdateApp(t)
+	a.settings.Mode = "route:example"
 	err := errors.Join(errors.New("download failed"), tunnel.ErrDestinationRefused)
 	if got := a.updateDetail(err); got != a.t.f("update_refused") || strings.Contains(got, "destination") {
 		t.Fatalf("detail %q", got)
 	}
 	if got := a.updateDetail(errors.New("timeout")); got != "timeout" {
 		t.Fatalf("detail %q", got)
+	}
+}
+
+func TestUpdateDetailRefusalWordingPerMode(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	err := errors.Join(errors.New("download failed"), tunnel.ErrDestinationRefused)
+	for mode, key := range map[string]string{
+		tunnel.ModeAuto: "update_refused_routes", tunnel.ModeAlways: "update_refused_routes", "": "update_refused_routes",
+		"route:example": "update_refused", "soar": "update_refused",
+	} {
+		a.settings.Mode = mode
+		if got, want := a.updateDetail(err), a.t.f(key); got != want {
+			t.Errorf("mode %q: %q, want %q", mode, got, want)
+		}
+	}
+	if a.t.f("update_refused") == a.t.f("update_refused_routes") || strings.Contains(a.t.f("update_refused_routes"), "selected") {
+		t.Error("auto wording still names a selected route")
+	}
+}
+
+func TestUpdateDetailKeepsSignatureError(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	a.settings.Mode = tunnel.ModeAuto
+	_, priv, _ := ed25519.GenerateKey(nil)
+	other, _, _ := ed25519.GenerateKey(nil)
+	body, err := update.Sign(update.Manifest{Version: "9.9.9", Files: map[string]update.File{"x": {Name: "app.apk", Size: 1, SHA256: strings.Repeat("0", 64)}}}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(body) }))
+	defer srv.Close()
+	// One source is refused, another delivers a manifest that does not verify.
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "localhost:") {
+			return nil, tunnel.ErrDestinationRefused
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	c := &update.Client{Key: other, Sources: []string{"http://localhost:" + port, srv.URL}, Dials: func() []update.Dial { return []update.Dial{dial} }}
+	_, err = c.Check(context.Background(), "1.0.0", "x")
+	if err == nil || !strings.Contains(a.updateDetail(err), "signature") {
+		t.Fatalf("%v / %q", err, a.updateDetail(err))
 	}
 }

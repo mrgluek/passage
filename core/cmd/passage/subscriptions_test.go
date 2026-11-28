@@ -527,3 +527,34 @@ func TestLegacyNoticeClearedOnStart(t *testing.T) {
 		t.Fatal("three-day-old notice shown")
 	}
 }
+
+func TestSubscriptionRowSaysRoutesAreShared(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		cfg := tunnel.Config{Subscriptions: []tunnel.Subscription{
+			{ID: "owner", Name: "Owner", Revision: 1, RouteIDs: []string{"one", "two"}},
+			{ID: "other", Name: "Other", Revision: 1, LastError: "collision", Collided: []links.Route{{ID: "one"}, {ID: "two"}}},
+		}}
+		a := &App{t: tr(table(lang)), linkCfg: cfg}
+		rows := a.subscriptionRowsLocked()
+		want := a.sharedText(2)
+		if !strings.Contains(rows[1].Detail, want) || strings.Contains(rows[1].Detail, a.t.f("sub_error_collision")) || strings.Contains(rows[0].Detail, want) {
+			t.Fatal(lang, rows)
+		}
+	}
+}
+
+// A successful refresh clears the error, but the shared count stays.
+func TestSubscriptionRowShowsSharedRoutesAfterSuccess(t *testing.T) {
+	a := newSubscriptionTestApp(t, "en")
+	route := links.Route{ID: "shared-route"}
+	a.linkCfg.Subscriptions = []tunnel.Subscription{
+		{ID: "aaaa", Name: "A", RouteIDs: []string{route.ID}, LastOK: time.Now().Unix()},
+		{ID: "bbbb", Name: "B", Collided: []links.Route{route}, LastOK: time.Now().Unix(), LastError: "unchanged"},
+	}
+	a.mu.Lock()
+	rows := a.subscriptionRowsLocked()
+	a.mu.Unlock()
+	if !strings.Contains(rows[1].Detail, "provided by another subscription") || strings.Contains(rows[0].Detail, "provided by another") {
+		t.Fatalf("%q / %q", rows[0].Detail, rows[1].Detail)
+	}
+}
