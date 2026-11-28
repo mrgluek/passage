@@ -36,7 +36,11 @@ class NetCoalescerTest {
         c.restarted()
         now += 1_000
         assertEquals(3_000L, c.delayFor("b"))
+        // b's link properties: b has not restarted yet, a's restart does not hold it
         now += 1_000
-        assertEquals(8_000L, c.delayFor("b"))
+        assertEquals(3_000L, c.delayFor("b"))
+        c.restarted()
+        now += 1_000
+        assertEquals(9_000L, c.delayFor("b"))
     }
 }
