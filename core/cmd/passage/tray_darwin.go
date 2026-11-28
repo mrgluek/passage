@@ -59,7 +59,7 @@ func runDesktop(dir string, autostart bool) {
 			cancel()
 			// A stuck app must not keep Quit from working.
 			if !waitDone(done, quitWaitLimit) {
-				a.event("app quit: stop did not finish in %s", quitWaitLimit)
+				go a.event("app quit: stop did not finish in %s", quitWaitLimit) // the log may be stuck on a stalled disk
 			}
 		})
 	}
