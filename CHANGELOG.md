@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.11
+
+- Desktop: a subscription can list browser sites that only ever go through the
+  tunnel, never directly.
+
 ## 0.9.10
 
 - Desktop: fewer freezes. Closing a connection no longer waits on a stalled

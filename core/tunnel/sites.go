@@ -17,13 +17,18 @@ type SiteGroup = links.SiteGroup
 // siteBadFor is how long a route that failed or stalled for a site is tried last.
 const siteBadFor = 10 * time.Minute
 
-// cleanSites keeps the groups this release understands (smart, tunnel), drops
-// invalid hosts and gives every host one kind: a host in both kinds is a
-// tunnel host. The result has at most one group per kind, hosts sorted.
+// siteKinds are the group kinds this release understands, weakest first: a
+// host listed in several kinds keeps the last one, so tunnel-only beats tunnel
+// beats smart, and groups sort in this order.
+var siteKinds = []string{links.SiteViaSmart, links.SiteViaTunnel, links.SiteViaTunnelOnly}
+
+// cleanSites keeps the groups this release understands, drops invalid hosts
+// and gives every host one kind (see siteKinds). The result has at most one
+// group per kind, hosts sorted.
 func cleanSites(groups []SiteGroup) []SiteGroup {
 	kinds := map[string]string{}
 	for _, g := range groups {
-		if g.Via != links.SiteViaSmart && g.Via != links.SiteViaTunnel {
+		if !slices.Contains(siteKinds, g.Via) {
 			continue
 		}
 		for _, h := range g.Hosts {
@@ -31,13 +36,13 @@ func cleanSites(groups []SiteGroup) []SiteGroup {
 			if links.ValidateSiteHost(h) != nil {
 				continue
 			}
-			if kinds[h] != links.SiteViaTunnel {
+			if slices.Index(siteKinds, g.Via) > slices.Index(siteKinds, kinds[h]) {
 				kinds[h] = g.Via
 			}
 		}
 	}
 	var out []SiteGroup
-	for _, via := range []string{links.SiteViaSmart, links.SiteViaTunnel} {
+	for _, via := range siteKinds {
 		var hosts []string
 		for h, v := range kinds {
 			if v == via {
@@ -81,7 +86,7 @@ func (c Config) siteGroupsInOrder() []SiteGroup {
 }
 
 // numberSites gives each entry its place in the merged list, in the order
-// of the stored groups (a subscription's are smart, then tunnel, hosts
+// of the stored groups (a subscription's are smart, tunnel, then tunnel-only, hosts
 // sorted), counting each host once. Reports and logs name a
 // site by this number, which the subscription's author can map back and
 // nobody else can.
@@ -101,9 +106,20 @@ func (s *siteSet) numberSites(ordered []SiteGroup) {
 	}
 }
 
+// via names the entry's kind.
+func (e *siteEntry) via() string {
+	switch {
+	case e.only:
+		return links.SiteViaTunnelOnly
+	case e.tunnel:
+		return links.SiteViaTunnel
+	}
+	return links.SiteViaSmart
+}
+
 // label names the entry in reports and logs: "site #3 (smart)".
 func (e *siteEntry) label() string {
-	return "site #" + strconv.Itoa(e.num) + " (" + viaName(e.tunnel) + ")"
+	return "site #" + strconv.Itoa(e.num) + " (" + e.via() + ")"
 }
 
 // siteEntry is one listed host. The routes that failed for it are remembered
@@ -113,6 +129,7 @@ type siteEntry struct {
 	num    int    // 1-based place in the merged list, in stored order
 	group  int    // the subscription group the host is first listed in
 	tunnel bool
+	only   bool // tunnel-only: the tunnel is the only way, never direct or smart
 	mu     sync.Mutex
 	bad    [numRoutes]time.Time
 	// badStrategy: smart strategies that got no reply for this site lately.
@@ -237,7 +254,7 @@ func newSiteSet(groups []SiteGroup) *siteSet {
 	s := &siteSet{entries: map[string]*siteEntry{}}
 	for _, g := range cleanSites(groups) {
 		for _, h := range g.Hosts {
-			s.entries[h] = &siteEntry{name: h, tunnel: g.Via == links.SiteViaTunnel}
+			s.entries[h] = &siteEntry{name: h, tunnel: g.Via != links.SiteViaSmart, only: g.Via == links.SiteViaTunnelOnly}
 			s.hosts = append(s.hosts, h)
 		}
 	}

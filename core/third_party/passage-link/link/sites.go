@@ -22,11 +22,22 @@ type SiteGroup struct {
 const (
 	SiteViaSmart  = "smart"
 	SiteViaTunnel = "tunnel"
-	SiteViaRU     = "ru"
+	// SiteViaTunnelOnly hosts go only through the tunnel, never direct or
+	// through the smart strategies. Clients that predate it ignore the group.
+	SiteViaTunnelOnly = "tunnel-only"
+	SiteViaRU         = "ru"
 )
 
+func knownSiteVia(via string) bool {
+	switch via {
+	case SiteViaSmart, SiteViaTunnel, SiteViaTunnelOnly, SiteViaRU:
+		return true
+	}
+	return false
+}
+
 // ValidateSites checks the group limit and the groups of the kinds this
-// version knows (smart, tunnel, ru). A group of an unknown kind is ignored as
+// version knows (smart, tunnel, tunnel-only, ru). A group of an unknown kind is ignored as
 // a whole, hosts included, so a later format can never make this version
 // reject a subscription. Publishers use ValidateSitesStrict.
 func ValidateSites(groups []SiteGroup) error {
@@ -34,7 +45,7 @@ func ValidateSites(groups []SiteGroup) error {
 		return errors.New("too many site groups")
 	}
 	for _, g := range groups {
-		if g.Via != SiteViaSmart && g.Via != SiteViaTunnel && g.Via != SiteViaRU {
+		if !knownSiteVia(g.Via) {
 			continue
 		}
 		if len(g.Hosts) < 1 || len(g.Hosts) > MaxSiteHosts {
@@ -52,7 +63,7 @@ func ValidateSites(groups []SiteGroup) error {
 // ValidateSitesStrict is ValidateSites plus a check that every kind is known.
 func ValidateSitesStrict(groups []SiteGroup) error {
 	for _, g := range groups {
-		if g.Via != SiteViaSmart && g.Via != SiteViaTunnel && g.Via != SiteViaRU {
+		if !knownSiteVia(g.Via) {
 			return errors.New("unknown site group kind")
 		}
 	}

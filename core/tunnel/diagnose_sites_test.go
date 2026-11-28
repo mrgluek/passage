@@ -300,3 +300,48 @@ func TestSiteCountCountsHosts(t *testing.T) {
 		t.Fatalf("%d", n)
 	}
 }
+
+// A tunnel-only site is checked through the tunnel ways only.
+func TestNetworkTestChecksTunnelOnlySiteThroughTheTunnelOnly(t *testing.T) {
+	down := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("filtered") }
+	tt := newBrowserTunnel(t, []SiteGroup{{Via: "tunnel-only", Hosts: []string{"only.example.com"}}}, down, down)
+	tt.cfg.Canaries, tt.cfg.References = nil, []string{"ref.example.org:443"}
+	saved := diagTelegramDCs
+	diagTelegramDCs = nil
+	defer func() { diagTelegramDCs = saved }()
+	var direct, tunnelProbes, other atomic.Int32
+	tt.ways[RouteDirect] = way{echoDialer("d:", &direct), time.Second}
+	tt.ways[RouteTunnel] = way{echoDialer("t:", &tunnelProbes), time.Second}
+	tt.siteDataProbe = func(ctx context.Context, dial dialFunc, addr, sni string) (int, error) {
+		c, err := dial(ctx, "tcp", addr)
+		if err != nil {
+			return 0, err
+		}
+		c.Close()
+		return 64 << 10, nil
+	}
+	tt.siteOtherProbe = func(context.Context, dialFunc, string, string) error { other.Add(1); return nil }
+	d := tt.Diagnose(context.Background())
+	var row *DiagRow
+	for i := range d.Rows {
+		if d.Rows[i].Kind == "site" {
+			row = &d.Rows[i]
+		}
+	}
+	if row == nil || row.Via != "tunnel-only" || !strings.Contains(row.Target, "(tunnel-only)") {
+		t.Fatalf("%+v", d.Rows)
+	}
+	tunnelCol := slices.Index(d.Ways, "soar")
+	for col, r := range row.Results {
+		if col < tunnelCol || d.Ways[col] == diagOtherNameCol {
+			if !r.Skip {
+				t.Fatalf("%s column not skipped: %+v", d.Ways[col], r)
+			}
+		} else if r.Skip || !r.OK {
+			t.Fatalf("%s column: %+v", d.Ways[col], r)
+		}
+	}
+	if direct.Load() != 0 || other.Load() != 0 || tunnelProbes.Load() == 0 {
+		t.Fatalf("direct %d other %d tunnel %d", direct.Load(), other.Load(), tunnelProbes.Load())
+	}
+}

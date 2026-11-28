@@ -155,3 +155,23 @@ func TestUnknownKindGroupIsIgnoredWhole(t *testing.T) {
 		t.Fatal("bad host in a smart group accepted")
 	}
 }
+
+func TestTunnelOnlyKind(t *testing.T) {
+	b := sitesBundle()
+	b.Sites = []SiteGroup{{Via: "tunnel-only", Hosts: []string{"example.org", "a.example.net"}}}
+	if err := ValidateSitesStrict(b.Sites); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Encode(b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw, nil)
+	if err != nil || len(got.Bundle.Sites) != 1 || got.Bundle.Sites[0].Via != SiteViaTunnelOnly || len(got.Bundle.Sites[0].Hosts) != 2 {
+		t.Fatalf("round trip: %v %+v", err, got.Bundle.Sites)
+	}
+	b.Sites = []SiteGroup{{Via: "tunnel-only", Hosts: []string{"Not A Host"}}}
+	if _, err := Encode(b, nil); err == nil {
+		t.Fatal("bad host in a tunnel-only group accepted")
+	}
+}

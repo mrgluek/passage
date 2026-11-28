@@ -247,6 +247,13 @@ func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, st
 			good = append(good, r)
 		}
 	}
+	if entry.only {
+		// Only the tunnel, whatever failed before; without it the site fails.
+		if mode == ModeOff || ways[RouteTunnel].dial == nil {
+			return nil, RouteTunnel, "", nil, errSiteTunnelOnly
+		}
+		good, late = []Route{RouteTunnel}, nil
+	}
 	win, remembered := entry.winner(now)
 	if remembered && !slices.Contains(good, win.route) {
 		remembered = false
