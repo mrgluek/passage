@@ -186,6 +186,7 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <button class="textbtn" id="reportInfoBtn" data-t="h_report_link"></button>
     <p class="hint hidden" id="reportInfo" data-t="h_report_not"></p>
     <button class="wide" id="report" data-t="h_report_btn"></button>
+    <button class="wide" id="saveReport" data-t="h_save_report_btn"></button>
     <div class="drow" id="detailsRow"><div class="grow"><div data-t="h_details"></div><div class="hint" data-t="h_details_sub"></div></div><span class="chev">&rsaquo;</span></div>
   </section>
 </main>
@@ -896,6 +897,16 @@ $("checkNow").onclick = () => {
 $("copyStatus").onclick = () => last && copy(last.full, t("status_copied"));
 $("backBtn").onclick = () => page("home");
 let reporting = false;
+$("saveReport").onclick = () => {
+  if (reporting) return;
+  reporting = true;
+  if (last && last.running) modal(t("send_report"), t("testing_network"), t("close"));
+  call("saveReport").then(r => {
+    $("modal").classList.add("hidden");
+    if (r.revealed) toast(t("report_saved"));
+    else modal(t("report_saved"), r.path, t("close"));
+  }, e => { $("modal").classList.add("hidden"); fail(e); }).finally(() => { reporting = false; refresh(); });
+};
 $("report").onclick = () => {
   if (reporting) return;
   reporting = true;

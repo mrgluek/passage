@@ -88,11 +88,14 @@ type App struct {
 	wslOnce                sync.Once
 	wslSeen                bool
 	stall                  *stallGuard
+	downloads              func() string
+	reveal                 func(name string, args ...string) error
 }
 
 func newApp(dir, version, iroh, lang string, os platform) *App {
 	a := &App{dir: dir, version: version, iroh: iroh, lang: lang, systemLang: lang, t: table(lang), os: os, changed: func() {},
-		sysProxy: newSystemProxy(), portFree: localPortBindable, wslFn: wslInstalled}
+		sysProxy: newSystemProxy(), portFree: localPortBindable, wslFn: wslInstalled,
+		downloads: downloadsDir, reveal: runReveal}
 	a.log = openLog(a.path(logName), version)
 	a.stall = &stallGuard{limit: stallLimit, path: a.path(stallName), note: a.log.add}
 	a.event("app start")
@@ -1120,6 +1123,12 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	case "report":
 		text := a.report()
 		return nil, a.os.copyText(text)
+	case "saveReport":
+		path, revealed, err := a.saveReport()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"path": path, "revealed": revealed}, nil
 	case "licenses":
 		return licenses, nil
 	default:

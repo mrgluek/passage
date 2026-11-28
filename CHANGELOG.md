@@ -4,6 +4,8 @@
 
 - Desktop: a subscription can list browser sites that only ever go through the
   tunnel, never directly.
+- Desktop: the report can be saved as a text file in Downloads, with the recent
+  log, instead of only copied.
 
 ## 0.9.10
 
