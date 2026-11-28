@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,13 +43,15 @@ func TestSaveReportFile(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(dir, stallName), []byte("goroutine 1 [running]:\nstall dump key=ROUTEKEY123\n"), 0600)
 	path, revealed, err := a.saveReport()
-	if err != nil || !revealed {
+	// Only Windows and macOS can reveal the file.
+	canReveal := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	if err != nil || revealed != canReveal {
 		t.Fatal(err, revealed)
 	}
 	if filepath.Dir(path) != down || !strings.HasPrefix(filepath.Base(path), "Passage-report-") {
 		t.Fatal(path)
 	}
-	if len(ran) == 0 || ran[len(ran)-1] != path {
+	if canReveal && (len(ran) == 0 || !strings.HasSuffix(ran[len(ran)-1], path)) {
 		t.Fatalf("reveal got %v", ran)
 	}
 	b, _ := os.ReadFile(path)
