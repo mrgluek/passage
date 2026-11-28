@@ -21,7 +21,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mrgluek/passage/core/tunnel"
 )
+
+// moreInformative keeps an earlier refusal over a later error that is not one:
+// a route that refused tells more than a way that timed out after it.
+func moreInformative(last, err error) error {
+	if last != nil && errors.Is(last, tunnel.ErrDestinationRefused) && !errors.Is(err, tunnel.ErrDestinationRefused) {
+		return last
+	}
+	return err
+}
 
 // Set by the release build.
 var (
@@ -256,14 +267,14 @@ func (c *Client) manifest(ctx context.Context, source string) (Manifest, error) 
 			if err == nil {
 				return m, nil
 			}
-			last = err
+			last = moreInformative(last, err)
 			continue
 		}
 		var failed *url.Error
 		if errors.As(err, &failed) {
 			err = failed.Err
 		}
-		last = err
+		last = moreInformative(last, err)
 		if ctx.Err() != nil {
 			break
 		}
@@ -333,7 +344,7 @@ func (c *Client) Download(ctx context.Context, offer *Offer, dest string, progre
 				used[source] = true
 			}
 			if err != nil {
-				last = err
+				last = moreInformative(last, err)
 				if n == 0 {
 					idle++
 					turn++

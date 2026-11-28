@@ -397,11 +397,29 @@ func TestCannotSkipWhileInstalling(t *testing.T) {
 
 func TestUpdateDetailSaysRouteRefused(t *testing.T) {
 	a, _ := testUpdateApp(t)
+	a.settings.Mode = "route:example"
 	err := errors.Join(errors.New("download failed"), tunnel.ErrDestinationRefused)
 	if got := a.updateDetail(err); got != a.t.f("update_refused") || strings.Contains(got, "destination") {
 		t.Fatalf("detail %q", got)
 	}
 	if got := a.updateDetail(errors.New("timeout")); got != "timeout" {
 		t.Fatalf("detail %q", got)
+	}
+}
+
+func TestUpdateDetailRefusalWordingPerMode(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	err := errors.Join(errors.New("download failed"), tunnel.ErrDestinationRefused)
+	for mode, key := range map[string]string{
+		tunnel.ModeAuto: "update_refused_routes", tunnel.ModeAlways: "update_refused_routes", "": "update_refused_routes",
+		"route:example": "update_refused", "soar": "update_refused",
+	} {
+		a.settings.Mode = mode
+		if got, want := a.updateDetail(err), a.t.f(key); got != want {
+			t.Errorf("mode %q: %q, want %q", mode, got, want)
+		}
+	}
+	if a.t.f("update_refused") == a.t.f("update_refused_routes") || strings.Contains(a.t.f("update_refused_routes"), "selected") {
+		t.Error("auto wording still names a selected route")
 	}
 }

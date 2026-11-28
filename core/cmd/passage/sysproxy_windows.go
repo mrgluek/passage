@@ -102,15 +102,31 @@ func notifyProxyChange() {
 	}
 }
 
-// wslInstalled reports whether a WSL distribution is registered for this user
-// (WSL1 or WSL2, Store or inbox). The Lxss key with a subkey is the sign;
-// wsl.exe alone exists without any distribution. Nothing is started.
+// wslInstalled reports whether a WSL 2 distribution is registered for this
+// user. WSL 1 shares the host network and does not follow the proxy settings
+// through the WSL 2 integration. Each distribution's Lxss subkey has a
+// Version value (1 or 2); wsl.exe alone exists without any distribution.
+// Nothing is started.
 func wslInstalled() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Lxss`, registry.ENUMERATE_SUB_KEYS)
 	if err != nil {
 		return false
 	}
 	defer k.Close()
-	names, err := k.ReadSubKeyNames(1)
-	return err == nil && len(names) > 0
+	names, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		d, err := registry.OpenKey(k, n, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		v, _, err := d.GetIntegerValue("Version")
+		d.Close()
+		if err == nil && v == 2 {
+			return true
+		}
+	}
+	return false
 }

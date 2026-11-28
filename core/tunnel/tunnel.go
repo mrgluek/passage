@@ -520,6 +520,7 @@ func (t *Tunnel) warmTunnel() {
 		if !t.cfg.TunnelIPv6 {
 			hosts, _ = withoutIPv6(hosts)
 		}
+		hosts = tunnelTargets(g, hosts)
 		if len(hosts) > 0 {
 			target = hosts[0]
 			break
@@ -1719,6 +1720,22 @@ func (t *Tunnel) targetsLocked(g *group) []string {
 	return out
 }
 
+// tunnelTargets drops what the exits refuse: Telegram addresses are allowed
+// on port 443 only, so a dial of one on port 80 only costs a refusal.
+func tunnelTargets(g *group, hosts []string) []string {
+	if g.kind != kindTelegram {
+		return hosts
+	}
+	out := make([]string, 0, len(hosts))
+	for _, hp := range hosts {
+		if _, port, err := net.SplitHostPort(hp); err == nil && port == "80" {
+			continue
+		}
+		out = append(out, hp)
+	}
+	return out
+}
+
 // probeHost checks one probe host of g, directly or through the tunnel:
 // a TLS exchange for mail (a TCP connect alone proves little), an
 // MTProto exchange for Telegram.
@@ -2041,6 +2058,7 @@ func (t *Tunnel) confirmViaTunnel(g *group, res probeResult) probeResult {
 	if !t.cfg.TunnelIPv6 {
 		hosts, _ = withoutIPv6(hosts)
 	}
+	hosts = tunnelTargets(g, hosts)
 	if len(hosts) == 0 {
 		return res
 	}

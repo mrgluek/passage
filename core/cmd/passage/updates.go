@@ -143,6 +143,10 @@ func (a *App) updateClientLocked() updateTransport {
 // updateDetail is the error text shown in Settings; the log keeps the raw one.
 func (a *App) updateDetail(err error) string {
 	if errors.Is(err, tunnel.ErrDestinationRefused) {
+		switch a.settings.Mode { // callers hold a.mu
+		case "", tunnel.ModeAuto, tunnel.ModeAlways, tunnel.ModeOff:
+			return a.t.f("update_refused_routes")
+		}
 		return a.t.f("update_refused")
 	}
 	return err.Error()

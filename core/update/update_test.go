@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/mrgluek/passage/core/tunnel"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -408,5 +409,20 @@ func TestDownloadCancelDuringRetryReportsCancel(t *testing.T) {
 	err := (&Client{Key: r.key}).Download(ctx, r.offer, dest, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRefusalSurvivesLaterFailures(t *testing.T) {
+	r := newRelease(t, "1.2.0", content(1000))
+	refused := func(context.Context, string, string) (net.Conn, error) { return nil, tunnel.ErrDestinationRefused }
+	timeout := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("timeout") }
+	c := &Client{Key: r.key, Sources: []string{"http://update.example.org"}, Dials: func() []Dial { return []Dial{refused, timeout} }}
+	if _, err := c.Check(context.Background(), "1.1.0", "arm64"); !errors.Is(err, tunnel.ErrDestinationRefused) {
+		t.Fatalf("check: %v", err)
+	}
+	r.offer.Sources = []string{"http://update.example.org"}
+	err := c.Download(context.Background(), r.offer, filepath.Join(t.TempDir(), "app.apk"), nil)
+	if !errors.Is(err, tunnel.ErrDestinationRefused) {
+		t.Fatalf("download: %v", err)
 	}
 }
