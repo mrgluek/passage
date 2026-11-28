@@ -326,3 +326,30 @@ func TestSubscriptionStatusCountsSharedRoutes(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+func TestReplacementBundleFreesRoutesForOtherSubscriptions(t *testing.T) {
+	s, _, bundle := subFixture(t)
+	bundle.Routes = []links.Route{subRoute("one"), subRoute("two"), subRoute("three")}
+	a, b := s, s
+	a.ID = hex.EncodeToString(bytes.Repeat([]byte{3}, 16))
+	b.ID = hex.EncodeToString(bytes.Repeat([]byte{4}, 16))
+	bundleA, bundleB := bundle, bundle
+	bundleA.Sub, _ = hex.DecodeString(a.ID)
+	bundleB.Sub, _ = hex.DecodeString(b.ID)
+	cfg, err := ApplySubFile(Config{Subscriptions: []Subscription{a, b}}, a, bundleA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = ApplySubFile(cfg, b, bundleB); err != nil {
+		t.Fatal(err)
+	}
+	bundleA.Revision++
+	bundleA.Routes = bundleA.Routes[:1]
+	cfg, err = ApplySubFile(cfg, cfg.Subscriptions[0], bundleA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Routes) != 3 || len(cfg.Subscriptions[1].RouteIDs) != 2 || SharedRoutes(cfg, b.ID) != 1 {
+		t.Fatalf("freed routes lost: %d routes, B %+v shared %d", len(cfg.Routes), cfg.Subscriptions[1].RouteIDs, SharedRoutes(cfg, b.ID))
+	}
+}

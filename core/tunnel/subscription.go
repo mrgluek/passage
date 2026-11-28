@@ -294,7 +294,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	if trustedAuthor && len(bundle.Updates) > 0 {
 		cfg.UpdateSources = slices.Clone(bundle.Updates)
 	}
-	return cfg.Normalize()
+	return claimFreed(cfg).Normalize()
 }
 
 // subscriptionSchema grows when a release starts reading a new field of the
