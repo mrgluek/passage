@@ -467,7 +467,7 @@ class SettingsActivity : ThemedActivity() {
                 text = Subscriptions.displayName(sub.optString("name"))
                 textSize = 16f
             })
-            subscriptionsSection.addView(Ui.hint(this, Subscriptions.detail(this, status)))
+            subscriptionsSection.addView(Ui.hint(this, Subscriptions.detail(this, status, all = rows)))
             if (!Subscriptions.isClosed(status) && (refreshingSubscriptions || refreshResult.isNotEmpty())) {
                 subscriptionsSection.addView(Ui.hint(this, if (refreshingSubscriptions) getString(R.string.sub_refreshing) else refreshResult))
             }

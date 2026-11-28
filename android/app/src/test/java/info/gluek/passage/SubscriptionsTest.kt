@@ -55,6 +55,15 @@ class SubscriptionsTest {
         assertNull(Subscriptions.refreshNotice(before, before, 43L))
     }
 
+    @Test fun sharedRoutesAreCountedWithoutAFetchError() {
+        val owner = JSONObject("""{"id":"aaaa","route_ids":["x"]}""")
+        val other = JSONObject("""{"id":"bbbb","last_error":"","collided_routes":[{"id":"x"},{"id":"y"}]}""")
+        assertEquals(1, Subscriptions.sharedRoutes(other, listOf(owner, other)))
+        assertEquals(0, Subscriptions.sharedRoutes(other, listOf(other)))
+        assertEquals(0, Subscriptions.sharedRoutes(owner, listOf(owner, other)))
+        assertEquals(3, Subscriptions.sharedRoutes(JSONObject("""{"shared":3}"""), emptyList()))
+    }
+
     @Test fun ownershipUsesExactRouteIds() {
         val config = JSONObject("""{"subscriptions":[{"name":"Example","route_ids":["abc"]}]}""")
         assertEquals("Example", Subscriptions.owner(config, "abc"))

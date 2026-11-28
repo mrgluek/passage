@@ -182,7 +182,7 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 	for _, sub := range a.linkCfg.Subscriptions {
 		detail := a.t.quantity("sub_detail", int64(len(sub.RouteIDs)), sub.Revision, len(sub.RouteIDs))
 		status := subscriptionFailure(a.t, sub.LastError)
-		if n := tunnel.SharedRoutes(a.linkCfg, sub.ID); n > 0 && sub.LastError == "collision" {
+		if n := tunnel.SharedRoutes(a.linkCfg, sub.ID); n > 0 {
 			status = a.sharedText(n)
 		}
 		age := ""
@@ -293,7 +293,7 @@ func (a *App) refreshSubscriptionsLocked(id string, initial bool) error {
 			for _, before := range cfg.Subscriptions {
 				if before.ID == after.ID {
 					a.subscriptionResults[after.ID] = refreshResult(a.t, before, after)
-					if n := tunnel.SharedRoutes(out.Config, after.ID); n > 0 && after.LastError == "collision" {
+					if n := tunnel.SharedRoutes(out.Config, after.ID); n > 0 {
 						a.subscriptionResults[after.ID] = a.sharedText(n)
 					}
 				}

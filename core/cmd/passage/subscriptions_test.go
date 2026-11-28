@@ -542,3 +542,19 @@ func TestSubscriptionRowSaysRoutesAreShared(t *testing.T) {
 		}
 	}
 }
+
+// A successful refresh clears the error, but the shared count stays.
+func TestSubscriptionRowShowsSharedRoutesAfterSuccess(t *testing.T) {
+	a := newSubscriptionTestApp(t, "en")
+	route := links.Route{ID: "shared-route"}
+	a.linkCfg.Subscriptions = []tunnel.Subscription{
+		{ID: "aaaa", Name: "A", RouteIDs: []string{route.ID}, LastOK: time.Now().Unix()},
+		{ID: "bbbb", Name: "B", Collided: []links.Route{route}, LastOK: time.Now().Unix(), LastError: "unchanged"},
+	}
+	a.mu.Lock()
+	rows := a.subscriptionRowsLocked()
+	a.mu.Unlock()
+	if !strings.Contains(rows[1].Detail, "provided by another subscription") || strings.Contains(rows[0].Detail, "provided by another") {
+		t.Fatalf("%q / %q", rows[0].Detail, rows[1].Detail)
+	}
+}
