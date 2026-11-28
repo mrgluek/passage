@@ -75,6 +75,54 @@ func TestOldCopyDownloadsOnceThenGetsNotModified(t *testing.T) {
 	}
 }
 
+func TestCopyStoredByV0910DownloadsOnce(t *testing.T) {
+	sub, key, bundle := subFixture(t)
+	raw, err := links.SealSubFile(bundle, bundle.Sub, sub.ReadKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("If-None-Match"))
+		mu.Unlock()
+		if r.Header.Get("If-None-Match") == `"one"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"one"`)
+		w.Write(raw)
+	}))
+	defer server.Close()
+	subscriptionTestHTTP = true
+	t.Cleanup(func() { subscriptionTestHTTP = false })
+	sub.Sources = []string{server.URL}
+	cfg := appliedByOlderRelease(t, sub, bundle)
+	cfg.Subscriptions[0].Schema = 2 // what v0.9.10 stored
+	cfg.Subscriptions[0].Sources = sub.Sources
+	cfg.Subscriptions[0].ETag, cfg.Subscriptions[0].ETagSource = `"one"`, server.URL
+
+	var ref SubscriptionRefresher
+	first := ref.Refresh(context.Background(), cfg, nil)
+	got := first.Config.Subscriptions[0]
+	if got.Schema != subscriptionSchema || got.LastError != "unchanged" {
+		t.Fatalf("the old copy was not applied again: schema %d error %q", got.Schema, got.LastError)
+	}
+	if first.Changed {
+		t.Fatal("an identical re-apply restarts the proxy")
+	}
+	second := ref.Refresh(context.Background(), first.Config, nil)
+	if second.Changed || second.Config.Subscriptions[0].LastError != "unchanged" {
+		t.Fatalf("second refresh: %q", second.Config.Subscriptions[0].LastError)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(seen, []string{"", `"one"`}) {
+		t.Fatalf("If-None-Match headers %q", seen)
+	}
+}
+
 func TestNotModifiedWithoutConditionalRequestIsNotUnchanged(t *testing.T) {
 	sub, _, bundle := subFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

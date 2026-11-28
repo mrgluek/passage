@@ -38,7 +38,7 @@ func TestSchemaBumpAppliesSitesToTheSameRevision(t *testing.T) {
 	cfg.Subscriptions[0].Schema = 1
 	bundle.Sites = []links.SiteGroup{{Via: "tunnel", Hosts: []string{"example.org"}}}
 	next, err := ApplySubFile(cfg, cfg.Subscriptions[0], bundle)
-	if err != nil || fmtSites(next.SiteGroups()) != "[{tunnel [example.org]}]" || next.Subscriptions[0].Schema != 2 {
+	if err != nil || fmtSites(next.SiteGroups()) != "[{tunnel [example.org]}]" || next.Subscriptions[0].Schema != subscriptionSchema {
 		t.Fatalf("%v %v", next.SiteGroups(), err)
 	}
 	if sameApplied(cfg, next, 0) {
