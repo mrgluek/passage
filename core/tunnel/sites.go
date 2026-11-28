@@ -263,6 +263,17 @@ func newSiteSet(groups []SiteGroup) *siteSet {
 	return s
 }
 
+// onlyHosts lists the tunnel-only hosts, sorted.
+func (s *siteSet) onlyHosts() []string {
+	var out []string
+	for _, h := range s.hosts {
+		if s.entries[h].only {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // resetMemory drops every remembered winner and bad route, after a network
 // change: what failed on the old network may work on the new one.
 func (s *siteSet) resetMemory() {

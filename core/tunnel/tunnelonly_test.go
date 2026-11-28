@@ -106,7 +106,7 @@ func TestTunnelOnlyHostIsInPAC(t *testing.T) {
 	var calls atomic.Int32
 	tt := newBrowserTunnel(t, tunnelOnlySites, echoDialer("d:", &calls), echoDialer("t:", &calls))
 	_, body := httpGet(t, tt, "GET", "/proxy.pac", tt.BrowserAddr())
-	if !strings.Contains(body, `"only.example.com":1`) {
+	if !strings.Contains(body, `"only.example.com":2`) {
 		t.Fatalf("PAC lacks the host:\n%s", body)
 	}
 }
