@@ -345,3 +345,39 @@ func TestNetworkTestChecksTunnelOnlySiteThroughTheTunnelOnly(t *testing.T) {
 		t.Fatalf("direct %d other %d tunnel %d", direct.Load(), other.Load(), tunnelProbes.Load())
 	}
 }
+
+// A tunnel-only name is never resolved on the device, and the tunnel is
+// probed even where the device resolver has no such name.
+func TestNetworkTestDoesNotResolveTunnelOnlyNamesLocally(t *testing.T) {
+	down := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("filtered") }
+	tt := newBrowserTunnel(t, []SiteGroup{{Via: "tunnel-only", Hosts: []string{"only.example.com"}}}, down, down)
+	var lookups atomic.Int32
+	notFound := func(context.Context, string) ([]string, error) {
+		lookups.Add(1)
+		return nil, &net.DNSError{IsNotFound: true}
+	}
+	tt.siteDNS = fakeSiteDNS(notFound, notFound)
+	tt.cfg.Canaries, tt.cfg.References = nil, []string{"ref.example.org:443"}
+	saved := diagTelegramDCs
+	diagTelegramDCs = nil
+	defer func() { diagTelegramDCs = saved }()
+	var tunnelProbes atomic.Int32
+	tt.ways[RouteTunnel] = way{echoDialer("t:", &tunnelProbes), time.Second}
+	var probed atomic.Value
+	tt.siteDataProbe = func(ctx context.Context, dial dialFunc, addr, sni string) (int, error) {
+		probed.Store(addr)
+		c, err := dial(ctx, "tcp", addr)
+		if err != nil {
+			return 0, err
+		}
+		c.Close()
+		return 64 << 10, nil
+	}
+	tt.Diagnose(context.Background())
+	if lookups.Load() != 0 {
+		t.Fatalf("%d local lookups", lookups.Load())
+	}
+	if got, _ := probed.Load().(string); got != "only.example.com:443" {
+		t.Fatalf("tunnel probed %q", got)
+	}
+}

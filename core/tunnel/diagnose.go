@@ -458,8 +458,11 @@ func (t *Tunnel) diagPickSites(order []*siteEntry) (picked []*siteEntry, addrs m
 }
 
 // diagSiteAddr resolves a listed site for the test, with "www." when the
-// bare name has no address.
+// bare name has no address. A tunnel-only site is not resolved here.
 func (t *Tunnel) diagSiteAddr(e *siteEntry) (host, addr string, err error) {
+	if e.only { // the exit resolves it; the device never sees the name
+		return e.name, "", nil
+	}
 	ctx, cancel := context.WithTimeout(t.ctx, 2*pinnedDoTLimit)
 	defer cancel()
 	for _, h := range []string{e.name, "www." + e.name} {
