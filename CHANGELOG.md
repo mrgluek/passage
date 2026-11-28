@@ -8,6 +8,9 @@
   log, instead of only copied.
 - Subscriptions that share routes: removing one hands its routes to the others
   right away, and Settings says how many routes another subscription provides.
+- Android: fewer router restarts on a mobile network. Network callbacks are
+  coalesced, and late updates of the same network wait at least 10 seconds
+  after a restart; a different network still restarts after 3 seconds.
 
 ## 0.9.10
 

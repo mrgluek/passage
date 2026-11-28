@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -50,7 +51,6 @@ class PassageService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val TICK_MS = 60_000L
         private const val RETRY_MS = 15_000L
-        private const val NET_SETTLE_MS = 2_000L
         private const val UPDATE_SETTLE_MS = 5 * 60_000L
 
         /** The service is up (the proxy may still be starting or retrying). */
@@ -126,6 +126,7 @@ class PassageService : Service() {
             }
         }
     }
+    private val netCoalescer = NetCoalescer({ SystemClock.elapsedRealtime() })
     private val netKick = Runnable { bg { checkNetwork(nudge = true); updateNotification() } }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -185,9 +186,9 @@ class PassageService : Service() {
         updateWakeLock()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = settle()
-            override fun onLost(network: Network) = settle()
-            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = settle()
+            override fun onAvailable(network: Network) = settle(network)
+            override fun onLost(network: Network) = settle(network)
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = settle(network)
         }
         try {
             cm.registerDefaultNetworkCallback(cb)
@@ -240,9 +241,10 @@ class PassageService : Service() {
     }
 
     /** Network events come in bursts (Wi-Fi off = lost + available + link changes). */
-    private fun settle() {
+    private fun settle(network: Network) {
+        val delay = netCoalescer.delayFor(network.networkHandle.toString())
         main.removeCallbacks(netKick)
-        main.postDelayed(netKick, NET_SETTLE_MS)
+        main.postDelayed(netKick, delay)
     }
 
     private fun shutdown() {
@@ -356,6 +358,7 @@ class PassageService : Service() {
         }
         if (NetInfo.snapshot(this).key != lastNet) {
             startTunnel("restart on network change")
+            netCoalescer.restarted()
         } else if (nudge) {
             Native.networkChanged()
         }
