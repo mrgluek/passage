@@ -72,6 +72,7 @@ type partConn struct {
 	mu      sync.Mutex
 	pending []byte
 	done    bool
+	flushed chan struct{} // closed when the collected bytes have been sent
 	timer   *time.Timer
 	err     error
 }
@@ -95,12 +96,11 @@ func recordLen(p []byte) int {
 func (c *partConn) Write(b []byte) (int, error) {
 	c.mu.Lock()
 	if c.done {
-		err := c.err
 		c.mu.Unlock()
-		if err != nil {
+		// Not under the lock: a write blocked on the peer must not hold up Close.
+		if err := c.waitFlushed(); err != nil {
 			return 0, err
 		}
-		// Not under the lock: a write blocked on the peer must not hold up Close.
 		return c.TCPConn.Write(b)
 	}
 	c.pending = append(c.pending, b...)
@@ -132,10 +132,21 @@ func (c *partConn) flushLater() {
 	}
 	flush := c.takeLocked()
 	c.mu.Unlock()
-	err := flush()
+	flush()
+}
+
+// waitFlushed returns once the collected bytes have been sent, with the
+// error of that send. Later data must not pass them.
+func (c *partConn) waitFlushed() error {
 	c.mu.Lock()
-	c.err = err
+	ch := c.flushed
 	c.mu.Unlock()
+	if ch != nil {
+		<-ch
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
 }
 
 // takeLocked ends the collecting and returns the send of what was collected.
@@ -148,7 +159,15 @@ func (c *partConn) takeLocked() func() error {
 	c.done = true
 	data := c.pending
 	c.pending = nil
-	return func() error {
+	c.flushed = make(chan struct{})
+	flushed := c.flushed
+	return func() (err error) {
+		defer func() {
+			c.mu.Lock()
+			c.err = err
+			c.mu.Unlock()
+			close(flushed)
+		}()
 		if len(data) == 0 {
 			return nil
 		}
@@ -158,13 +177,13 @@ func (c *partConn) takeLocked() func() error {
 		}
 		parts := c.plan(rec)
 		if len(parts) == 0 {
-			_, err := c.TCPConn.Write(data)
+			_, err = c.TCPConn.Write(data)
 			return err
 		}
 		if len(rec) < len(data) {
 			parts = append(parts, part{b: data[len(rec):]})
 		}
-		_, err := sendParts(c.sender, parts)
+		_, err = sendParts(c.sender, parts)
 		return err
 	}
 }
@@ -182,6 +201,7 @@ func (c *partConn) flushPending() {
 
 func (c *partConn) CloseWrite() error {
 	c.flushPending()
+	c.waitFlushed()
 	return c.TCPConn.CloseWrite()
 }
 
