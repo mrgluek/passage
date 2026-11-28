@@ -3,12 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,8 +88,8 @@ func (a *App) saveReport() (path string, revealed bool, err error) {
 		return "", false, errors.New("no Downloads folder")
 	}
 	text := a.reportFileText(a.report(), reportPrefixes())
-	path = filepath.Join(dir, reportFileName(time.Now()))
-	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+	path, err = writeNewFile(filepath.Join(dir, reportFileName(time.Now())), []byte(text))
+	if err != nil {
 		return "", false, fmt.Errorf("cannot save the report: %w", err)
 	}
 	name, args, ok := revealCommand(runtime.GOOS, path)
@@ -95,6 +97,35 @@ func (a *App) saveReport() (path string, revealed bool, err error) {
 		return path, false, nil
 	}
 	return path, a.reveal(name, args...) == nil, nil
+}
+
+// writeNewFile creates path exclusively, with -2, -3 and so on before the
+// extension when the name is taken, so an earlier report is never replaced.
+func writeNewFile(path string, data []byte) (string, error) {
+	ext := filepath.Ext(path)
+	base := strings.TrimSuffix(path, ext)
+	for n := 1; ; n++ {
+		p := path
+		if n > 1 {
+			p = base + "-" + strconv.Itoa(n) + ext
+		}
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if errors.Is(err, fs.ErrExist) && n < 1000 {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(p)
+			return "", err
+		}
+		return p, nil
+	}
 }
 
 func runReveal(name string, args ...string) error {

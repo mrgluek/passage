@@ -79,3 +79,24 @@ func TestSaveReportErrors(t *testing.T) {
 		t.Fatal("no error for a missing folder")
 	}
 }
+
+func TestSaveReportTwiceKeepsBoth(t *testing.T) {
+	down := t.TempDir()
+	a := newApp(t.TempDir(), "test", "", "en", &fakePlatform{})
+	a.downloads = func() string { return down }
+	a.reveal = func(string, ...string) error { return nil }
+	a.log.add("first")
+	p1, _, err := a.saveReport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.log.add("second")
+	p2, _, err := a.saveReport()
+	if err != nil || p1 == p2 {
+		t.Fatalf("%q %q %v", p1, p2, err)
+	}
+	b1, _ := os.ReadFile(p1)
+	if !strings.Contains(string(b1), "first") || strings.Contains(string(b1), "second") {
+		t.Fatal("the first file was overwritten")
+	}
+}
