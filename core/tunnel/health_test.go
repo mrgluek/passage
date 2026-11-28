@@ -214,3 +214,22 @@ func TestSiteReplySetsLastOK(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthOtherRouteDoesNotAnswerForOffOrPinned(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	ago := now.Add(-time.Second)
+	for _, mode := range []string{ModeOff, "route:br", "wss"} {
+		s := Status{Mode: mode, Started: now.Add(-time.Hour),
+			Tunnels: []RouteState{{ID: "berry", State: routeUp, Recent: &RouteRecentStats{Won: 5}}},
+			Groups:  map[string]GroupStatus{"a": {LastConn: &ago, LastConnResult: &connectionResult{Outcome: "timeout", Route: "br"}}}}
+		if h := health(s, now); h.State == "working" {
+			t.Errorf("mode %s: working while its own route fails", mode)
+		}
+	}
+	s := Status{Mode: ModeAuto, Started: now.Add(-time.Hour),
+		Tunnels: []RouteState{{ID: "berry", State: routeUp, Recent: &RouteRecentStats{Won: 5}}},
+		Groups:  map[string]GroupStatus{"a": {LastConn: &ago, LastConnResult: &connectionResult{Outcome: "timeout", Route: "direct"}}}}
+	if h := health(s, now); h.State != "working" {
+		t.Errorf("auto: another route is up, got %+v", h)
+	}
+}

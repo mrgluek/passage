@@ -29,8 +29,12 @@ func health(s Status, now time.Time) Health {
 		}
 	}
 	// answering reports whether a route other than the named one is up and
-	// has won connections lately.
+	// has won connections lately. With the mode off or a route pinned no
+	// other route carries traffic, so none answers for it.
 	answering := func(route string) bool {
+		if s.Mode == ModeOff || routeMode(s.Mode) {
+			return false
+		}
 		for _, r := range s.Tunnels {
 			if r.State == routeUp && r.Recent != nil && r.Recent.Won > 0 && routeDisplayName(r.ID, r.Exit) != route {
 				return true

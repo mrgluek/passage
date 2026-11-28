@@ -552,7 +552,10 @@ func (p *routePool) markFor(i int, failed bool, cooldown time.Duration) {
 	if p.failedUntil == nil {
 		p.failedUntil = map[int]time.Time{}
 	}
-	p.failedUntil[i] = p.clock().Add(cooldown)
+	// A shorter cooldown never cuts an active longer one.
+	if until := p.clock().Add(cooldown); until.After(p.failedUntil[i]) {
+		p.failedUntil[i] = until
+	}
 }
 
 // Route states in Status.Tunnels.
