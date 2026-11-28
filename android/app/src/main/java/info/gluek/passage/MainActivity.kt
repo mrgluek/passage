@@ -66,6 +66,10 @@ class MainActivity : ThemedActivity() {
     private var networkTest: NetworkTest? = null
     private var testDialog: AlertDialog? = null
 
+    companion object {
+        const val EXTRA_START_PROXY = "start_proxy"
+    }
+
     private val poll = object : Runnable {
         override fun run() {
             refresh()
@@ -88,7 +92,16 @@ class MainActivity : ThemedActivity() {
         // stopped it. Opening the app turns it back on.
         if (settings.running && !PassageService.active) {
             PassageService.start(this, "restore on app open")
+        } else {
+            startFromTile(intent)
         }
+    }
+
+    /** The Quick Settings tile opens the app when the system refused its own start. */
+    private fun startFromTile(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_START_PROXY, false) != true) return
+        intent.removeExtra(EXTRA_START_PROXY)
+        if (!PassageService.active && settings.hasLink) PassageService.start(this, "tile")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -115,6 +128,7 @@ class MainActivity : ThemedActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyDebugOverrides(intent)
+        startFromTile(intent)
         showUpdate(intent)
         if (resumed) {
             cleanerKill = if (forcedKill) System.currentTimeMillis() else BackgroundHint.lastCleanerKill(this)

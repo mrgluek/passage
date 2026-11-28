@@ -63,6 +63,11 @@ class PassageService : Service() {
         var lastError: String? = null
             private set
 
+        /** The notification's title, shown under the Quick Settings tile. */
+        @Volatile
+        var statusTitle: String? = null
+            private set
+
         @Volatile
         var runningRoutesConfig: String? = null
             private set
@@ -173,6 +178,7 @@ class PassageService : Service() {
 
     private fun begin(reason: String) {
         active = true
+        PassageTileService.refresh(this)
         BootReceiver.clearNotification(this)
         Settings(this).running = true
         lastError = null
@@ -248,6 +254,8 @@ class PassageService : Service() {
 
     private fun release() {
         active = false
+        statusTitle = null
+        PassageTileService.refresh(this)
         main.removeCallbacksAndMessages(null)
         netCallback?.let {
             try {
@@ -370,6 +378,7 @@ class PassageService : Service() {
     private fun goForeground() {
         val localized = AppLanguage.localizedContext(this)
         val connecting = HomeSetup.Plain.CONNECTING
+        statusTitle = localized.getString(connecting.title)
         val n = buildNotification(localized.getString(connecting.title), localized.getString(connecting.reason(false)))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -384,6 +393,8 @@ class PassageService : Service() {
         val settings = Settings(this)
         val content = StatusText.notification(localized, snapshot ?: status(), settings.appSeen, fallbackRunning = lastError == null, display = notificationChannels, hasLink = settings.hasLink)
         if (!force && content == lastNotification) return
+        statusTitle = content.first
+        PassageTileService.refresh(this)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(content.first, content.second))
         lastNotification = content

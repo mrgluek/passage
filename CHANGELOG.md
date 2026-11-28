@@ -36,6 +36,7 @@
   has `-browser-listen`; HTTP and WSS route failures name the stage; the home
   screen shows a Browser tab when the subscription lists sites; macOS puts
   the system proxy settings back when a signal stops the app.
+- Android: a Quick Settings tile turns the proxy on and off.
 
 ## 0.9.9
 
