@@ -1172,9 +1172,10 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	if route == RouteTunnel {
 		key = addr
 	}
+	var note func(otherOutcome)
 	if _, trial := raw.(*trialConn); !trial {
 		var noted atomic.Bool
-		note := func(o otherOutcome) {
+		note = func(o otherOutcome) {
 			if g.kind == kindOther && noted.CompareAndSwap(false, true) {
 				t.recordOther(addr, o)
 			}
@@ -1224,6 +1225,10 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	go func() { defer wg.Done(); pipe(remote, c, &up, &t.upBytes[route]) }()
 	go func() { defer wg.Done(); pipe(c, remote, &down, &t.downBytes[route]) }()
 	wg.Wait()
+	// Closed after a request, before the first-reply timer: no reply either.
+	if note != nil && up.Load() > 0 && down.Load() == 0 {
+		note(otherStalled)
+	}
 
 	t.mu.Lock()
 	delete(t.conns, tr)

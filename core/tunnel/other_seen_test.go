@@ -206,3 +206,32 @@ func TestOtherConnectionOutcomes(t *testing.T) {
 		t.Errorf("counts = %+v", c)
 	}
 }
+
+// A destination that takes the request and closes at once, before the
+// first-reply timer, still counts as no reply.
+func TestOtherClosedAfterRequestCountsAsNoReply(t *testing.T) {
+	closer := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		a, b := net.Pipe()
+		go func() {
+			io.ReadFull(b, make([]byte, 2))
+			b.Close()
+		}()
+		return a, nil
+	}
+	tt := newTestTunnel(t, ModeOff, closer, nil)
+	c, code := socksConnect(t, tt.Addr(), "u", "p", "203.0.113.5:443")
+	if code != repSucceeded {
+		t.Fatalf("code %d", code)
+	}
+	c.Write([]byte("hi"))
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	io.Copy(io.Discard, c)
+	c.Close()
+	for i := 0; i < 100; i++ {
+		if s := tt.others.summary(5); s != nil && len(s.Networks) == 1 && s.Networks[0].Stalled == 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no outcome recorded: %+v", tt.others.summary(5))
+}
