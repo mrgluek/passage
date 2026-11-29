@@ -4,27 +4,44 @@ package tunnel
 
 import (
 	"bytes"
-	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
 // SweepStaleHelpers kills helpers left by an earlier run that died without
-// stopping them: processes whose executable is exactly path and whose parent
-// is init. It returns how many it killed.
-func SweepStaleHelpers(path string) int {
-	out, err := exec.Command("ps", "-axo", "pid=,ppid=,comm=").Output()
+// stopping them: processes started as path, with a socket in a directory
+// Passage made under privateDir, whose parent is init. A helper that someone
+// else started from the same executable does not match. It returns how many
+// it killed.
+func SweepStaleHelpers(path, privateDir string) int {
+	out, err := exec.Command("ps", "-axww", "-o", "pid=,ppid=,args=").Output()
 	if err != nil {
 		return 0
 	}
-	return sweepStale(out, path)
+	return sweepStale(out, path, privateDir)
 }
 
-// sweepStale parses `ps -axo pid=,ppid=,comm=` output; comm is the full
-// executable path on macOS and may contain spaces.
-func sweepStale(out []byte, path string) int {
+// ownedHelperArgs reports whether args (the command line after the
+// executable) carry a socket Passage made: privateDir/iroh-*/proxy.sock.
+func ownedHelperArgs(args, privateDir string) bool {
+	const flag = " --socket-path "
+	i := strings.Index(args, flag)
+	if i < 0 || privateDir == "" {
+		return false
+	}
+	sock := args[i+len(flag):]
+	if j := strings.Index(sock, " --"); j >= 0 {
+		sock = sock[:j]
+	}
+	rest, ok := strings.CutPrefix(sock, filepath.Clean(privateDir)+"/iroh-")
+	return ok && strings.HasSuffix(rest, "/proxy.sock") && !strings.Contains(strings.TrimSuffix(rest, "/proxy.sock"), "/")
+}
+
+// sweepStale parses `ps -axww -o pid=,ppid=,args=` output.
+func sweepStale(out []byte, path, privateDir string) int {
 	killed := 0
 	for _, line := range strings.Split(string(bytes.TrimSpace(out)), "\n") {
 		f := strings.Fields(line)
@@ -38,11 +55,8 @@ func sweepStale(out []byte, path string) int {
 		}
 		rest := strings.TrimSpace(line)
 		rest = strings.TrimSpace(strings.TrimPrefix(rest, f[0]))
-		comm := strings.TrimSpace(strings.TrimPrefix(rest, f[1]))
-		if exe, err := os.Readlink("/proc/" + f[0] + "/exe"); err == nil {
-			comm = exe // Linux truncates comm to 15 characters
-		}
-		if comm != path {
+		args, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimPrefix(rest, f[1])), path+" ")
+		if !ok || !ownedHelperArgs(args, privateDir) {
 			continue
 		}
 		if syscall.Kill(-pid, syscall.SIGKILL) != nil && syscall.Kill(pid, syscall.SIGKILL) != nil {

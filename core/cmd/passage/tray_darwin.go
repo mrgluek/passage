@@ -19,6 +19,7 @@ import (
 	"image/png"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -80,7 +81,7 @@ func runDesktop(dir string, autostart bool) {
 		systray.SetTemplateIcon(icon, icon)
 		d.update()
 		quitOnSignal(func() { macQuit() })
-		if n := tunnel.SweepStaleHelpers(irohHelper()); n > 0 {
+		if n := tunnel.SweepStaleHelpers(irohHelper(), filepath.Join(a.path(dataName), "iroh")); n > 0 {
 			go a.event("stopped %d helper(s) left by an earlier run", n)
 		}
 		go func() { a.run(ctx); close(done) }()

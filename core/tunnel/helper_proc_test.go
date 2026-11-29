@@ -78,50 +78,63 @@ func trimNL(b []byte) []byte {
 	return b
 }
 
-// The sweep kills an orphan of this exact path, and leaves a helper that has
-// a living parent alone.
-func TestSweepStaleHelpersKillsOnlyOrphans(t *testing.T) {
+// orphanOf starts the test binary as a helper with args, orphaned to init.
+func orphanOf(t *testing.T, exe string, args ...string) int {
+	t.Helper()
+	pidFile := t.TempDir() + "/orphan.pid"
+	sh := exec.Command("/bin/sh", append([]string{"-c", `p="$0"; f="$1"; shift; "$p" "$@" & echo $! > "$f"`, exe, pidFile}, args...)...)
+	sh.Env = append(os.Environ(), "PASSAGE_TEST_SLEEP=1")
+	if err := sh.Run(); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	for i := 0; i < 100 && pid == 0; i++ {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			pid, _ = strconv.Atoi(string(trimNL(b)))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("orphan did not start")
+	}
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	return pid
+}
+
+// The sweep kills an orphan of this exact path that carries a socket Passage
+// made, and leaves a helper with a living parent and an orphan of the same
+// executable that someone else started (a LaunchAgent, for instance).
+func TestSweepStaleHelpersKillsOnlyOurOrphans(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), "PASSAGE_TEST_SLEEP=1")
-	pidFile := t.TempDir() + "/orphan.pid"
-	// The shell exits at once, so the background helper is orphaned.
-	sh := exec.Command("/bin/sh", "-c", `"$0" & echo $! > "$1"`, exe, pidFile)
-	sh.Env = env
-	if err := sh.Run(); err != nil {
-		t.Fatal(err)
-	}
-	var orphan int
-	for i := 0; i < 100 && orphan == 0; i++ {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			orphan, _ = strconv.Atoi(string(trimNL(b)))
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if orphan == 0 {
-		t.Fatal("orphan did not start")
-	}
-	defer syscall.Kill(orphan, syscall.SIGKILL)
-	owned := exec.Command(exe)
-	owned.Env = env
+	priv := t.TempDir()
+	sock := priv + "/iroh-123/proxy.sock"
+	ours := orphanOf(t, exe, "connect-unix", "--socket-path", sock, "--relay", "r")
+	foreign := orphanOf(t, exe, "connect-unix", "--socket-path", "/tmp/other/proxy.sock", "--relay", "r")
+	bare := orphanOf(t, exe)
+	owned := exec.Command(exe, "connect-unix", "--socket-path", priv+"/iroh-9/proxy.sock", "--relay", "r")
+	owned.Env = append(os.Environ(), "PASSAGE_TEST_SLEEP=1")
 	if err := owned.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { owned.Process.Kill(); owned.Wait() }()
 	time.Sleep(300 * time.Millisecond)
-	if out, _ := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(orphan)).Output(); strings.TrimSpace(string(out)) != "1" {
+	if out, _ := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(ours)).Output(); strings.TrimSpace(string(out)) != "1" {
 		t.Skipf("orphan was not reparented to init (ppid %q)", out)
 	}
-	if n := SweepStaleHelpers(exe + ".other"); n != 0 {
+	if n := SweepStaleHelpers(exe+".other", priv); n != 0 {
 		t.Fatalf("a different path killed %d", n)
 	}
-	if n := SweepStaleHelpers(exe); n < 1 {
-		t.Fatalf("sweep killed %d, want the orphan", n)
+	if n := SweepStaleHelpers(exe, priv); n != 1 {
+		t.Fatalf("sweep killed %d, want only our orphan", n)
 	}
-	if !waitGone(orphan) {
-		t.Fatal("orphan survived the sweep")
+	if !waitGone(ours) {
+		t.Fatal("our orphan survived the sweep")
+	}
+	if !alive(foreign) || !alive(bare) {
+		t.Fatal("a helper Passage did not start was killed")
 	}
 	if !alive(owned.Process.Pid) {
 		t.Fatal("helper with a living parent was killed")
@@ -129,9 +142,13 @@ func TestSweepStaleHelpersKillsOnlyOrphans(t *testing.T) {
 }
 
 func TestSweepStaleParsesPaths(t *testing.T) {
-	// Nothing matches: no process has these ids' parent as init and this path.
-	out := []byte("  999999     1 /Applications/Other App/passage-iroh\n  999998 5 /x/passage-iroh\n bad line\n")
-	if n := sweepStale(out, "/x/passage-iroh"); n != 0 {
+	out := []byte("  999999     1 /Applications/Other App/passage-iroh connect-unix --socket-path /x y/iroh-1/proxy.sock --relay r\n" +
+		"  999998 5 /x/passage-iroh connect-unix --socket-path /d/iroh-1/proxy.sock --relay r\n" +
+		"  999997 1 /x/passage-iroh connect-unix --socket-path /d/iroh-1/sub/proxy.sock --relay r\n bad line\n")
+	if n := sweepStale(out, "/x/passage-iroh", "/d"); n != 0 {
 		t.Fatalf("killed %d", n)
+	}
+	if !ownedHelperArgs("connect-unix --socket-path /Users/a b/iroh/iroh-7/proxy.sock --relay r x", "/Users/a b/iroh") {
+		t.Fatal("path with a space not recognised")
 	}
 }
