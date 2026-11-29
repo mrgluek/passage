@@ -48,7 +48,7 @@ func (t *Tunnel) watchTrial(c net.Conn, trial *groupTrial) *trialConn {
 }
 
 func (t *Tunnel) hasTrialHoldLocked(g *group) bool {
-	if g.kind == kindOther {
+	if g.bare() {
 		return false
 	}
 	for _, r := range []Route{RouteDirect, RouteSmart} {
@@ -63,7 +63,7 @@ func (t *Tunnel) startTrialLocked(g *group, usable func(Route) bool, fallback Ro
 	if g.trial != nil && g.trial.released.Load() {
 		g.trial = nil
 	}
-	if t.mode != ModeAuto || strings.HasPrefix(t.only, "route:") || g.kind == kindOther ||
+	if t.mode != ModeAuto || strings.HasPrefix(t.only, "route:") || g.bare() ||
 		!usable(fallback) || g.trial != nil ||
 		!g.lastTrial.IsZero() && t.timeNow().Sub(g.lastTrial) < 30*time.Second {
 		return nil
@@ -98,7 +98,7 @@ func (t *Tunnel) finishTrial(trial *groupTrial, stalled bool) {
 	}
 	g.trial = nil
 	trial.released.Store(true)
-	if t.mode != ModeAuto || strings.HasPrefix(t.only, "route:") || g.kind == kindOther || h.state != Trial {
+	if t.mode != ModeAuto || strings.HasPrefix(t.only, "route:") || g.bare() || h.state != Trial {
 		return
 	}
 	outcome := "ok"

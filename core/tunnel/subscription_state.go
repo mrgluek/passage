@@ -151,7 +151,7 @@ func RestoreSubscriptionState(cfg Config, path string) (Config, error) {
 			saved.Name, saved.Sources, saved.ReadKey = sub.Name, sources, slices.Clone(sub.ReadKey)
 			saved.InviteSources = slices.Clone(sub.originalSources())
 			if !trusted {
-				saved.BundleSources, saved.Canaries, saved.References, saved.RefsCleared, saved.Sites = nil, nil, nil, false, nil
+				saved.BundleSources, saved.Canaries, saved.References, saved.RefsCleared, saved.Sites, saved.Apps = nil, nil, nil, false, nil, nil
 			}
 			saved.SourceStats = saved.retainedSourceStats()
 			cfg.Subscriptions[j] = saved

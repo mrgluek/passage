@@ -46,9 +46,17 @@ func channelLines(t tr, s tunnel.Status, now time.Time, previous map[string]time
 		if kind == "relay" && g.App != "" {
 			kind = g.App
 		}
+		if kind == "app" {
+			kind = name // "app:label", after the built-in kinds
+		}
 		kinds[kind] = append(kinds[kind], g)
 	}
 	order := []string{"relay", "telegram", "whatsapp", "signal", "other"}
+	for _, name := range names { // app groups by label
+		if strings.HasPrefix(name, "app:") && len(kinds[name]) > 0 {
+			order = append(order, name)
+		}
+	}
 	count := 0
 	for _, kind := range order {
 		if len(kinds[kind]) > 0 {
@@ -71,8 +79,13 @@ func channelLines(t tr, s tunnel.Status, now time.Time, previous map[string]time
 				routes = append(routes, route)
 			}
 		}
+		joined := strings.Join(routes, t.f("channel_and"))
+		if label, ok := strings.CutPrefix(kind, "app:"); ok {
+			parts = append(parts, t.f("group_app", label, joined))
+			continue
+		}
 		key := map[string]string{"relay": "group_mail", "telegram": "group_telegram", "whatsapp": "group_whatsapp", "signal": "group_signal", "other": "group_other"}[kind]
-		parts = append(parts, t.f(key, strings.Join(routes, t.f("channel_and"))))
+		parts = append(parts, t.f(key, joined))
 	}
 	if len(parts) == 0 {
 		route := channelRoute(t, s.Mode, s.Route, "", cmp.Or(s.Via, onlyType(s)))

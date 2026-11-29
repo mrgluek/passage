@@ -252,8 +252,12 @@ func otherOutcomeOf(err error) otherOutcome {
 	return otherFailed
 }
 
-// logDest is addr as the log may show it: an IP literal becomes its network.
+// logDest is addr as the log may show it: an IP literal becomes its network,
+// and an app group's address its label.
 func logDest(g *group, addr string) string {
+	if g.kind == kindApp {
+		return g.name
+	}
 	if g.kind != kindOther {
 		return addr
 	}
@@ -267,7 +271,7 @@ func logDest(g *group, addr string) string {
 // logErr is err's text with the address of an "other" destination replaced.
 func logErr(g *group, addr string, err error) string {
 	text := err.Error()
-	if g.kind != kindOther {
+	if g.kind != kindOther && g.kind != kindApp {
 		return text
 	}
 	host, _, _ := net.SplitHostPort(addr)

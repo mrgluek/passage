@@ -10,6 +10,10 @@
 - Desktop: fewer freezes. A stuck DNS-path socket can no longer block the
   status, new connections or quitting, and IPv6 resolvers are skipped, also
   after a network change, while the device has no IPv6 route.
+- A subscription can list app groups: address ranges and names for apps that
+  connect by IP address. A group goes direct first and through the tunnel after
+  the usual delay, or only through the tunnel. The home screen shows each group
+  by its label.
 
 ## 0.9.11
 

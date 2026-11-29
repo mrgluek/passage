@@ -244,7 +244,7 @@ func restoreStep(s savedStep, groupHold bool) *hold {
 }
 
 func (t *Tunnel) rememberGroupHoldLocked(g *group) {
-	if g == nil || g.kind == kindOther {
+	if g == nil || g.bare() {
 		return
 	}
 	s := savedHold{Route: g.route.String(), Direct: saveStep(g.stalls[RouteDirect]), Smart: saveStep(g.stalls[RouteSmart])}
@@ -255,7 +255,7 @@ func (t *Tunnel) rememberGroupHoldLocked(g *group) {
 }
 
 func (t *Tunnel) loadGroupHoldLocked(g *group) {
-	if g.memoryRestored || g.kind == kindOther {
+	if g.memoryRestored || g.bare() {
 		return
 	}
 	g.memoryRestored = true

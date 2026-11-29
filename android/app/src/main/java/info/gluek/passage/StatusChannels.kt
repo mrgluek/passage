@@ -32,10 +32,12 @@ object StatusChannels {
                 (first != null && now - first < 300_000)
             if (!visible) continue
             shown[g.name] = first ?: now
-            val kind = if (g.kind == "relay" && g.app.isNotEmpty()) g.app else g.kind
+            val kind = if (g.kind == "relay" && g.app.isNotEmpty()) g.app else if (g.kind == "app") g.name else g.kind
             kinds.getOrPut(kind) { mutableListOf() } += g
         }
-        val order = listOf("relay" to labels.mail, "telegram" to labels.telegram, "whatsapp" to labels.whatsapp, "signal" to labels.signal, "other" to labels.other)
+        // App groups from the subscription follow the built-in kinds, by label.
+        val apps = kinds.keys.filter { it.startsWith("app:") }.sorted().map { it to it.removePrefix("app:") }
+        val order = listOf("relay" to labels.mail, "telegram" to labels.telegram, "whatsapp" to labels.whatsapp, "signal" to labels.signal, "other" to labels.other) + apps
         val compact = order.count { kinds[it.first]?.isNotEmpty() == true } >= 3
         val parts = order.mapNotNull { (kind, label) ->
             kinds[kind]?.let { channel ->

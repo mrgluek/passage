@@ -50,9 +50,10 @@ const (
 	kindRelay    groupKind = iota // one mail relay, by host name: TLS probes to it
 	kindTelegram                  // IP literals in Telegram's ranges: MTProto probes
 	kindOther                     // other IP literals: not probed
+	kindApp                       // a subscription's app group: IP ranges and names, not probed
 )
 
-var kindNames = [...]string{"relay", "telegram", "other"}
+var kindNames = [...]string{"relay", "telegram", "other", "app"}
 
 func (k groupKind) String() string { return kindNames[k] }
 
@@ -110,6 +111,19 @@ type group struct {
 	noSuchNameAt     time.Time // newest direct lookup that found no such name
 	carried          bool      // a connection to this group has opened
 	settling         int       // first dials in progress
+	appOnly          bool      // an app group of the tunnel-only kind
+	conns            int       // connections opened, counted for app groups
+}
+
+// bare says the group has no probes and no route memory: other IP literals
+// and the subscription's app groups.
+func (g *group) bare() bool { return g.kind == kindOther || g.kind == kindApp }
+
+func (g *group) appConns() int {
+	if g.kind == kindApp {
+		return g.conns
+	}
+	return 0
 }
 
 // viaLocked is the route type behind the tunnel while the group uses it.
@@ -222,6 +236,8 @@ type Tunnel struct {
 	mode        string
 	only        string            // route type or ID the tunnel is limited to, with mode always
 	relays      map[string]*group // by host name
+	apps        *appSet
+	appGroups   map[string]*group // by label
 	telegram    *group
 	other       *group
 	routeGen    atomic.Int64      // bumped on every route change, for the shell to nudge the core
@@ -361,7 +377,9 @@ func Start(cfg Config) (*Tunnel, error) {
 		mode:   mode,
 		conns:  map[*tracked]struct{}{},
 		relays: map[string]*group{},
+		apps:   newAppSet(cfg.AppGroups()),
 
+		appGroups:   map[string]*group{},
 		siteRemotes: map[net.Conn]struct{}{},
 	}
 	t.log.now = t.timeNow
@@ -634,7 +652,13 @@ func kindOf(addr string) groupKind {
 // groupForLocked returns addr's group, making a relay's on first use.
 // Caller holds t.mu.
 func (t *Tunnel) groupForLocked(addr string) *group {
-	switch kindOf(addr) {
+	k := kindOf(addr)
+	if k != kindTelegram {
+		if g := t.appGroupLocked(addr); g != nil {
+			return g
+		}
+	}
+	switch k {
 	case kindTelegram:
 		return t.telegram
 	case kindRelay:
@@ -645,10 +669,41 @@ func (t *Tunnel) groupForLocked(addr string) *group {
 	}
 }
 
-// groupsLocked lists every group: Telegram, other, then the relays by name.
-// Caller holds t.mu.
+// appGroupLocked returns the app group addr belongs to, making it on first
+// use; nil when addr is in none. With the tunnel switched off the app groups
+// do not apply. Caller holds t.mu.
+func (t *Tunnel) appGroupLocked(addr string) *group {
+	if t.mode == ModeOff {
+		return nil
+	}
+	rule := t.apps.match(addr)
+	if rule == nil {
+		return nil
+	}
+	g := t.appGroups[rule.label]
+	if g == nil {
+		g = t.newGroup("app:"+rule.label, kindApp, initialRoute(t.mode))
+		g.appOnly = rule.only
+		if t.mode == ModeAuto {
+			g.route = t.autoRouteLocked(g)
+		}
+		t.appGroups[rule.label] = g
+	}
+	return g
+}
+
+// groupsLocked lists every group: Telegram, other, the app groups by label,
+// then the relays by name. Caller holds t.mu.
 func (t *Tunnel) groupsLocked() []*group {
 	out := []*group{t.telegram, t.other}
+	labels := make([]string, 0, len(t.appGroups))
+	for l := range t.appGroups {
+		labels = append(labels, l)
+	}
+	sort.Strings(labels)
+	for _, l := range labels {
+		out = append(out, t.appGroups[l])
+	}
 	names := make([]string, 0, len(t.relays))
 	for n := range t.relays {
 		names = append(names, n)
@@ -662,7 +717,10 @@ func (t *Tunnel) groupsLocked() []*group {
 
 // autoRouteLocked chooses the initial auto route. Caller holds t.mu.
 func (t *Tunnel) autoRouteLocked(g *group) Route {
-	if t.mode != ModeAuto || g.kind == kindOther {
+	if g.appOnly && t.mode == ModeAuto && t.ways[RouteTunnel].dial != nil {
+		return RouteTunnel
+	}
+	if t.mode != ModeAuto || g.bare() {
 		return RouteDirect
 	}
 	if route, held := t.restoreGroupHoldLocked(g); held {
@@ -917,7 +975,7 @@ func (t *Tunnel) setRouteLocked(g *group, r Route, reason string) {
 	g.route = r
 	g.routeID = ""
 	t.rememberGroupHoldLocked(g)
-	if g.kind != kindOther && (old == RouteTunnel || r == RouteTunnel) {
+	if !g.bare() && (old == RouteTunnel || r == RouteTunnel) {
 		rememberTunnel(t.cfg, g.name, r == RouteTunnel, t.timeNow())
 	}
 	g.routeSince = t.timeNow()
@@ -1084,6 +1142,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	}
 	t.conns[tr] = struct{}{}
 	t.stats[route].Conns++
+	g.conns++
 	if route == RouteTunnel {
 		tr.via = t.viaOf(remote)
 		tr.routeID = connRouteID(remote)
@@ -1248,6 +1307,9 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 	}
 	t.mu.Lock()
 	route, mode := g.route, t.mode
+	if g.appOnly {
+		route = RouteTunnel
+	}
 	if mode == ModeAuto && route != RouteTunnel && t.groupStalledLocked(g, route) {
 		for n := RouteDirect; n < numRoutes; n++ {
 			if usable(n) && !t.groupStalledLocked(g, n) {
@@ -1409,7 +1471,7 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 		}
 		t.mu.Unlock()
 		if logFailures {
-			t.log.add("%s dial %s failed (%v); trying %s", r, addr, err, next)
+			t.log.add("%s dial %s failed (%v); trying %s", r, logDest(g, addr), logErr(g, addr, err), next)
 		}
 		r = next
 	}
@@ -1577,7 +1639,7 @@ func (t *Tunnel) nextRouteLocked(g *group, r Route) Route {
 // usableLocked: r is set up, and allowed for g (MTProto is not TLS, so the
 // smart route's strategies don't apply to Telegram). Caller holds t.mu.
 func (t *Tunnel) usableLocked(g *group, r Route) bool {
-	return t.ways[r].dial != nil && !(g.kind == kindTelegram && r == RouteSmart)
+	return t.ways[r].dial != nil && !(g.kind == kindTelegram && r == RouteSmart) && !(g.appOnly && r != RouteTunnel)
 }
 
 func (t *Tunnel) strategyNameLocked() string {
@@ -1702,7 +1764,7 @@ func (gs *group) probeIn() time.Duration {
 // and its data centers. Nothing until g has seen traffic. Caller holds t.mu.
 func (t *Tunnel) targetsLocked(g *group) []string {
 	gs := g
-	if !gs.seen || gs.kind == kindOther {
+	if !gs.seen || gs.bare() {
 		return nil
 	}
 	hosts := make([]string, 0, len(gs.hosts))
@@ -2172,7 +2234,7 @@ func (t *Tunnel) applyProbe(g *group, res probeResult) {
 			route = gs.route
 		}
 	}
-	if t.mode != ModeAuto || g.kind == kindOther {
+	if t.mode != ModeAuto || g.bare() {
 		return
 	}
 	if repeatedFailures && gs.route == RouteDirect && route == RouteTunnel && !t.hasTrialHoldLocked(g) &&
@@ -2521,7 +2583,7 @@ type Status struct {
 // GroupStatus is one group's part of Status.
 type GroupStatus struct {
 	App            string            `json:"app,omitempty"`
-	Kind           string            `json:"kind"` // relay, telegram or other
+	Kind           string            `json:"kind"` // relay, telegram, other or app
 	Route          string            `json:"route"`
 	Via            string            `json:"via,omitempty"`
 	RouteID        string            `json:"route_id,omitempty"`
@@ -2536,7 +2598,9 @@ type GroupStatus struct {
 	// DirectSlowUntil is set while the tunnel is preferred because direct connects are slow.
 	DirectSlowUntil *time.Time `json:"direct_slow_until,omitempty"`
 	Targets         []string   `json:"targets"` // what the next probe checks
-	active          bool
+	// Conns counts the connections an app group has carried since the start.
+	Conns  int `json:"conns,omitempty"`
+	active bool
 }
 
 func (t *Tunnel) groupRouteIDLocked(g *group) string {
@@ -2611,7 +2675,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		s.Forwards = append(s.Forwards, row)
 	}
 	for _, gs := range t.groupsLocked() {
-		if gs.kind == kindOther && gs.lastConn.IsZero() {
+		if gs.bare() && gs.lastConn.IsZero() {
 			continue
 		}
 		var lastConn *time.Time
@@ -2634,6 +2698,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 			DirectSlowUntil: slowUntil,
 			Kind:            gs.kind.String(),
 			App:             groupApp(gs.kind.String(), gs.name),
+			Conns:           gs.appConns(),
 			Route:           gs.route.String(),
 			Via:             gs.viaLocked(),
 			RouteID:         t.groupRouteIDLocked(gs),
@@ -2797,7 +2862,7 @@ func (h *logHandler) WithAttrs(as []slog.Attr) slog.Handler {
 func (h *logHandler) WithGroup(string) slog.Handler { return h }
 
 func (t *Tunnel) groupStalledLocked(g *group, r Route) bool {
-	if g == nil || g.kind == kindOther && r != RouteTunnel {
+	if g == nil || g.bare() && r != RouteTunnel {
 		return false
 	}
 	h := g.stalls[r]
@@ -2856,7 +2921,7 @@ func (t *Tunnel) connectionFeedbackNote(g *group, r Route, key, via, note string
 			g.stalls[r] = h
 		}
 	}
-	h.groupHold = g.kind != kindOther && r != RouteTunnel
+	h.groupHold = !g.bare() && r != RouteTunnel
 	if !stalled {
 		if r != RouteTunnel && h.state != Open {
 			g.okStreak = 0
@@ -2873,14 +2938,14 @@ func (t *Tunnel) connectionFeedbackNote(g *group, r Route, key, via, note string
 	if !isFirst {
 		return
 	}
-	if corroborated && g.kind != kindOther && g.route == r && r != RouteTunnel {
+	if corroborated && !g.bare() && g.route == r && r != RouteTunnel {
 		next, fail, ok, state := decide(r, probeResult{Stalled: true, SmartOK: t.usableLocked(g, RouteSmart) && !t.groupStalledLocked(g, RouteSmart)}, max(g.failStreak, blockedAfter-1), g.okStreak, true)
 		g.failStreak, g.okStreak, g.state = fail, ok, state
 		if t.mode == ModeAuto && t.usableLocked(g, next) {
 			t.setRouteLocked(g, next, "stalled")
 		}
 	}
-	if !corroborated && g.kind != kindOther && t.mode == ModeAuto && r != RouteTunnel && !strings.HasPrefix(t.only, "route:") {
+	if !corroborated && !g.bare() && t.mode == ModeAuto && r != RouteTunnel && !strings.HasPrefix(t.only, "route:") {
 		now := t.timeNow()
 		if g.lastUrgent.IsZero() || now.Sub(g.lastUrgent) >= minProbeGap {
 			g.lastUrgent = now
@@ -2926,7 +2991,7 @@ func (t *Tunnel) tickGroupLocked(g *group, now time.Time) {
 		if h == nil {
 			continue
 		}
-		h.groupHold = g.kind != kindOther && Route(r) != RouteTunnel
+		h.groupHold = !g.bare() && Route(r) != RouteTunnel
 		step := h.step
 		h.tick(now, t.log, holdUnit(g, Route(r)))
 		if Route(r) == RouteDirect && step > 0 && h.step == 0 {
