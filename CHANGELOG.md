@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.13
+
+- Updates: the app trusts a list of update keys (the current one and a next
+  one for rotation). Releases signed by the current key verify as before.
+- Release files carry a build attestation: `gh attestation verify <file>
+  --repo mrgluek/passage` shows the workflow and commit that built them.
+- The release workflow builds only from a signed tag whose commit is on
+  `main`, and reads the public keys from `release/keys.env`.
+
 ## 0.9.12
 
 - Desktop: Settings > Browsers shows the sites in the list by kind (smart,

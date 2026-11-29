@@ -10,8 +10,28 @@ permissions:
   contents: read
 
 jobs:
+  # Nothing builds or signs unless the tag is signed by the author's git key
+  # and its commit is on main. The signers file is the one in the tagged tree.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The checkout may keep only the commit; fetch the tag object itself.
+          git fetch --force origin "+refs/tags/$TAG:refs/tags/$TAG" "+refs/heads/main:refs/remotes/origin/main"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA" || { echo "tag moved since the run started" >&2; exit 1; }
+          scripts/verify-tag.sh "$TAG" release/git_allowed_signers origin/main
+
   # The iroh helper is Rust, so each platform builds on its own runner.
   cli:
+    needs: verify
     strategy:
       matrix:
         include:
@@ -40,6 +60,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Load the public keys
+        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
+
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -54,8 +77,6 @@ jobs:
 
       - name: Build passage-cli
         env:
-          PASSAGE_LINK_AUTHOR_KEY: ${{ vars.PASSAGE_LINK_AUTHOR_KEY }}
-          PASSAGE_UPDATE_PUBLIC_KEY: ${{ vars.PASSAGE_UPDATE_PUBLIC_KEY }}
           PASSAGE_UPDATE_SOURCES: ${{ vars.PASSAGE_UPDATE_SOURCES }}
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
           TAG: ${{ github.ref_name }}
@@ -64,8 +85,6 @@ jobs:
       - name: Build macOS app
         if: runner.os == 'macOS'
         env:
-          PASSAGE_LINK_AUTHOR_KEY: ${{ vars.PASSAGE_LINK_AUTHOR_KEY }}
-          PASSAGE_UPDATE_PUBLIC_KEY: ${{ vars.PASSAGE_UPDATE_PUBLIC_KEY }}
           PASSAGE_UPDATE_SOURCES: ${{ vars.PASSAGE_UPDATE_SOURCES }}
           TAG: ${{ github.ref_name }}
           ARCH: ${{ matrix.arch }}
@@ -85,7 +104,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: cli
+    needs: [verify, cli]
     runs-on: ubuntu-latest
     permissions:
       contents: write # creates the release
@@ -94,6 +113,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Load the public keys
+        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
 
       - name: Check the Gradle wrapper
         run: |
@@ -132,8 +154,6 @@ jobs:
 
       - name: Build libpassage.so
         env:
-          PASSAGE_LINK_AUTHOR_KEY: ${{ vars.PASSAGE_LINK_AUTHOR_KEY }}
-          PASSAGE_UPDATE_PUBLIC_KEY: ${{ vars.PASSAGE_UPDATE_PUBLIC_KEY }}
           PASSAGE_UPDATE_SOURCES: ${{ vars.PASSAGE_UPDATE_SOURCES }}
         run: scripts/build-native.sh
 
@@ -162,7 +182,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           PASSAGE_UPDATE_KEY: ${{ secrets.PASSAGE_UPDATE_KEY }}
-          PASSAGE_UPDATE_PUBLIC_KEY: ${{ vars.PASSAGE_UPDATE_PUBLIC_KEY }}
           PASSAGE_RELEASE_SSH_KEY: ${{ secrets.PASSAGE_RELEASE_SSH_KEY }}
           PASSAGE_SIGN_REQUIRED: ${{ vars.PASSAGE_SIGN_REQUIRED }}
         run: |
@@ -215,6 +234,27 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "Passage $version"
           git push origin HEAD:main
+
+  # Build provenance for the published files: which workflow and commit built
+  # them. Check with `gh attestation verify <file> --repo <owner>/<repo>`.
+  attest:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+
+      - name: Attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
 
   website:
     needs: release

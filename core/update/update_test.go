@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -108,7 +109,7 @@ func TestSources(t *testing.T) {
 func TestCheck(t *testing.T) {
 	r := newRelease(t, "1.2.0", []byte("x"))
 	dead := "http://127.0.0.1:1"
-	c := &Client{Key: r.key, Sources: []string{dead, serve(t, r, nil)}}
+	c := &Client{Keys: []ed25519.PublicKey{r.key}, Sources: []string{dead, serve(t, r, nil)}}
 	offer, err := c.Check(context.Background(), "1.1.0", "arm64")
 	if err != nil || offer == nil || offer.Version != "1.2.0" || len(offer.Sources) != 1 {
 		t.Fatalf("offer %+v, err %v", offer, err)
@@ -131,7 +132,7 @@ func TestCheckReportsEverySource(t *testing.T) {
 	good := serve(t, r, nil)
 	missing := httptest.NewServer(http.NotFoundHandler())
 	defer missing.Close()
-	c := &Client{Key: other, Sources: []string{good, missing.URL}}
+	c := &Client{Keys: []ed25519.PublicKey{other}, Sources: []string{good, missing.URL}}
 	_, err := c.Check(context.Background(), "1.1.0", "arm64")
 	if err == nil || !strings.Contains(err.Error(), "signature") || !strings.Contains(err.Error(), "404") {
 		t.Fatal(err)
@@ -141,7 +142,7 @@ func TestCheckReportsEverySource(t *testing.T) {
 func TestCheckRejectsForeignManifest(t *testing.T) {
 	r := newRelease(t, "1.2.0", []byte("x"))
 	other, _, _ := ed25519.GenerateKey(nil)
-	c := &Client{Key: other, Sources: []string{serve(t, r, nil)}}
+	c := &Client{Keys: []ed25519.PublicKey{other}, Sources: []string{serve(t, r, nil)}}
 	if offer, err := c.Check(context.Background(), "1.1.0", "arm64"); err == nil || offer != nil {
 		t.Fatalf("offer %+v, err %v", offer, err)
 	}
@@ -151,7 +152,7 @@ func TestCheckUsesNextRoute(t *testing.T) {
 	r := newRelease(t, "1.2.0", []byte("x"))
 	var plain net.Dialer
 	broken := func(context.Context, string, string) (net.Conn, error) { return nil, fmt.Errorf("filtered") }
-	c := &Client{Key: r.key, Sources: []string{serve(t, r, nil)}, Dials: func() []Dial { return []Dial{broken, plain.DialContext} }}
+	c := &Client{Keys: []ed25519.PublicKey{r.key}, Sources: []string{serve(t, r, nil)}, Dials: func() []Dial { return []Dial{broken, plain.DialContext} }}
 	if offer, err := c.Check(context.Background(), "1.1.0", "arm64"); err != nil || offer == nil {
 		t.Fatalf("offer %+v, err %v", offer, err)
 	}
@@ -170,7 +171,7 @@ func TestDownloadSpansChunks(t *testing.T) {
 	r.offer.Sources = []string{serve(t, r, nil)}
 	dest := filepath.Join(t.TempDir(), "app.apk")
 	var last int64
-	c := &Client{Key: r.key}
+	c := &Client{Keys: []ed25519.PublicKey{r.key}}
 	if err := c.Download(context.Background(), r.offer, dest, func(done, _ int64) { last = done }); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestDownloadResumesAfterCuts(t *testing.T) {
 		})
 	})}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err != nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(dest)
@@ -239,7 +240,7 @@ func TestDownloadContinuesPartialFile(t *testing.T) {
 	if err := os.WriteFile(dest+".part", r.content[:40_000], 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err != nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := firstRange.Load(); got != "bytes=40000-99999" {
@@ -254,7 +255,7 @@ func TestDownloadRejectsWrongContent(t *testing.T) {
 	bad.content[10]++
 	r.offer.Sources = []string{serve(t, bad, nil)}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err == nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err == nil {
 		t.Fatal("accepted wrong content")
 	}
 	for _, p := range []string{dest, dest + ".part"} {
@@ -271,7 +272,7 @@ func TestDownloadMovesPastWrongBytes(t *testing.T) {
 	bad.content[10]++
 	r.offer.Sources = []string{serve(t, bad, nil), serve(t, r, nil)}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err != nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(dest)
@@ -294,7 +295,7 @@ func TestDownloadResumedFileDoesNotBlameTheOnlySource(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.offer.Sources = []string{serve(t, r, nil)}
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err != nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
 		t.Fatalf("the honest source was blamed for a bad prefix: %v", err)
 	}
 	got, _ := os.ReadFile(dest)
@@ -307,7 +308,7 @@ func TestDownloadMovesToNextSource(t *testing.T) {
 	r := newRelease(t, "1.2.0", content(1000))
 	r.offer.Sources = []string{"http://127.0.0.1:1", serve(t, r, nil)}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err != nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -316,7 +317,7 @@ func TestDownloadGivesUp(t *testing.T) {
 	r := newRelease(t, "1.2.0", content(1000))
 	r.offer.Sources = []string{"http://127.0.0.1:1"}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	if err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil); err == nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -327,7 +328,7 @@ func TestDownloadCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	if err := (&Client{Key: r.key}).Download(ctx, r.offer, dest, nil); err == nil {
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(ctx, r.offer, dest, nil); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -343,7 +344,7 @@ func TestCheckPicksNewestSource(t *testing.T) {
 		}
 		return release{key: pub, body: body}
 	}
-	c := &Client{Key: pub, Sources: []string{serve(t, sign("1.1.0"), nil), serve(t, sign("1.3.0"), nil)}}
+	c := &Client{Keys: []ed25519.PublicKey{pub}, Sources: []string{serve(t, sign("1.1.0"), nil), serve(t, sign("1.3.0"), nil)}}
 	offer, err := c.Check(context.Background(), "1.0.0", "arm64")
 	if err != nil || offer == nil || offer.Version != "1.3.0" {
 		t.Fatalf("offer %+v, err %v", offer, err)
@@ -376,7 +377,7 @@ func TestDownloadWrongBytesEverywhereBoundsRequests(t *testing.T) {
 		r.offer.Sources = append(r.offer.Sources, serve(t, bad, count))
 	}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	err := (&Client{Key: r.key}).Download(context.Background(), r.offer, dest, nil)
+	err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil)
 	if !errors.Is(err, errMismatch) {
 		t.Fatalf("err = %v", err)
 	}
@@ -406,7 +407,7 @@ func TestDownloadCancelDuringRetryReportsCancel(t *testing.T) {
 	}
 	r.offer.Sources = []string{serve(t, bad, trip), serve(t, bad, trip), serve(t, bad, trip)}
 	dest := filepath.Join(t.TempDir(), "app.apk")
-	err := (&Client{Key: r.key}).Download(ctx, r.offer, dest, nil)
+	err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(ctx, r.offer, dest, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -416,7 +417,7 @@ func TestRefusalSurvivesLaterFailures(t *testing.T) {
 	r := newRelease(t, "1.2.0", content(1000))
 	refused := func(context.Context, string, string) (net.Conn, error) { return nil, tunnel.ErrDestinationRefused }
 	timeout := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("timeout") }
-	c := &Client{Key: r.key, Sources: []string{"http://update.example.org"}, Dials: func() []Dial { return []Dial{refused, timeout} }}
+	c := &Client{Keys: []ed25519.PublicKey{r.key}, Sources: []string{"http://update.example.org"}, Dials: func() []Dial { return []Dial{refused, timeout} }}
 	if _, err := c.Check(context.Background(), "1.1.0", "arm64"); !errors.Is(err, tunnel.ErrDestinationRefused) {
 		t.Fatalf("check: %v", err)
 	}
@@ -436,10 +437,91 @@ func TestSignatureErrorSurvivesEarlierRefusal(t *testing.T) {
 	}
 	timeout := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("timeout") }
 	for _, dials := range [][]Dial{{refused, plain}, {refused, plain, timeout}} {
-		c := &Client{Key: other.key, Sources: []string{source}, Dials: func() []Dial { return dials }}
+		c := &Client{Keys: []ed25519.PublicKey{other.key}, Sources: []string{source}, Dials: func() []Dial { return dials }}
 		_, err := c.Check(context.Background(), "1.1.0", "arm64")
 		if !IsManifestError(err) || !strings.Contains(err.Error(), "signature") {
 			t.Fatalf("%d ways: %v", len(dials), err)
+		}
+	}
+}
+
+func signedBy(t *testing.T, version string, key ed25519.PrivateKey) []byte {
+	t.Helper()
+	sum := sha256.Sum256([]byte(version))
+	file := File{Name: "app.apk", Size: 1, SHA256: hex.EncodeToString(sum[:])}
+	body, err := Sign(Manifest{Version: version, Files: map[string]File{"arm64": file}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func TestParseAcceptsEitherTrustedKey(t *testing.T) {
+	currentPub, current, _ := ed25519.GenerateKey(nil)
+	nextPub, next, _ := ed25519.GenerateKey(nil)
+	_, unknown, _ := ed25519.GenerateKey(nil)
+	keys := []ed25519.PublicKey{currentPub, nextPub}
+	for name, signer := range map[string]ed25519.PrivateKey{"current": current, "next": next} {
+		if _, err := Parse(signedBy(t, "1.0.0", signer), keys...); err != nil {
+			t.Fatalf("manifest signed by %s key: %v", name, err)
+		}
+	}
+	if _, err := Parse(signedBy(t, "1.0.0", unknown), keys...); err == nil {
+		t.Fatal("accepted a manifest signed by an unknown key")
+	}
+	// The release signed before the list existed still verifies.
+	if _, err := Parse(signedBy(t, "0.9.12", current), currentPub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(signedBy(t, "0.9.12", current), keys...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(signedBy(t, "1.0.0", current)); err == nil {
+		t.Fatal("accepted a manifest with no keys")
+	}
+	if _, err := Parse(signedBy(t, "1.0.0", current), currentPub, make(ed25519.PublicKey, 5)); err == nil {
+		t.Fatal("accepted a malformed key in the list")
+	}
+}
+
+func TestClientTrustsEveryKey(t *testing.T) {
+	currentPub, _, _ := ed25519.GenerateKey(nil)
+	nextPub, next, _ := ed25519.GenerateKey(nil)
+	r := release{body: signedBy(t, "9.0.0", next), content: []byte("x")}
+	c := &Client{Keys: []ed25519.PublicKey{currentPub, nextPub}, Sources: []string{serve(t, r, nil)}}
+	offer, err := c.Check(context.Background(), "1.0.0", "arm64")
+	if err != nil || offer == nil || offer.Version != "9.0.0" {
+		t.Fatalf("offer %v, err %v", offer, err)
+	}
+	c.Keys = []ed25519.PublicKey{currentPub}
+	if _, err := c.Check(context.Background(), "1.0.0", "arm64"); err == nil || !IsManifestError(err) {
+		t.Fatal("a manifest of a key outside the list was accepted")
+	}
+}
+
+func TestTrustedKeys(t *testing.T) {
+	defer func(a, b string) { PublicKey, NextPublicKey = a, b }(PublicKey, NextPublicKey)
+	a, _, _ := ed25519.GenerateKey(nil)
+	b, _, _ := ed25519.GenerateKey(nil)
+	enc := base64.RawURLEncoding.EncodeToString
+	cases := []struct {
+		current, next string
+		want          int
+		fail          bool
+	}{
+		{"", "", 0, true},
+		{"junk", "", 0, true},
+		{enc(a), "", 1, false},
+		{enc(a), enc(b), 2, false},
+		{enc(a), enc(a), 1, false},
+		{enc(a), "junk", 0, true},
+		{"", enc(b), 0, true},
+	}
+	for _, c := range cases {
+		PublicKey, NextPublicKey = c.current, c.next
+		keys, err := TrustedKeys()
+		if (err != nil) != c.fail || len(keys) != c.want {
+			t.Fatalf("%q %q: %d keys, err %v", c.current, c.next, len(keys), err)
 		}
 	}
 }

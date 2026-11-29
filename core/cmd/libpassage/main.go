@@ -24,8 +24,6 @@ import "C"
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -265,12 +263,12 @@ func Java_info_gluek_passage_Native_versions(env *C.JNIEnv, cls C.jclass) C.jbyt
 }
 
 func updateClient(sources []string) (*update.Client, error) {
-	key, err := base64.RawURLEncoding.DecodeString(update.PublicKey)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("this build has no update key")
+	keys, err := update.TrustedKeys()
+	if err != nil {
+		return nil, err
 	}
 	return &update.Client{
-		Key:     ed25519.PublicKey(key),
+		Keys:    keys,
 		Sources: update.Sources(sources),
 		Dials: func() []update.Dial {
 			mu.Lock()

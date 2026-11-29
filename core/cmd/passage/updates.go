@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -54,8 +52,8 @@ type updateView struct {
 var managedBy = detectManaged
 
 func (a *App) updatesEnabled() bool {
-	key, err := base64.RawURLEncoding.DecodeString(update.PublicKey)
-	return err == nil && len(key) == ed25519.PublicKeySize && a.os.updateTarget() != ""
+	_, err := update.TrustedKeys()
+	return err == nil && a.os.updateTarget() != ""
 }
 
 func (a *App) updateViewLocked() updateView {
@@ -129,8 +127,8 @@ func (a *App) updateClientLocked() updateTransport {
 	if a.updateTransport != nil {
 		return a.updateTransport
 	}
-	key, _ := base64.RawURLEncoding.DecodeString(update.PublicKey)
-	return &update.Client{Key: key, Sources: update.Sources(a.linkCfg.UpdateSources), Dials: func() []update.Dial {
+	keys, _ := update.TrustedKeys()
+	return &update.Client{Keys: keys, Sources: update.Sources(a.linkCfg.UpdateSources), Dials: func() []update.Dial {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.tun != nil {

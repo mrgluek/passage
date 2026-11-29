@@ -47,6 +47,13 @@ func TestSignDesktopTargets(t *testing.T) {
 	if err := sign("1.0.1", dir); err == nil {
 		t.Fatal("mismatched public key accepted")
 	}
+	// The next key may sign too; the current key stays valid beside it.
+	t.Setenv("PASSAGE_UPDATE_PUBLIC_KEY", base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize)))
+	t.Setenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY", base64.RawURLEncoding.EncodeToString(public))
+	if err := sign("1.0.1", dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY", "")
 	t.Setenv("PASSAGE_UPDATE_PUBLIC_KEY", "")
 	for _, name := range names {
 		file := filepath.Join(dir, name)

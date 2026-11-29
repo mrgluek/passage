@@ -446,7 +446,7 @@ func TestUpdateDetailKeepsSignatureError(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
-	c := &update.Client{Key: other, Sources: []string{"http://localhost:" + port, srv.URL}, Dials: func() []update.Dial { return []update.Dial{dial} }}
+	c := &update.Client{Keys: []ed25519.PublicKey{other}, Sources: []string{"http://localhost:" + port, srv.URL}, Dials: func() []update.Dial { return []update.Dial{dial} }}
 	_, err = c.Check(context.Background(), "1.0.0", "x")
 	if err == nil || !strings.Contains(a.updateDetail(err), "signature") {
 		t.Fatalf("%v / %q", err, a.updateDetail(err))
