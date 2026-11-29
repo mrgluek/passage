@@ -65,6 +65,29 @@ func TestAppSetTunnelOnlyBeatsTunnel(t *testing.T) {
 	}
 }
 
+func TestAppSetTunnelOnlyParentBeatsDirectFirstChild(t *testing.T) {
+	s := newAppSet([]AppGroup{
+		{Label: "a-race", Via: "tunnel", Targets: []string{"chat.example.org:443"}},
+		{Label: "b-only", Via: "tunnel-only", Targets: []string{"example.org:443"}},
+		{Label: "c-race", Via: "tunnel", Targets: []string{"other.example.com:443"}},
+	})
+	for addr, want := range map[string]string{
+		"chat.example.org:443":    "b-only",
+		"x.chat.example.org:443":  "b-only",
+		"other.example.com:443":   "c-race",
+		"x.other.example.com:443": "c-race",
+		"chat.example.org:80":     "",
+	} {
+		got := ""
+		if r := s.match(addr); r != nil {
+			got = r.label
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", addr, got, want)
+		}
+	}
+}
+
 func TestCleanAppsLimitsAndMerge(t *testing.T) {
 	var targets []string
 	for i := 0; i < maxAppTargets+50; i++ {

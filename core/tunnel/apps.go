@@ -134,10 +134,16 @@ func (s *appSet) match(addr string) *appRule {
 		return nil
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	var best *appRule // the most specific name wins, but tunnel-only at any level beats it
 	for host != "" {
 		for _, r := range s.rules {
 			if ports, ok := r.names[host]; ok && slices.Contains(ports, port) {
-				return r
+				if r.only {
+					return r
+				}
+				if best == nil {
+					best = r
+				}
 			}
 		}
 		i := strings.IndexByte(host, '.')
@@ -146,5 +152,5 @@ func (s *appSet) match(addr string) *appRule {
 		}
 		host = host[i+1:]
 	}
-	return nil
+	return best
 }
