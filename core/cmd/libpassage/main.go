@@ -196,6 +196,19 @@ func Java_info_gluek_passage_Native_status(env *C.JNIEnv, cls C.jclass, events C
 	}{true, cur.Status(int(events))})
 }
 
+// otherAddresses returns the "other" destinations by full address, for the
+// app's own details screen only: reports use the status's networks instead.
+//
+//export Java_info_gluek_passage_Native_otherAddresses
+func Java_info_gluek_passage_Native_otherAddresses(env *C.JNIEnv, cls C.jclass) C.jbyteArray {
+	mu.Lock()
+	defer mu.Unlock()
+	if cur == nil {
+		return result(env, map[string]any{"addresses": []tunnel.OtherAddr{}})
+	}
+	return result(env, map[string]any{"addresses": cur.OtherAddresses()})
+}
+
 //export Java_info_gluek_passage_Native_setMode
 func Java_info_gluek_passage_Native_setMode(env *C.JNIEnv, cls C.jclass, mode C.jbyteArray) C.jbyteArray {
 	mu.Lock()

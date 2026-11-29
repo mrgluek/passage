@@ -519,20 +519,22 @@ type view struct {
 	Full               string            `json:"full"`
 	// LocalTest is the last network test with site names: shown in the
 	// window, never copied or sent (Full is what "copy" takes).
-	LocalTest string        `json:"local_test,omitempty"`
-	StartHint string        `json:"start_hint"`
-	HasLink   bool          `json:"has_link"`
-	Mode      string        `json:"mode"`
-	Routes    []routeChoice `json:"routes"`
-	My        bool          `json:"my"`
-	Auth      bool          `json:"auth"`
-	Host      string        `json:"host"`
-	Port      int           `json:"port"`
-	User      string        `json:"user"`
-	Pass      string        `json:"pass"`
-	ProxyLink string        `json:"proxy_link"` // socks5://
-	TgLink    string        `json:"tg_link"`    // tg://socks
-	VeltaLink string        `json:"velta_link"` // velta://proxy/2
+	LocalTest string `json:"local_test,omitempty"`
+	// LocalOther lists the "other" addresses in full, on this screen only.
+	LocalOther string        `json:"local_other,omitempty"`
+	StartHint  string        `json:"start_hint"`
+	HasLink    bool          `json:"has_link"`
+	Mode       string        `json:"mode"`
+	Routes     []routeChoice `json:"routes"`
+	My         bool          `json:"my"`
+	Auth       bool          `json:"auth"`
+	Host       string        `json:"host"`
+	Port       int           `json:"port"`
+	User       string        `json:"user"`
+	Pass       string        `json:"pass"`
+	ProxyLink  string        `json:"proxy_link"` // socks5://
+	TgLink     string        `json:"tg_link"`    // tg://socks
+	VeltaLink  string        `json:"velta_link"` // velta://proxy/2
 	// Traffic grows while the proxy carries bytes; the window pulses on it.
 	Traffic int64 `json:"traffic"`
 	// AppSeen is true once a chat app has used the proxy.
@@ -609,6 +611,7 @@ func (a *App) viewLocked() (view, bool) {
 		v.WhatsAppStatus = formatWhatsAppStatus(a.t, st.Forwards)
 		v.WhatsAppStatus.Hint = s.WhatsApp && !v.WhatsAppStatus.Connected && time.Since(a.whatsappStarted) >= 30*time.Second
 		full = fullStatus(a.t, st)
+		v.LocalOther = otherLocal(a.t, a.tun.OtherAddresses())
 		for _, r := range st.Stats {
 			v.Traffic += r.Up + r.Down
 		}
@@ -935,6 +938,9 @@ func (a *App) report() string {
 		a.event("network test: %s", diagnosisSummary(d))
 		a.mu.Unlock()
 		test = strings.Split(strings.TrimRight(diagnosis(text, d), "\n"), "\n")
+		if lines := otherNetworkLines(text, t.Status(0).OtherNetworks); len(lines) > 0 {
+			test = append(append(test, ""), lines...)
+		}
 		a.mu.Lock()
 		a.lastTest = d // shown by name in the details, never in the report
 		a.mu.Unlock()

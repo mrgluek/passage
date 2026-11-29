@@ -275,6 +275,8 @@ object StatusText {
                 bytes(r.optLong("up")), bytes(r.optLong("down")))).append('\n')
         }
 
+        otherNetworkLines(c, s).takeIf { it.isNotEmpty() }?.let { sb.append('\n').append(it.joinToString("\n")).append('\n') }
+
         val paths = s.optJSONArray("paths") ?: JSONArray()
         if (paths.length() > 0) {
             // Narrow enough for a phone in portrait: the port is implied by the
@@ -316,6 +318,38 @@ object StatusText {
         return sb.toString()
     }
 
+    /** Format strings for the "other" group's lines. */
+    class OtherText(val title: String, val row: String, val more: String, val localTitle: String) {
+        fun row(host: String, o: JSONObject, hostKey: String = host) = String.format(Locale.ROOT, row, o.optString(hostKey),
+            o.optInt("port"), o.optInt("ok"), o.optInt("stalled"), o.optInt("failed"), o.optInt("refused"), clock(o.optString("last")))
+    }
+
+    fun otherText(c: Context) = OtherText(c.getString(R.string.other_title), c.getString(R.string.other_row),
+        c.getString(R.string.other_more), c.getString(R.string.other_local_title))
+
+    fun otherNetworkLines(c: Context, s: JSONObject) = otherNetworkLines(otherText(c), s)
+
+    /** The "other" group by network and port, as in a report: never an address. */
+    fun otherNetworkLines(text: OtherText, s: JSONObject): List<String> {
+        val o = s.optJSONObject("other_networks") ?: return emptyList()
+        val rows = o.optJSONArray("networks") ?: return emptyList()
+        if (rows.length() == 0) return emptyList()
+        val lines = mutableListOf(text.title)
+        for (i in 0 until rows.length()) lines += text.row("net", rows.getJSONObject(i), "net")
+        if (o.optInt("more") > 0) lines += String.format(Locale.ROOT, text.more, o.optInt("more"))
+        return lines
+    }
+
+    fun otherLocal(c: Context, addresses: JSONArray?) = otherLocal(otherText(c), addresses)
+
+    /** The "other" addresses in full, for the details screen only: never copied or shared. */
+    fun otherLocal(text: OtherText, addresses: JSONArray?): String {
+        if (addresses == null || addresses.length() == 0) return ""
+        val lines = mutableListOf(text.localTitle)
+        for (i in 0 until addresses.length()) lines += text.row("addr", addresses.getJSONObject(i), "addr")
+        return lines.joinToString("\n")
+    }
+
     /**
      * The status for a bug report, without the tunnel zone (private, like
      * everything the link carries).
@@ -337,7 +371,11 @@ object StatusText {
             diagnostics.opt(key)?.let { redactReportValue(it, Diagnostics::redact) }
         }
         r.put("diagnostics", diagnostics)
-        if (networkTest != null) r.put("network_test", JSONArray(networkTest.trimEnd().lines()))
+        val other = otherNetworkLines(c, s)
+        if (networkTest != null || other.isNotEmpty()) {
+            val lines = networkTest?.trimEnd()?.lines().orEmpty()
+            r.put("network_test", JSONArray(if (other.isEmpty()) lines else lines + listOf("") + other))
+        }
         r.put("device_network", JSONObject()
             .put("transport", net.transport)
             .put("dns", JSONArray(net.dns))

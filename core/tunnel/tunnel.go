@@ -186,6 +186,7 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Tunnel is a running local proxy.
 type Tunnel struct {
+	others       otherTracker
 	subs         *subscriptionRuntime
 	cfg          Config
 	resolvers    []string // the paths handed to soar (IPv6 dropped without a route)
@@ -1030,6 +1031,9 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		c.SetWriteDeadline(time.Now().Add(handshakeTimeout))
 	}
 	if err != nil {
+		if g.kind == kindOther {
+			t.recordOther(addr, otherOutcomeOf(err))
+		}
 		if len(forward) > 0 {
 			t.logForwardDialFailure(forward[0], err)
 		}
@@ -1046,7 +1050,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		}
 		t.mu.Unlock()
 		if socks {
-			t.log.add("%s dial %s failed: %v", route, addr, err)
+			t.log.add("%s dial %s failed: %v", route, logDest(g, addr), logErr(g, addr, err))
 			socksReply(c, repHostUnreachable)
 		}
 		return
@@ -1093,6 +1097,12 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		key = addr
 	}
 	if _, trial := raw.(*trialConn); !trial {
+		var noted atomic.Bool
+		note := func(o otherOutcome) {
+			if g.kind == kindOther && noted.CompareAndSwap(false, true) {
+				t.recordOther(addr, o)
+			}
+		}
 		var kept atomic.Bool
 		var watcher *responseWatch
 		lateNote := func() string {
@@ -1104,15 +1114,18 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			return fmt.Sprintf(" after %s, last reply %s ago, last write %s ago, to server %d B, from server %d B", age.Round(time.Second), read.Round(time.Second), write.Round(time.Second), sent, got)
 		}
 		remote = watchResponsesKeep(raw, func() {
+			note(otherOK)
 			poolFeedback(raw, false)
 			t.connectionFeedbackVia(g, route, key, connectionRoute(raw, route), false)
 		}, func(first bool) {
-			note := ""
+			detail := ""
 			if !first {
-				note = lateNote()
+				detail = lateNote()
+			} else {
+				note(otherStalled)
 			}
-			poolFeedbackNote(raw, note, true, first)
-			t.connectionFeedbackNote(g, route, key, connectionRoute(raw, route), note, true, first)
+			poolFeedbackNote(raw, detail, true, first)
+			t.connectionFeedbackNote(g, route, key, connectionRoute(raw, route), detail, true, first)
 			c.Close()
 		}, func() bool {
 			age, got := time.Since(start), down.Load()
@@ -2494,6 +2507,8 @@ type Status struct {
 	// top-level route, state and last probe are the most recently used
 	// relay's, or Telegram's when there are no relays.
 	Groups map[string]GroupStatus `json:"groups"`
+	// OtherNetworks sums up the "other" group by network and port, never by address.
+	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
 	// Started is when the router started; Health is the plain verdict for the windows.
 	Started time.Time `json:"started"`
 	Health  Health    `json:"health"`
@@ -2583,6 +2598,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Soar:           SoarVersion(),
 		Memory:         readMemory(),
 		Groups:         map[string]GroupStatus{},
+		OtherNetworks:  t.others.summary(otherReportTop),
 	}
 	for _, f := range t.forwards {
 		row := f.status
@@ -2936,6 +2952,7 @@ func (t *Tunnel) tickGroupLocked(g *group, now time.Time) {
 }
 
 func (t *Tunnel) tickLocked(now time.Time) {
+	t.logOther(now)
 	for _, g := range t.groupsLocked() {
 		t.tickGroupLocked(g, now)
 	}

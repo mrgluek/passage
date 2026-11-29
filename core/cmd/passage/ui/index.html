@@ -460,7 +460,7 @@ function render(v) {
   renderHome(v);
   renderWhatsApp($("whatsappSettings"), v, false);
   renderBrowser(v);
-  $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "");
+  $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "") + (v.local_other ? "\n" + v.local_other : "");
 }
 
 // ---- The home screen: status, setup steps with app tabs, help.

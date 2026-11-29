@@ -63,6 +63,10 @@
     <string name="status_tunnel">Туннель</string>
     <string name="status_paths">Пути через резолверы (рабочие сверху):</string>
     <string name="status_events">События (новые внизу):</string>
+    <string name="other_title">Прочие адреса по сетям (без адресов):</string>
+    <string name="other_row">  %1$s порт %2$d: ответ %3$d, без ответа %4$d, сбой %5$d, отказ %6$d, последний %7$s</string>
+    <string name="other_more">  ещё сетей: %1$d</string>
+    <string name="other_local_title">Прочие адреса (только на этом телефоне: адреса целиком)</string>
     <string name="diagnostic_events">История приложения (сохраняется при перезапуске):</string>
     <string name="settings">Настройки</string>
     <string name="action_start">Запустить прокси</string>

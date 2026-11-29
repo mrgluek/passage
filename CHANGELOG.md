@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.12
+
+- Desktop: the iroh helper no longer outlives the app.
+- Reports and the log now sum up connections to plain IP addresses by network
+  and port (outcomes: replied, no reply, failed, refused), never by address.
+  The details screen on this device lists those addresses in full; they are not
+  copied or shared with a report.
+
 ## 0.9.11
 
 - Desktop: a subscription can list browser sites that only ever go through the

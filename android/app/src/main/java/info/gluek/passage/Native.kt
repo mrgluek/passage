@@ -23,6 +23,7 @@ object Native {
     @JvmStatic external fun networkChanged()
     @JvmStatic external fun recheck()
     @JvmStatic external fun diagnose(): ByteArray
+    @JvmStatic external fun otherAddresses(): ByteArray
     @JvmStatic external fun versions(): ByteArray
     @JvmStatic external fun updateCheck(request: ByteArray): ByteArray
     @JvmStatic external fun updateDownload(dest: ByteArray): ByteArray

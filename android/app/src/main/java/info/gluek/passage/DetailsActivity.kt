@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.MenuItem
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -17,6 +18,7 @@ class DetailsActivity : ThemedActivity() {
     private lateinit var routes: LinearLayout
     private lateinit var connections: TextView
     private lateinit var status: TextView
+    private lateinit var other: TextView
     private var routeKey = ""
     private val poll = object : Runnable {
         override fun run() { refresh(); main.postDelayed(this, 2_000) }
@@ -49,6 +51,16 @@ class DetailsActivity : ThemedActivity() {
         col.addView(Ui.textButton(this, getString(R.string.details_copy)) {
             Ui.copy(this, getString(R.string.details_status), status.text.toString(), getString(R.string.status_copied))
         })
+        // Full addresses of the "other" group: shown here, never part of the copied status or a report.
+        other = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            setTextIsSelectable(true)
+            setHorizontallyScrolling(false)
+            setLineSpacing(Ui.dp(this@DetailsActivity, 2).toFloat(), 1f)
+            visibility = View.GONE
+        }
+        col.addView(other)
         setContentView(Ui.scroll(this, col))
     }
 
@@ -82,6 +94,7 @@ class DetailsActivity : ThemedActivity() {
             routes.addView(Ui.routeSelector(this, settings, worker::execute, equalWeights = true) { refresh() })
         }
         worker.execute {
+            val local = try { StatusText.otherLocal(this, Native.json(Native.otherAddresses()).optJSONArray("addresses")) } catch (_: Throwable) { "" }
             val (line, body) = try {
                 val snapshot = Native.status()
                 val full = StatusText.full(this, snapshot) + Diagnostics.text(this)
@@ -90,7 +103,10 @@ class DetailsActivity : ThemedActivity() {
                 "" to (getString(R.string.native_broken, e.message ?: e.toString()) + Diagnostics.text(this))
             }
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) { connections.text = line; status.text = body }
+                if (!isFinishing && !isDestroyed) {
+                    connections.text = line; status.text = body
+                    other.text = local; other.visibility = if (local.isEmpty()) View.GONE else View.VISIBLE
+                }
             }
         }
     }
