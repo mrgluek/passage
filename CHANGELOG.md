@@ -7,6 +7,9 @@
   and port (outcomes: replied, no reply, failed, refused), never by address.
   The details screen on this device lists those addresses in full; they are not
   copied or shared with a report.
+- Desktop: fewer freezes. A stuck DNS-path socket can no longer block the
+  status, new connections or quitting, and IPv6 resolvers are skipped, also
+  after a network change, while the device has no IPv6 route.
 
 ## 0.9.11
 

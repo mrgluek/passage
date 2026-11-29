@@ -102,7 +102,8 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			if !hasIPv6Route() {
 				resolvers, _ = withoutIPv6(resolvers)
 			}
-			client = newLazySoar(soar.Config{Zone: params.Zone, ServerKey: ed25519.PublicKey(params.Key), Resolvers: resolvers, TCP: "auto", SafeQName: cmp.Or(cfg.SafeQName, soarSafeQName), MaxPathWindow: soarPathWindow, DialTCP: dialResolver, StreamOnly: isDoT, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			probe := newIPv6Probe(hasIPv6Route)
+			client = newLazySoar(soar.Config{Zone: params.Zone, ServerKey: ed25519.PublicKey(params.Key), Resolvers: resolvers, TCP: "auto", SafeQName: cmp.Or(cfg.SafeQName, soarSafeQName), MaxPathWindow: soarPathWindow, ListenPacket: soarListenPacket(probe), DialTCP: soarDialTCP(probe), StreamOnly: isDoT, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		case "turn":
 			params, err := links.Params[links.TURNParams](r)
 			if err != nil {

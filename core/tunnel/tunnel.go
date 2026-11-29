@@ -384,6 +384,7 @@ func Start(cfg Config) (*Tunnel, error) {
 			// restarts the tunnel and re-checks.
 			resolvers, skipped6 = withoutIPv6(resolvers)
 		}
+		probe := newIPv6Probe(t.hasIPv6Route)
 		t.client = newLazySoar(soar.Config{
 			Zone:          cfg.Zone,
 			ServerKey:     ed25519.PublicKey(key),
@@ -391,7 +392,8 @@ func Start(cfg Config) (*Tunnel, error) {
 			TCP:           "auto",
 			SafeQName:     cmp.Or(cfg.SafeQName, soarSafeQName),
 			MaxPathWindow: soarPathWindow,
-			DialTCP:       dialResolver,
+			ListenPacket:  soarListenPacket(probe),
+			DialTCP:       soarDialTCP(probe),
 			StreamOnly:    isDoT, // DoT resolvers get their TCP (TLS) path at once, no doomed UDP probe
 			Logger:        slog.New(&logHandler{log: t.log}),
 		})

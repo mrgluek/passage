@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/getlantern/soar"
@@ -26,7 +27,21 @@ type lazySoar struct {
 	timer     *time.Timer
 	idleGen   uint64
 	closed    bool
+	// snap is the last answer of the client's own Established and PathStats.
+	// Those wait for the client's lock, which its send loop can hold for as
+	// long as a socket write blocks, so callers read the snapshot instead.
+	snap       atomic.Pointer[soarSnap]
+	refreshing atomic.Bool
+	wait       time.Duration // how long a read waits for a fresh snapshot
 }
+
+type soarSnap struct {
+	client      soarClient
+	established bool
+	paths       []soar.PathStat
+}
+
+const soarSnapWait = 20 * time.Millisecond
 
 func newLazySoar(cfg soar.Config) *lazySoar {
 	return &lazySoar{
@@ -101,19 +116,54 @@ func (c *lazySoar) closeIdle(gen uint64) {
 	client.Close()
 }
 
-func (c *lazySoar) Established() bool {
+// snapshot returns the client's last known state without ever blocking on it
+// for longer than c.wait: a refresh runs in the background, one at a time.
+func (c *lazySoar) snapshot() *soarSnap {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.client != nil && c.client.Established()
+	client := c.client
+	c.mu.Unlock()
+	if client == nil {
+		return nil
+	}
+	var done chan struct{}
+	if c.refreshing.CompareAndSwap(false, true) {
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			defer c.refreshing.Store(false)
+			s := &soarSnap{client: client, established: client.Established(), paths: client.PathStats()}
+			c.snap.Store(s)
+		}()
+	}
+	if done != nil {
+		wait := c.wait
+		if wait == 0 {
+			wait = soarSnapWait
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-done:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+	if s := c.snap.Load(); s != nil && s.client == client {
+		return s
+	}
+	return &soarSnap{client: client}
+}
+
+func (c *lazySoar) Established() bool {
+	s := c.snapshot()
+	return s != nil && s.established
 }
 
 func (c *lazySoar) PathStats() []soar.PathStat {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.client == nil {
+	s := c.snapshot()
+	if s == nil {
 		return nil
 	}
-	return c.client.PathStats()
+	return s.paths
 }
 
 func (c *lazySoar) Close() error {
