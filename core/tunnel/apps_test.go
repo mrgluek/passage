@@ -3,10 +3,13 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	links "github.com/mrgluek/passage-link/link"
@@ -315,5 +318,35 @@ func TestSchemaBumpAppliesAppsToTheSameRevision(t *testing.T) {
 	}
 	if sameApplied(cfg, next, 0) {
 		t.Fatal("new app groups would not restart the router")
+	}
+}
+
+func TestAppGroupDialErrorKeepsResolvedAddressOutOfLog(t *testing.T) {
+	var tun atomic.Int32
+	refused := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("198.51.100.77"), Port: 443},
+			Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}}
+	}
+	tt := appTunnel(t, ModeAuto, refused, echoDialer("T:", &tun))
+	c, code := socksConnect(t, tt.Addr(), "u", "p", "calls.example.org:443")
+	if code != repSucceeded {
+		t.Fatalf("code %d", code)
+	}
+	c.Close()
+	seen := false
+	for _, e := range tt.Status(100).Events {
+		if strings.Contains(e.Msg, "198.51.100.77") {
+			t.Fatalf("resolved address in the log: %q", e.Msg)
+		}
+		seen = seen || strings.Contains(e.Msg, "failed")
+	}
+	if !seen {
+		t.Fatal("no failure logged")
+	}
+	for _, g := range []*group{{kind: kindApp}, {kind: kindOther}} {
+		err := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 443}, Err: errors.New("i/o timeout 2001:db8::1")}
+		if got := logErr(g, "x.example.org:443", fmt.Errorf("wrapped: %w", err)); strings.Contains(got, "2001") || strings.Contains(got, ":443") {
+			t.Fatalf("%q", got)
+		}
 	}
 }

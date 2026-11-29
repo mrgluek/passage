@@ -401,3 +401,23 @@ func TestForwardDialFailureHistoryIsThrottled(t *testing.T) {
 		}
 	}
 }
+
+func TestForwardCoveredByAppGroupHidesTarget(t *testing.T) {
+	var calls atomic.Int32
+	tt := appTunnel(t, ModeAuto, failDialer(&calls), failDialer(&calls))
+	addr := freeForwardAddr(t)
+	tt.cfg.Forwards = []Forward{{Name: "chat", Listen: addr, Target: "calls.example.org:443"}}
+	tt.startForwards()
+	if got := tt.Status(10).Forwards[0].Target; got != "app:calls" {
+		t.Fatalf("target %q", got)
+	}
+	c := forwardConnect(t, addr)
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c.Read(make([]byte, 1))
+	c.Close()
+	for _, e := range tt.Status(100).Events {
+		if strings.Contains(e.Msg, "example.org") {
+			t.Fatalf("target in the log: %q", e.Msg)
+		}
+	}
+}

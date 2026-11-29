@@ -116,7 +116,7 @@ func (t *Tunnel) startForwards() {
 	}
 }
 
-func (t *Tunnel) logForwardDialFailure(index int, err error) {
+func (t *Tunnel) logForwardDialFailure(index int, g *group, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f := &t.forwards[index]
@@ -129,5 +129,5 @@ func (t *Tunnel) logForwardDialFailure(index int, err error) {
 	if name == "" {
 		_, name, _ = net.SplitHostPort(f.status.Listen)
 	}
-	t.log.add("forward %s: dial %s failed: %v", name, f.status.Target, err)
+	t.log.add("forward %s: dial %s failed: %v", name, logDest(g, f.status.Target), logErr(g, f.status.Target, err))
 }

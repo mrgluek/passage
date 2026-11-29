@@ -1095,7 +1095,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			t.recordOther(addr, otherOutcomeOf(err))
 		}
 		if len(forward) > 0 {
-			t.logForwardDialFailure(forward[0], err)
+			t.logForwardDialFailure(forward[0], g, err)
 		}
 		if errors.Is(err, errNoIPv6Route) {
 			if socks {
@@ -2668,6 +2668,11 @@ func (t *Tunnel) statusLocked(n int) Status {
 	}
 	for _, f := range t.forwards {
 		row := f.status
+		if t.mode != ModeOff {
+			if r := t.apps.match(row.Target); r != nil {
+				row.Target = "app:" + r.label
+			}
+		}
 		if row.LastConn != nil {
 			stamp := *row.LastConn
 			row.LastConn = &stamp

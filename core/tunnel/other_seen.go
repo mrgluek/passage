@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -268,16 +269,27 @@ func logDest(g *group, addr string) string {
 	return fmt.Sprintf("%s:%d", otherPrefix(ap.Addr()), ap.Port())
 }
 
-// logErr is err's text with the address of an "other" destination replaced.
+// logErr is err's text as the log may show it. A dial error of an "other"
+// destination or an app group can carry the resolved address, so those show
+// only a kind of failure.
 func logErr(g *group, addr string, err error) string {
-	text := err.Error()
 	if g.kind != kindOther && g.kind != kindApp {
-		return text
+		return err.Error()
 	}
-	host, _, _ := net.SplitHostPort(addr)
-	text = strings.ReplaceAll(text, addr, logDest(g, addr))
-	if host != "" {
-		text = strings.ReplaceAll(text, host, "[addr]")
+	var ne net.Error
+	switch {
+	case errors.Is(err, errDestinationRefused) || errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return "timeout"
+	case errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH):
+		return "unreachable"
+	case errors.Is(err, errNoIPv6Route):
+		return "no IPv6 route"
 	}
-	return text
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return "name not resolved"
+	}
+	return "failed"
 }
