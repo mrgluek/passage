@@ -49,6 +49,9 @@ class StatusChannelsTest {
                 Case("pinned", listOf(mail.copy(route = "tunnel")), "${l.mail}: ${l.tunnel[2].format("berry")}", mode = "route:berry"),
                 Case("own route", listOf(mail.copy(route = "tunnel", id = "my", via = "my")), "${l.mail}: ${l.mine}"),
                 Case("type", listOf(mail.copy(route = "tunnel", via = "iroh")), "${l.mail}: ${l.tunnel[1].format("iroh")}"),
+                Case("app group", listOf(StatusChannels.Group("app:chat", "app", "tunnel", via = "iroh", lastConn = now - 60_000)), "chat: ${l.tunnel[1].format("iroh")}"),
+                Case("app groups by label", listOf(StatusChannels.Group("app:b", "app", "direct", lastConn = now - 60_000), StatusChannels.Group("app:a", "app", "tunnel", via = "iroh", lastConn = now - 60_000), mail),
+                    "${l.mail}: ${l.direct} · a: iroh · b: ${l.direct}"),
             )
             for (c in cases) assertEquals(c.name, c.expected, StatusChannels.lines(c.groups, c.mode, "direct", "", l, now, c.shown).text)
         }

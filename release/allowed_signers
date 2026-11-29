@@ -1,0 +1,3 @@
+# Passage release signing key (OpenSSH, namespace passage-release).
+# Fingerprint: SHA256:fbd8yugRPUcnI9KHc8uwmH6IvOeVVpiZNQ8QqhRjLIs
+passage-release namespaces="passage-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH8vqk5cbQP4DqRSBc5BDiys11NiEkarR5TisPa2Lnbu

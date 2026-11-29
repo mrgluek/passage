@@ -45,6 +45,38 @@ C3:C9:73:50:37:FF:A5:00:6D:D9:88:AB:29:D6:11:D6:A4:41:31:E5:3F:D8:1D:FA:CF:06:49
 
 Passage shows the same fingerprint in Settings → About.
 
+### Verify downloads
+
+`SHA256SUMS` in each release lists the SHA-256 of every file, and
+`SHA256SUMS.sig` is its OpenSSH signature. It covers the APKs, the desktop
+archives and `update.json`, including the Windows and macOS programs, which
+are not code-signed yet. `ssh-keygen` is already on Windows 10+, macOS and
+Linux, so no download is needed. Save `allowed_signers` with this line (also
+in [release/allowed_signers](release/allowed_signers)):
+
+```
+passage-release namespaces="passage-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH8vqk5cbQP4DqRSBc5BDiys11NiEkarR5TisPa2Lnbu
+```
+
+The key's fingerprint is `SHA256:fbd8yugRPUcnI9KHc8uwmH6IvOeVVpiZNQ8QqhRjLIs`.
+Put `allowed_signers`, `SHA256SUMS` and `SHA256SUMS.sig` in one folder and run:
+
+```
+ssh-keygen -Y verify -f allowed_signers -I passage-release -n passage-release -s SHA256SUMS.sig < SHA256SUMS
+```
+
+It must print `Good "passage-release" signature`. Then compare the file's
+SHA-256 with its line in `SHA256SUMS`:
+
+- Linux: `sha256sum <file>`
+- macOS: `shasum -a 256 <file>`
+- Windows: `certutil -hashfile <file> SHA256`
+
+For an APK, also check the signing certificate as described above.
+
+A new signing key is announced in a release signed by the old key; for one
+release `allowed_signers` holds both lines, then only the new one.
+
 ### Updates in the app
 
 Settings → **Updates** checks for a new version, downloads it and asks Android

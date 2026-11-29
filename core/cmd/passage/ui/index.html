@@ -460,7 +460,7 @@ function render(v) {
   renderHome(v);
   renderWhatsApp($("whatsappSettings"), v, false);
   renderBrowser(v);
-  $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "");
+  $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "") + (v.local_other ? "\n" + v.local_other : "");
 }
 
 // ---- The home screen: status, setup steps with app tabs, help.
@@ -716,9 +716,37 @@ function browserBlock(b) {
     const k = document.createElement("span"), x = document.createElement("span");
     k.textContent = name; x.textContent = value; row.append(k, x);
     if (name === t("browser_pac")) row.onclick = () => copy(value, t("value_copied", name));
+    else if (b.site_list && b.site_list.length) {
+      const list = siteList(b.site_list);
+      const toggle = document.createElement("a"); toggle.href = "#"; toggle.textContent = t(sitesOpen ? "browser_list_hide" : "browser_list_show");
+      toggle.style.marginLeft = "8px";
+      row.onclick = e => {
+        e.preventDefault(); sitesOpen = !sitesOpen; list.hidden = !sitesOpen;
+        toggle.textContent = t(sitesOpen ? "browser_list_hide" : "browser_list_show");
+      };
+      list.hidden = !sitesOpen; x.append(toggle);
+      box.append(row, list); continue;
+    }
     box.append(row);
   }
   return box;
+}
+// The sites list is local: it is never part of a report. Open state lasts until the window closes.
+let sitesOpen = false;
+function siteList(groups) {
+  const list = document.createElement("div");
+  list.style.cssText = "max-height:240px;overflow-y:auto;padding:4px 0";
+  for (const g of groups) {
+    const h = document.createElement("div"); h.style.cssText = "font-weight:600;margin-top:6px"; h.textContent = t("site_kind_" + g.via);
+    const hint = document.createElement("div"); hint.className = "hint"; hint.textContent = t("site_kind_" + g.via + "_hint");
+    list.append(h, hint);
+    for (const s of g.sites) {
+      const r = document.createElement("div"); r.style.cssText = "cursor:pointer;padding:2px 0;font:13px Consolas, 'SF Mono', monospace";
+      r.textContent = "#" + s.num + "  " + s.host; r.onclick = () => copy(s.host, t("value_copied", s.host));
+      list.append(r);
+    }
+  }
+  return list;
 }
 // browserSetup is the Browsers content shared by Settings and the home tab:
 // intro, the system proxy checkbox (Windows, macOS), its explanation and any refusal,

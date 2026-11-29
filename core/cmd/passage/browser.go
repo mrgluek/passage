@@ -11,14 +11,16 @@ import (
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
-// browserView is the settings window's Browsers section. It counts sites and
-// never names them.
+// browserView is the settings window's Browsers section. It counts sites; the
+// names (SiteList) are for the window only.
 type browserView struct {
-	Show   bool   `json:"show"`
-	PAC    string `json:"pac"`
-	Sites  int    `json:"sites"`
-	System bool   `json:"system"` // this platform has the system switch
-	On     bool   `json:"on"`     // the system address is ours now
+	Show  bool   `json:"show"`
+	PAC   string `json:"pac"`
+	Sites int    `json:"sites"`
+	// SiteList is for the window only (never in reports): hosts by kind with report numbers.
+	SiteList []tunnel.NumberedSiteGroup `json:"site_list,omitempty"`
+	System   bool                       `json:"system"` // this platform has the system switch
+	On       bool                       `json:"on"`     // the system address is ours now
 	// Confirmed: the user set the address by hand.
 	Confirmed bool   `json:"confirmed"`
 	Notice    string `json:"notice,omitempty"` // why the switch was refused
@@ -89,6 +91,9 @@ func (a *App) ensureBrowserPortLocked() {
 
 func (a *App) browserViewLocked() browserView {
 	v := browserView{Sites: a.siteCountLocked(), System: a.sysProxy != nil}
+	if v.Sites > 0 {
+		v.SiteList = a.linkCfg.NumberedSites()
+	}
 	v.Show = v.Sites > 0 || a.settings.SystemPAC || a.settings.SysBackup.Active
 	if v.Show {
 		a.ensureBrowserPortLocked()

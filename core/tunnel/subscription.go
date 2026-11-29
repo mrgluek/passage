@@ -36,9 +36,11 @@ type Subscription struct {
 	// list from a static link does not come back after a restart.
 	RefsCleared bool `json:"references_cleared,omitempty"`
 	// Sites come from the trusted author's file and are replaced on every apply.
-	Sites    []links.SiteGroup `json:"sites,omitempty"`
-	ReadKey  []byte            `json:"read_key"`
-	Revision uint64            `json:"revision"`
+	Sites []links.SiteGroup `json:"sites,omitempty"`
+	// Apps come from the trusted author's file too, replaced on every apply.
+	Apps     []links.AppGroup `json:"apps,omitempty"`
+	ReadKey  []byte           `json:"read_key"`
+	Revision uint64           `json:"revision"`
 	// Schema is the state format that applied this copy. A lower value means an
 	// older app stored it, so the next refresh applies the same revision again
 	// and picks up fields that app did not know.
@@ -202,6 +204,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	sub.References = slices.Clone(current.References)
 	sub.RefsCleared = current.RefsCleared
 	sub.Sites = slices.Clone(current.Sites)
+	sub.Apps = slices.Clone(current.Apps)
 	sub.RouteIDs = slices.Clone(current.RouteIDs)
 	if len(cfg.Routes) == 0 && cfg.Zone != "" {
 		cfg.Routes = legacyRoutes(cfg)
@@ -281,6 +284,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 			cfg.Canaries = slices.Clone(bundle.Canaries)
 		}
 		sub.Sites = cleanSites(bundle.Sites)
+		sub.Apps = cleanApps(bundle.Apps)
 		if bundle.References != nil { // an empty list clears the stored one
 			sub.References = nilIfEmpty(bundle.References)
 			sub.RefsCleared = len(bundle.References) == 0
@@ -299,7 +303,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 3
+const subscriptionSchema = 4
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -338,6 +342,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 				sub.References = slices.Clone(old.References)
 				sub.RefsCleared = old.RefsCleared
 				sub.Sites = slices.Clone(old.Sites)
+				sub.Apps = slices.Clone(old.Apps)
 				sub.Sources = mergeSubscriptionSources(sub.BundleSources, sub.InviteSources)
 			}
 			if slices.Equal(sub.Sources, old.Sources) && bytes.Equal(sub.ReadKey, old.ReadKey) {
@@ -540,7 +545,7 @@ func sameApplied(a, b Config, index int) bool {
 	x, y := a.Subscriptions[index], b.Subscriptions[index]
 	return slices.Equal(x.Sources, y.Sources) && slices.Equal(x.RouteIDs, y.RouteIDs) &&
 		slices.Equal(x.Canaries, y.Canaries) && slices.Equal(x.References, y.References) &&
-		x.RefsCleared == y.RefsCleared && x.Name == y.Name && sameSites(x.Sites, y.Sites) &&
+		x.RefsCleared == y.RefsCleared && x.Name == y.Name && sameSites(x.Sites, y.Sites) && sameApps(x.Apps, y.Apps) &&
 		slices.Equal(a.Canaries, b.Canaries) && slices.Equal(a.References, b.References) &&
 		slices.Equal(a.UpdateSources, b.UpdateSources) &&
 		(len(a.Routes) == 0 && len(b.Routes) == 0 || sameJSON(a.Routes, b.Routes)) &&

@@ -63,6 +63,10 @@
     <string name="status_tunnel">Tunnel</string>
     <string name="status_paths">Resolver paths (working first):</string>
     <string name="status_events">Events (newest last):</string>
+    <string name="other_title">Other destinations by network (no addresses):</string>
+    <string name="other_row">  %1$s port %2$d: ok %3$d, no reply %4$d, failed %5$d, refused %6$d, last %7$s</string>
+    <string name="other_more">  %1$d more networks</string>
+    <string name="other_local_title">Other destinations (on this phone only: full addresses)</string>
     <string name="diagnostic_events">App history (saved across restarts):</string>
     <string name="settings">Settings</string>
     <string name="action_start">Start proxy</string>

@@ -250,6 +250,9 @@ func fullStatus(t tr, s tunnel.Status) string {
 			line("status_route_stats", t.f(r.label), st.Conns, st.Fails, bytes(st.Up), bytes(st.Down))
 		}
 	}
+	if lines := otherNetworkLines(t, s.OtherNetworks); len(lines) > 0 {
+		b.WriteString("\n" + strings.Join(lines, "\n") + "\n")
+	}
 	if len(s.Paths) > 0 {
 		b.WriteString("\n" + t.f("status_paths") + "\n")
 		writePaths(&b, s.Paths)
@@ -412,4 +415,33 @@ func clock(t time.Time) string {
 
 func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(s string) bool { return s == "" })
+}
+
+// otherNetworkLines is the report's summary of the "other" group: networks
+// and ports, never addresses.
+func otherNetworkLines(t tr, o *tunnel.OtherSummary) []string {
+	if o == nil || len(o.Networks) == 0 {
+		return nil
+	}
+	lines := []string{t.f("other_title")}
+	for _, n := range o.Networks {
+		lines = append(lines, t.f("other_row", n.Net, n.Port, n.OK, n.Stalled, n.Failed, n.Refused, clock(n.Last)))
+	}
+	if o.More > 0 {
+		lines = append(lines, t.f("other_more", o.More))
+	}
+	return lines
+}
+
+// otherLocal lists the "other" addresses in full, for the user's own screen:
+// never copied or sent.
+func otherLocal(t tr, rows []tunnel.OtherAddr) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	lines := []string{t.f("other_local_title")}
+	for _, r := range rows {
+		lines = append(lines, t.f("other_row", r.Addr, r.Port, r.OK, r.Stalled, r.Failed, r.Refused, clock(r.Last)))
+	}
+	return strings.Join(lines, "\n")
 }

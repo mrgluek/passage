@@ -129,6 +129,8 @@ func TestAppChannelForms(t *testing.T) {
 			{"four compact", map[string]tunnel.GroupStatus{"a": m, "b": tg, "c": wa, "d": molly}, mail + ": " + direct + " · Tg: ya · WA: berry · Molly: br"},
 			{"joined distinct", map[string]tunnel.GroupStatus{"a": m, "b": smartMail, "c": m}, mail + ": " + direct + join + smart},
 			{"joined compact", map[string]tunnel.GroupStatus{"a": m, "b": smartMail, "c": tg, "d": wa}, mail + ": " + direct + join + smart + " · Tg: ya · WA: berry"},
+			{"app group", map[string]tunnel.GroupStatus{"app:chat": {Kind: "app", Route: "tunnel", Via: "iroh", LastConn: &now, Conns: 3}}, "chat: " + tr.f("channel_tunnel_type", "iroh")},
+			{"app groups by label", map[string]tunnel.GroupStatus{"app:b": {Kind: "app", Route: "direct", LastConn: &now}, "app:a": {Kind: "app", Route: "tunnel", Via: "iroh", LastConn: &now}, "a": m}, mail + ": " + direct + " · a: iroh · b: " + direct},
 			{"own long", map[string]tunnel.GroupStatus{"a": my}, mail + ": " + own},
 			{"own compact", map[string]tunnel.GroupStatus{"a": my, "b": tg, "c": wa}, mail + ": my · Tg: ya · WA: berry"},
 		} {

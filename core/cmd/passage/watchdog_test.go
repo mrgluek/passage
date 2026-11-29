@@ -67,3 +67,16 @@ func TestWaitDone(t *testing.T) {
 		t.Fatal("missed done")
 	}
 }
+
+func TestLongestLockWait(t *testing.T) {
+	dump := "goroutine 7 [sync.Mutex.Lock, 3 minutes]:\nsync.runtime_SemacquireMutex(0x1)\n\truntime/sema.go:95 +0x1\nsync.(*Mutex).Lock(0x2)\n\tsync/mutex.go:90 +0x2\ngithub.com/x/soar.(*Client).linkDown(0xc0)\n\t/m/soar/client.go:633 +0x3\n\n" +
+		"goroutine 8 [sync.Mutex.Lock]:\nsync.(*Mutex).Lock(0x2)\n\tsync/mutex.go:90 +0x2\nmain.(*App).tick(0xc1)\n\t/src/app.go:10 +0x3\n\n" +
+		"goroutine 9 [IO wait]:\nmain.other()\n\t/src/o.go:1 +0x1\n"
+	got := longestLockWait(dump)
+	if !strings.Contains(got, "linkDown") || !strings.Contains(got, "client.go:633") || !strings.Contains(got, "3 min") {
+		t.Fatalf("got %q", got)
+	}
+	if longestLockWait("goroutine 1 [running]:\nmain.main()\n\t/a.go:1 +0x1\n") != "" {
+		t.Fatal("named a waiter when none waits")
+	}
+}

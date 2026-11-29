@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.12
+
+- Desktop: Settings > Browsers shows the sites in the list by kind (smart,
+  tunnel, tunnel-only) with the numbers reports use; click a host to copy it.
+  The list stays in the window and is never in a report.
+- Releases include `SHA256SUMS.sig`, an OpenSSH signature of `SHA256SUMS`, so
+  downloads from mirrors can be verified by hand; see the README.
+- Desktop: the iroh helper ends when the app quits. On macOS, a helper left by
+  a crash or a force quit is stopped at the next launch; on Windows it ends
+  with the app in any case.
+- Reports and the log now sum up connections to plain IP addresses by network
+  and port (outcomes: replied, no reply, failed, refused), never by address.
+  The details screen on this device lists those addresses in full; they are not
+  copied or shared with a report.
+- Desktop: fewer freezes. A stuck DNS-path socket can no longer block the
+  status, new connections or quitting, and IPv6 resolvers are skipped, also
+  after a network change, while the device has no IPv6 route.
+- A subscription can list app groups: address ranges and names for apps that
+  connect by IP address. A group goes direct first and through the tunnel after
+  the usual delay, or only through the tunnel; where lists overlap, the
+  tunnel-only one wins. The home screen shows each group by its label and the
+  route that carries it.
+
 ## 0.9.11
 
 - Desktop: a subscription can list browser sites that only ever go through the
