@@ -58,8 +58,8 @@ func ValidateAppLabel(label string) error {
 }
 
 // ParseAppTarget parses and validates one target entry. Ranges wider than
-// /8 (IPv4) or /16 (IPv6) and loopback, private, link-local, multicast or
-// unspecified addresses are refused; a bare address is a single-host range.
+// /8 (IPv4) or /16 (IPv6) and ranges that touch loopback, private, shared,
+// link-local, multicast, reserved or unspecified space are refused; a bare address is a single-host range.
 func ParseAppTarget(entry string) (AppTarget, error) {
 	bad := errors.New("invalid app target")
 	var t AppTarget
@@ -105,7 +105,7 @@ func ParseAppTarget(entry string) (AppTarget, error) {
 		addr := prefix.Addr()
 		if addr.Is4In6() || prefix != prefix.Masked() ||
 			addr.Is4() && prefix.Bits() < 8 || addr.Is6() && prefix.Bits() < 16 ||
-			addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsUnspecified() {
+			overlapsExcludedApp(prefix) {
 			return t, bad
 		}
 		t.Prefix = prefix
@@ -116,6 +116,36 @@ func ParseAppTarget(entry string) (AppTarget, error) {
 	}
 	t.Host = spec
 	return t, nil
+}
+
+// excludedAppRanges is the address space no app target may touch, even in
+// part: unspecified, loopback, private, shared, link-local, multicast and
+// reserved ranges.
+var excludedAppRanges = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/3"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+func overlapsExcludedApp(p netip.Prefix) bool {
+	for _, x := range excludedAppRanges {
+		if x.Overlaps(p) {
+			return true
+		}
+	}
+	return false
 }
 
 func isIPLiteral(s string) bool {
