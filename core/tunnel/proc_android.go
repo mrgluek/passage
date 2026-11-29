@@ -45,3 +45,6 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	}()
 	return done, nil
 }
+
+// KillHelpers does nothing on Android: the helper dies with the app process.
+func KillHelpers() {}

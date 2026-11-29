@@ -59,6 +59,7 @@ func runDesktop(dir string, autostart bool) {
 			cancel()
 			// A stuck app must not keep Quit from working.
 			if !waitDone(done, quitWaitLimit) {
+				tunnel.KillHelpers()                                             // the app exits next: no helper may outlive it
 				go a.event("app quit: stop did not finish in %s", quitWaitLimit) // the log may be stuck on a stalled disk
 			}
 		})
@@ -79,6 +80,9 @@ func runDesktop(dir string, autostart bool) {
 		systray.SetTemplateIcon(icon, icon)
 		d.update()
 		quitOnSignal(func() { macQuit() })
+		if n := tunnel.SweepStaleHelpers(irohHelper()); n > 0 {
+			go a.event("stopped %d helper(s) left by an earlier run", n)
+		}
 		go func() { a.run(ctx); close(done) }()
 		go func() {
 			for {
