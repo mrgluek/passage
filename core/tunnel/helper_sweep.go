@@ -4,6 +4,7 @@ package tunnel
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ func SweepStaleHelpers(path string) int {
 }
 
 // sweepStale parses `ps -axo pid=,ppid=,comm=` output; comm is the full
-// executable path on macOS and Linux and may contain spaces.
+// executable path on macOS and may contain spaces.
 func sweepStale(out []byte, path string) int {
 	killed := 0
 	for _, line := range strings.Split(string(bytes.TrimSpace(out)), "\n") {
@@ -38,6 +39,9 @@ func sweepStale(out []byte, path string) int {
 		rest := strings.TrimSpace(line)
 		rest = strings.TrimSpace(strings.TrimPrefix(rest, f[0]))
 		comm := strings.TrimSpace(strings.TrimPrefix(rest, f[1]))
+		if exe, err := os.Readlink("/proc/" + f[0] + "/exe"); err == nil {
+			comm = exe // Linux truncates comm to 15 characters
+		}
 		if comm != path {
 			continue
 		}
