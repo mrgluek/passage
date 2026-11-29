@@ -2,6 +2,9 @@
 
 ## 0.9.12
 
+- Desktop: Settings > Browsers shows the sites in the list by kind (smart,
+  tunnel, tunnel-only) with the numbers reports use; click a host to copy it.
+  The list stays in the window and is never in a report.
 - Desktop: the iroh helper ends when the app quits. On macOS, a helper left by
   a crash or a force quit is stopped at the next launch; on Windows it ends
   with the app in any case.

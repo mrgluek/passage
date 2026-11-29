@@ -75,6 +75,38 @@ func (c Config) SiteCount() int {
 	return n
 }
 
+// NumberedSite is a listed host with its number in reports ("site #N").
+type NumberedSite struct {
+	Num  int    `json:"num"`
+	Host string `json:"host"`
+}
+
+// NumberedSiteGroup is one kind of the numbered list.
+type NumberedSiteGroup struct {
+	Via   string         `json:"via"`
+	Sites []NumberedSite `json:"sites"`
+}
+
+// NumberedSites lists the hosts by kind (smart, tunnel, tunnel-only), each
+// with the number reports use, in that order. For the local window only.
+func (c Config) NumberedSites() []NumberedSiteGroup {
+	s := newSiteSet(c.siteGroupsInOrder())
+	var out []NumberedSiteGroup
+	for _, via := range siteKinds {
+		g := NumberedSiteGroup{Via: via}
+		for _, h := range s.hosts {
+			if e := s.entries[h]; e.via() == via {
+				g.Sites = append(g.Sites, NumberedSite{Num: e.num, Host: h})
+			}
+		}
+		if len(g.Sites) > 0 {
+			sort.Slice(g.Sites, func(i, j int) bool { return g.Sites[i].Num < g.Sites[j].Num })
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // siteGroupsInOrder is the groups as stored, before the merge across
 // subscriptions; the site numbers follow this order.
 func (c Config) siteGroupsInOrder() []SiteGroup {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -689,5 +690,37 @@ func TestBrowserViewWSLNote(t *testing.T) {
 		if lang == "en" && (!strings.Contains(s, "integration") || !strings.Contains(s, "may ask")) {
 			t.Errorf("WSL note is unconditional: %q", s)
 		}
+	}
+}
+
+// The Browsers card can list the sites by kind with the numbers reports use;
+// the list stays in the window and out of Full and the shared report.
+func TestBrowserSiteListMatchesNumbering(t *testing.T) {
+	a, _ := browserApp(t, winFake(proxyService{}), true)
+	a.mu.Lock()
+	a.linkCfg.Sites = []links.SiteGroup{
+		{Via: "tunnel", Hosts: []string{"zeta.example.org", "alpha.example.org"}},
+		{Via: "smart", Hosts: []string{"mid.example.org"}},
+		{Via: "tunnel-only", Hosts: []string{"only.example.org"}},
+	}
+	a.mu.Unlock()
+	v := a.view()
+	if v.Browser.Sites != 4 {
+		t.Fatal(v.Browser.Sites)
+	}
+	got := ""
+	for _, g := range v.Browser.SiteList {
+		got += g.Via + ":"
+		for _, s := range g.Sites {
+			got += fmt.Sprintf(" %d=%s", s.Num, s.Host)
+		}
+		got += ";"
+	}
+	want := "smart: 3=mid.example.org;tunnel: 1=zeta.example.org 2=alpha.example.org;tunnel-only: 4=only.example.org;"
+	if got != want {
+		t.Fatalf("%s\nwant %s", got, want)
+	}
+	if strings.Contains(v.Full, ".example.org") || strings.Contains(a.report(), ".example.org") {
+		t.Fatal("the site list leaked into the copied state or the report")
 	}
 }
