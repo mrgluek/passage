@@ -350,3 +350,21 @@ func TestAppGroupDialErrorKeepsResolvedAddressOutOfLog(t *testing.T) {
 		}
 	}
 }
+
+func TestAppGroupStatusShowsTunnelWhileItCarriesTheConnection(t *testing.T) {
+	var tun atomic.Int32
+	hang := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	tt := appTunnel(t, ModeAuto, hang, echoDialer("T:", &tun))
+	c, code := socksConnect(t, tt.Addr(), "u", "p", "198.51.100.9:3478")
+	if code != repSucceeded {
+		t.Fatalf("code %d", code)
+	}
+	defer c.Close()
+	roundTrip(t, c)
+	if got := tt.Status(10).Groups["app:calls"]; got.Route != "tunnel" {
+		t.Fatalf("route %q while the tunnel carries the connection", got.Route)
+	}
+}

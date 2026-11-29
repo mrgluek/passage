@@ -128,10 +128,25 @@ func (g *group) appConns() int {
 
 // viaLocked is the route type behind the tunnel while the group uses it.
 func (g *group) viaLocked() string {
-	if g.route != RouteTunnel {
+	if g.route != RouteTunnel && !g.carriedByTunnelLocked() {
 		return ""
 	}
 	return g.via
+}
+
+// carriedByTunnelLocked is true for an app group that prefers direct while a
+// connection of it runs through the tunnel (the delayed tunnel dial won).
+func (g *group) carriedByTunnelLocked() bool {
+	return g.kind == kindApp && g.via != ""
+}
+
+// shownRouteLocked is the route a status shows for g: the tunnel while it
+// carries one of an app group's connections.
+func (g *group) shownRouteLocked() Route {
+	if g.carriedByTunnelLocked() {
+		return RouteTunnel
+	}
+	return g.route
 }
 
 func newGroup(name string, kind groupKind, route Route, clock ...func() time.Time) *group {
@@ -2604,7 +2619,7 @@ type GroupStatus struct {
 }
 
 func (t *Tunnel) groupRouteIDLocked(g *group) string {
-	if g.route != RouteTunnel {
+	if g.shownRouteLocked() != RouteTunnel {
 		return ""
 	}
 	if id, ok := strings.CutPrefix(cmp.Or(t.only, t.mode), "route:"); ok {
@@ -2704,7 +2719,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 			Kind:            gs.kind.String(),
 			App:             groupApp(gs.kind.String(), gs.name),
 			Conns:           gs.appConns(),
-			Route:           gs.route.String(),
+			Route:           gs.shownRouteLocked().String(),
 			Via:             gs.viaLocked(),
 			RouteID:         t.groupRouteIDLocked(gs),
 			RouteSince:      gs.routeSince.UTC(),
