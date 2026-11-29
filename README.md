@@ -55,9 +55,10 @@ Linux, so no download is needed. Save `allowed_signers` with this line (also
 in [release/allowed_signers](release/allowed_signers)):
 
 ```
-passage-release namespaces="passage-release" ssh-ed25519 AAAA... (the key is published with the first signed release)
+passage-release namespaces="passage-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH8vqk5cbQP4DqRSBc5BDiys11NiEkarR5TisPa2Lnbu
 ```
 
+The key's fingerprint is `SHA256:fbd8yugRPUcnI9KHc8uwmH6IvOeVVpiZNQ8QqhRjLIs`.
 Put `allowed_signers`, `SHA256SUMS` and `SHA256SUMS.sig` in one folder and run:
 
 ```
