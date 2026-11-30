@@ -211,6 +211,15 @@ jobs:
           test -s "$RUNNER_TEMP/notes.md" || { echo "no CHANGELOG.md section for ${TAG#v}" >&2; exit 1; }
           gh release create "$TAG" dist/* --title "Passage ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
 
+      # The exact files that were published, for the attestation: it must not
+      # read them back from the release, which can be edited afterwards.
+      - name: Keep the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist
+          if-no-files-found: error
+
       # The release is already public: a failure here never touches it, and
       # the tap can be updated by hand with scripts/homebrew-tap.py.
       - name: Update the Homebrew tap
@@ -246,10 +255,10 @@ jobs:
       attestations: write
     steps:
       - name: Download the release files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
 
       - name: Attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
