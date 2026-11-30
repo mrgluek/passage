@@ -2,8 +2,7 @@
 
 ## 0.9.13
 
-- Android: the network test in a report now gets up to a minute, like on
-  desktop, so the listed-site checks are no longer cut off after 20 seconds.
+- Android: the network test in a report gets up to a minute, like on desktop.
   The report text says "up to a minute" on both.
 - Android: the "Return to automatic route choice" button no longer touches
   the start button.
