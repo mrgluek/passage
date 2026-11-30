@@ -39,6 +39,9 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
 
+      - name: Load the public keys
+        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
+
       - name: Go vet and test
         working-directory: ./core
         run: |
@@ -74,6 +77,9 @@ jobs:
         with:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
+
+      - name: Load the public keys
+        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
 
       - name: Go vet and test
         working-directory: ./core
@@ -132,6 +138,9 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
 
+      - name: Load the public keys
+        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
+
       - name: Go vet and test
         working-directory: ./core
         run: |
@@ -149,9 +158,6 @@ jobs:
       # One platform with the iroh helper; releases build all four.
       - name: Build passage-cli
         run: scripts/build-cli.sh ci "$RUNNER_TEMP/cli" linux/amd64
-
-      - name: Load the public keys
-        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
 
       - name: Build libpassage.so
         run: scripts/build-native.sh
