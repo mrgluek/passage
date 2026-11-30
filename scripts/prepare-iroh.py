@@ -49,6 +49,8 @@ def prepare(work):
         raise SystemExit("helper source checksum mismatch")
     with tarfile.open(archive) as source: source.extractall(work, filter="data")
     source = work / ("dumbpipe-over-chatmail-" + REV)
+    # Shorter idle limit for pooled connections (--mux-idle-timeout, default 10 s), as in the upstream change.
+    subprocess.run(["git", "apply", "-p1", str(ROOT / "scripts/iroh-mux-idle.patch")], cwd=source, check=True)
     manifest = source / "Cargo.toml"
     package = re.search(r'^version = "([^"]+)"', manifest.read_text(), re.M).group(1)
     expected = "%s (%s), iroh %s, patches " % (package, REV[:7], IROH)
@@ -59,6 +61,14 @@ def prepare(work):
     text = re.sub(r'const DEFAULT_RELAYS: &\[&str\] = &\[.*?\];', 'const DEFAULT_RELAYS: &[&str] = &[];', main.read_text(), flags=re.S)
     text = text.replace('builder = builder.relay_mode(RelayMode::Custom(DEFAULT_RELAY_MAP.clone()));', 'anyhow::bail!("an explicit relay is required");')
     text = text.replace('let endpoint = builder.bind().await.context("failed to bind endpoint")?;', 'if common.no_direct { builder = builder.path_selection(iroh::endpoint::PathSelection::RelayOnly); }\n    let endpoint = builder.bind().await.context("failed to bind endpoint")?;')
+    # A slow upload must not be cut after local EOF: wait for the peer's acknowledgement as long as the forwarding idle timeout (a lost peer ends the wait through the connection idle limit).
+    stopped = "const STOPPED_TIMEOUT: Duration = Duration::from_secs(10);"
+    if text.count(stopped) != 1: raise SystemExit("helper stop timeout not found")
+    text = text.replace(stopped, "const STOPPED_TIMEOUT: Duration = Duration::from_secs(2400);")
+    # SIGTERM closes the endpoint like SIGINT does.
+    signal = "                if tokio::signal::ctrl_c().await.is_ok() {\n                    cancel.cancel();\n                }\n"
+    if text.count(signal) != 1: raise SystemExit("helper signal handler not found")
+    text = text.replace(signal, "                #[cfg(unix)]\n                if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {\n                    let cancel = cancel.clone();\n                    tokio::spawn(async move {\n                        term.recv().await;\n                        cancel.cancel();\n                    });\n                }\n" + signal)
     if text.count("#[clap(version)]") != 1: raise SystemExit("helper version attribute not found")
     text = text.replace("#[clap(version)]", '#[clap(version = "%s")]' % LABEL)
     main.write_text(text)
@@ -77,6 +87,19 @@ def prepare(work):
     old = "portmapper::Client::with_metrics(Default::default(), metrics)"
     if old not in magicsock.read_text(): raise SystemExit("iroh port mapper not found")
     magicsock.write_text(magicsock.read_text().replace(old, "portmapper::Client::with_metrics(portmapper::Config { enable_upnp: false, enable_pcp: false, enable_nat_pmp: false }, metrics)"))
+    # Relay only: no network probes. The fixed relay becomes the home relay
+    # without a report, so no probe packets or requests go to the relay host.
+    text = magicsock.read_text()
+    for old, new in (
+        ("    net_report_config: net_report::Options,\n", "    net_report_config: net_report::Options,\n    relay_only: bool,\n"),
+        ("                    net_report_config,\n", "                    net_report_config,\n                    relay_only: matches!(path_selection, PathSelection::RelayOnly),\n"),
+        ("        let relay_map = self.msock.relay_map.clone();\n        let opts = self.net_report_config.clone();\n",
+         "        if self.relay_only {\n            let relay = self.pick_relay_fallback();\n            self.set_nearest_relay(relay);\n            self.msg_sender.send(ActorMessage::NetReport(Ok(None), why)).await.ok();\n            return;\n        }\n"
+         "        let relay_map = self.msock.relay_map.clone();\n        let opts = self.net_report_config.clone();\n"),
+    ):
+        if text.count(old) != 1: raise SystemExit("iroh network report code not found: " + old.strip())
+        text = text.replace(old, new)
+    magicsock.write_text(text)
     with manifest.open("a") as manifest_file:
         manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")
@@ -85,7 +108,7 @@ def prepare(work):
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v4 16384 " + LABEL
+    expected = REV + " relay-only-v5 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")

@@ -22,11 +22,11 @@ func fakeHelper(t *testing.T, script string) string {
 }
 
 func TestParseHelperVersion(t *testing.T) {
-	got, ok := ParseHelperVersion("dumbpipe 0.41.0 (9bcf26b), iroh 0.35.0, patches 1\n")
-	if !ok || !got.Read || got.Version != "0.41.0" || got.Commit != "9bcf26b" || got.Iroh != "0.35.0" || got.Patches != "1" {
+	got, ok := ParseHelperVersion("dumbpipe 0.41.0 (9bcf26b), iroh 0.35.0, patches 2\n")
+	if !ok || !got.Read || got.Version != "0.41.0" || got.Commit != "9bcf26b" || got.Iroh != "0.35.0" || got.Patches != "2" {
 		t.Fatalf("parsed %+v ok=%v", got, ok)
 	}
-	if got.Label != "0.41.0 (9bcf26b), iroh 0.35.0, patches 1" || !got.Matches() {
+	if got.Label != "0.41.0 (9bcf26b), iroh 0.35.0, patches 2" || !got.Matches() {
 		t.Fatalf("label %q matches=%v (expected %q)", got.Label, got.Matches(), ExpectedHelper())
 	}
 	for _, bad := range []string{"", "dumbpipe", "dumbpipe 0.41.0", "dumbpipe 0.41.0 (9bcf26b)", "usage: dumbpipe [OPTIONS]", "dumbpipe 0.41.0 (xyz), iroh 0.35.0, patches 1"} {

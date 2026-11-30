@@ -1,1 +1,1 @@
-0.41.0 (9bcf26b), iroh 0.35.0, patches 1
+0.41.0 (9bcf26b), iroh 0.35.0, patches 2
