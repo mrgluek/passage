@@ -74,6 +74,45 @@ SHA-256 with its line in `SHA256SUMS`:
 
 For an APK, also check the signing certificate as described above.
 
+#### Who builds the files
+
+GitHub Actions builds the release files from the signed tag. A good signature
+on `SHA256SUMS` shows the files are the ones the author published, not that the
+author built them. Each file also has a build attestation naming the workflow
+and commit that made it:
+
+```
+gh attestation verify <file> --repo mrgluek/passage
+```
+
+Some builds can be repeated byte for byte. The Go programs (`passage-cli` and
+`passage.exe`) are built with `CGO_ENABLED=0`, `-trimpath` and no build ID.
+Check out the tag, use the Go version in `core/go.mod`, build as below with
+the keys in `release/keys.env`, and compare with the program inside the
+release archive. For 0.9.12 this gave an identical Linux `passage-cli`.
+The command is for the Linux and macOS `passage-cli`; the flags must match
+`scripts/build-cli.sh` exactly, because Go records them in the binary.
+
+```
+cd core
+set -a; . ../release/keys.env; set +a
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o passage-cli \
+  -ldflags="-X github.com/mrgluek/passage/core/tunnel.AuthorKey=$PASSAGE_LINK_AUTHOR_KEY -X github.com/mrgluek/passage/core/update.PublicKey=$PASSAGE_UPDATE_PUBLIC_KEY -X github.com/mrgluek/passage/core/update.NextPublicKey=$PASSAGE_UPDATE_NEXT_PUBLIC_KEY -X main.version=<version> -s -w -buildid=" \
+  ./cmd/passage-cli
+sha256sum passage-cli   # compare with the file in the archive
+```
+
+Differences: Windows builds leave out `-s -w`, and `passage.exe` is built from
+`./cmd/passage` with `-H windowsgui` after `go-winres` adds its icon and
+manifest. When the release sets `PASSAGE_UPDATE_SOURCES`, add
+`-X github.com/mrgluek/passage/core/update.ExtraSources=<value>` after the
+`NextPublicKey` flag.
+
+Not repeatable today, or not checked: the APKs
+(Gradle, NDK and signing), the macOS app (cgo, native window), the `passage-iroh`
+helper (Rust) and the archives themselves (they hold the helper). For these,
+rely on the signature and the attestation.
+
 A new signing key is announced in a release signed by the old key; for one
 release `allowed_signers` holds both lines, then only the new one.
 
@@ -230,7 +269,7 @@ The native build also needs Python 3.12+ and Rust 1.99.1 with rustup.
 It builds the pinned iroh helper for both Android ABIs from source.
 Set `PASSAGE_LINK_AUTHOR_KEY` to the author’s raw Ed25519 public key
 (base64url without padding) to recognize signed v2 links. CI and releases
-read it from the repository variable of the same name. Without it,
+read it from `release/keys.env` (see `RELEASING.md`). Without it,
 imports require the unverified-author confirmation.
 
 V2 links add routes or replace the saved set after confirmation. Connections

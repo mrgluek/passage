@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,8 +57,11 @@ func moreInformative(last, err error) error {
 
 // Set by the release build.
 var (
-	// PublicKey is the manifest key, base64url without padding.
+	// PublicKey is the current manifest key, base64url without padding.
 	PublicKey string
+	// NextPublicKey is the key that takes over at a rotation, made offline
+	// and kept out of CI. Empty until the owner adds one.
+	NextPublicKey string
 	// ExtraSources lists more sources, comma-separated.
 	ExtraSources string
 )
@@ -111,11 +115,35 @@ func Sign(m Manifest, key ed25519.PrivateKey) ([]byte, error) {
 	})
 }
 
-// Parse returns the manifest in raw if its signature matches key.
-func Parse(raw []byte, key ed25519.PublicKey) (Manifest, error) {
+// TrustedKeys returns the manifest keys this build trusts: PublicKey, then
+// NextPublicKey if set. Without a valid PublicKey there are none.
+func TrustedKeys() ([]ed25519.PublicKey, error) {
+	var keys []ed25519.PublicKey
+	for i, s := range []string{PublicKey, NextPublicKey} {
+		if s == "" && i > 0 {
+			continue
+		}
+		key, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil || len(key) != ed25519.PublicKeySize {
+			return nil, errors.New("this build has no update key")
+		}
+		if i == 0 || !slices.ContainsFunc(keys, func(k ed25519.PublicKey) bool { return k.Equal(ed25519.PublicKey(key)) }) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+// Parse returns the manifest in raw if its signature matches any of keys.
+func Parse(raw []byte, keys ...ed25519.PublicKey) (Manifest, error) {
 	var m Manifest
-	if len(key) != ed25519.PublicKeySize {
+	if len(keys) == 0 {
 		return m, errors.New("invalid manifest public key")
+	}
+	for _, key := range keys {
+		if len(key) != ed25519.PublicKeySize {
+			return m, errors.New("invalid manifest public key")
+		}
 	}
 	var e envelope
 	if err := json.Unmarshal(raw, &e); err != nil {
@@ -126,7 +154,8 @@ func Parse(raw []byte, key ed25519.PublicKey) (Manifest, error) {
 		return m, errors.New("invalid manifest")
 	}
 	signature, err := base64.StdEncoding.DecodeString(e.Signature)
-	if err != nil || !ed25519.Verify(key, append([]byte(signContext), body...), signature) {
+	signed := append([]byte(signContext), body...)
+	if err != nil || !slices.ContainsFunc(keys, func(key ed25519.PublicKey) bool { return ed25519.Verify(key, signed, signature) }) {
 		return m, errors.New("invalid manifest signature")
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -217,7 +246,8 @@ type Dial = func(ctx context.Context, network, addr string) (net.Conn, error)
 // Client fetches through the routes Dials returns, in order. It is called
 // again on every step, since the routes change while the proxy runs.
 type Client struct {
-	Key     ed25519.PublicKey
+	// Keys are the trusted manifest keys; a manifest signed by any is valid.
+	Keys    []ed25519.PublicKey
 	Sources []string
 	Dials   func() []Dial
 }
@@ -283,7 +313,7 @@ func (c *Client) manifest(ctx context.Context, source string) (Manifest, error) 
 	for _, dial := range c.dials() {
 		raw, err := fetchAll(ctx, dial, address)
 		if err == nil {
-			m, err := Parse(raw, c.Key)
+			m, err := Parse(raw, c.Keys...)
 			if err == nil {
 				return m, nil
 			}

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -12,7 +11,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.text.util.Linkify
+import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
@@ -21,6 +20,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import org.json.JSONArray
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -91,7 +91,7 @@ class SettingsActivity : ThemedActivity() {
     private lateinit var batteryButton: Button
     private lateinit var backgroundState: TextView
     private lateinit var routeBox: LinearLayout
-    private lateinit var aboutView: TextView
+    private lateinit var aboutBox: LinearLayout
     private lateinit var scrollView: ScrollView
     private lateinit var updates: UpdateSection
 
@@ -393,8 +393,8 @@ class SettingsActivity : ThemedActivity() {
         val aboutCard = Ui.card(this)
         col.addView(aboutCard)
         aboutCard.addView(Ui.heading(this, getString(R.string.about_label)).apply { setPadding(0, 0, 0, Ui.dp(this@SettingsActivity, 8)) })
-        aboutView = Ui.hint(this, "")
-        aboutCard.addView(aboutView)
+        aboutBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        aboutCard.addView(aboutBox)
         aboutCard.addView(Ui.hint(this, getString(R.string.about_cert)).apply {
             setPadding(0, Ui.dp(this@SettingsActivity, 12), 0, 0)
         })
@@ -408,25 +408,12 @@ class SettingsActivity : ThemedActivity() {
         }
         aboutCard.addView(certView)
         aboutCard.addView(Ui.hint(this, getString(R.string.about_cert_help)))
-        aboutCard.addView(Ui.hint(this, getString(R.string.about_site, SITE_URL)).apply {
-            setPadding(0, Ui.dp(this@SettingsActivity, 12), 0, 0)
-            Linkify.addLinks(this, Linkify.WEB_URLS)
-        })
-        aboutCard.addView(Ui.hint(this, getString(R.string.about_source, SOURCE_URL)).apply {
-            Linkify.addLinks(this, Linkify.WEB_URLS)
-        })
-        aboutCard.addView(Ui.hint(this, getString(R.string.about_licenses)).apply {
-            setPadding(0, Ui.dp(this@SettingsActivity, 12), 0, 0)
-            setTextColor(linkTextColors)
-            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-            setOnClickListener { showLicenses() }
-        })
         worker.execute {
-            val text = about()
+            val rows = about()
             val enabled = Updater.enabled()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                aboutView.text = text
+                showAbout(rows)
                 if (enabled) {
                     updates.view.visibility = View.VISIBLE
                     updatesCard.visibility = View.VISIBLE
@@ -614,7 +601,7 @@ class SettingsActivity : ThemedActivity() {
     }
 
     /** The licenses of the open-source code built into the app (res/raw/licenses.txt). */
-    private fun showLicenses() {
+    private fun showLicenses(title: String) {
         val text = resources.openRawResource(R.raw.licenses).bufferedReader().use { it.readText() }
         val view = TextView(this).apply {
             this.text = text
@@ -625,25 +612,31 @@ class SettingsActivity : ThemedActivity() {
             setPadding(pad, pad, pad, pad)
         }
         AlertDialog.Builder(this)
-            .setTitle(R.string.about_licenses)
+            .setTitle(title)
             .setView(ScrollView(this).apply { addView(view) })
             .setPositiveButton(android.R.string.ok, null)
             .showStyled()
     }
 
-    /** Version and soar version, so a tester can say what they run. */
-    private fun about(): String {
-        val soar = try {
-            Native.json(Native.versions()).optString("soar", "?")
-        } catch (_: Throwable) {
-            "?"
-        }
+    /** The About block from the core, so a tester can say what they run; null without the core. */
+    private fun about(): JSONArray? {
         val info = packageManager.getPackageInfo(packageName, 0)
         val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else {
             @Suppress("DEPRECATION")
             info.versionCode.toLong()
         }
-        return getString(R.string.about_version, info.versionName, code, soar)
+        return AboutInfo.load(this, info.versionName ?: "?", code)?.optJSONArray("rows")
+    }
+
+    private fun showAbout(rows: JSONArray?) {
+        aboutBox.removeAllViews()
+        for (i in 0 until (rows?.length() ?: 0)) {
+            aboutBox.addView(Ui.hint(this, "").apply {
+                text = AboutInfo.rowText(rows!!.getJSONObject(i)) { action, label -> if (action == "licenses") showLicenses(label) }
+                setLinkTextColor(Ui.accent(this@SettingsActivity))
+                movementMethod = LinkMovementMethod.getInstance()
+            })
+        }
     }
 
     /** SHA-256 of the signing certificate; tapping it copies the AppVerifier format. */
@@ -809,7 +802,5 @@ class SettingsActivity : ThemedActivity() {
     }
 
     companion object {
-        private const val SITE_URL = "https://passage.gluek.info"
-        private const val SOURCE_URL = "https://github.com/mrgluek/passage"
     }
 }

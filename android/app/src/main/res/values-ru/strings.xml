@@ -90,17 +90,13 @@
     <string name="new_access_done">Новый порт и пароль заданы</string>
     <string name="background_label">Работа в фоне</string>
     <string name="about_label">О приложении</string>
-    <string name="about_version">Passage %1$s (сборка %2$d), soar %3$s</string>
     <string name="about_cert">Сертификат подписи, SHA-256 (нажмите, чтобы скопировать для AppVerifier):</string>
-    <string name="about_source">Исходный код: %1$s</string>
-    <string name="about_site">Сайт: %1$s</string>
     <string name="open_proxy_link">Открыть в приложении</string>
     <string name="no_app_for_link">На телефоне нет приложения, которое открывает ссылки на прокси. Скопируйте ссылку.</string>
     <string name="about_cert_copied">Имя пакета и сертификат скопированы</string>
     <string name="about_cert_help">Чтобы проверить этот APK, сверяйте его с отпечатком на странице проекта, а не с этой копией: изменённое приложение покажет свой.</string>
     <string name="route_smart">напрямую (с подстройкой)</string>
     <string name="status_smart">Напрямую (с подстройкой)</string>
-    <string name="about_licenses">Лицензии открытого ПО</string>
     <string name="tunnel_no_link">нет ссылки</string>
     <string name="tunnel_label">туннель: %1$s</string>
     <string name="tunnel_route">%1$s: %2$s</string>
@@ -120,7 +116,7 @@
     <string name="status_relays">Релеи:</string>
     <string name="status_relay">"  %1$s: %2$s, %3$s"</string>
     <string name="test_network">Проверить сеть</string>
-    <string name="testing_network">Проверяем подключение, до 20 секунд…</string>
+    <string name="testing_network">Проверяем подключение, до минуты…</string>
     <string name="test_target">цель</string>
     <string name="test_time">Проверка сети в %1$s</string>
     <string name="import_title">Импорт маршрутов</string>
@@ -284,7 +280,7 @@
     <string name="home_battery_reason">Без этого Android может остановить прокси при выключенном экране.</string>
     <string name="home_battery_allow">Разрешить</string>
     <string name="home_help">Что-то не так?</string>
-    <string name="home_report_what">Вы можете выполнить полную проверку всех добавленных маршрутов в данной сети (займёт около 20 секунд) и переслать созданный отчёт разработчику.</string>
+    <string name="home_report_what">Вы можете выполнить полную проверку всех добавленных маршрутов в данной сети (займёт до минуты) и переслать созданный отчёт разработчику.</string>
     <string name="home_report_link">Что входит в отчёт?</string>
     <string name="home_report_not">Отчёт не содержит ваших сообщений, паролей и ссылки подписки. В него будут включены: установленная версия Passage, модель устройства и версия Android, когда и почему система останавливала приложение, сколько памяти занимает приложение, тип сети (для мобильной сети: +код оператора), DNS-серверы, имена chatmail серверов и адреса серверов Telegram, к которым были попытки подключения, и недавняя история подключений.</string>
     <string name="home_details">Посмотреть подробности самостоятельно</string>

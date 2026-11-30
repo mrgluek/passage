@@ -1,6 +1,8 @@
 // Command passage-update-manifest makes the update key and signs a release's
 // manifest. The key comes from the PASSAGE_UPDATE_KEY environment variable;
-// PASSAGE_UPDATE_PUBLIC_KEY, if set, must be its public half.
+// PASSAGE_UPDATE_PUBLIC_KEY, if set, must be its public half, or that of
+// PASSAGE_UPDATE_NEXT_PUBLIC_KEY (the release after a rotation is signed by
+// the next key).
 //
 //	passage-update-manifest keygen
 //	passage-update-manifest sign <version> <dir>
@@ -53,8 +55,9 @@ func sign(version, dir string) error {
 	}
 	key := ed25519.NewKeyFromSeed(seed)
 	public := base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey))
-	if want := os.Getenv("PASSAGE_UPDATE_PUBLIC_KEY"); want != "" && want != public {
-		return errors.New("PASSAGE_UPDATE_KEY does not match PASSAGE_UPDATE_PUBLIC_KEY")
+	current, next := os.Getenv("PASSAGE_UPDATE_PUBLIC_KEY"), os.Getenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY")
+	if (current != "" || next != "") && current != public && next != public {
+		return errors.New("PASSAGE_UPDATE_KEY matches neither PASSAGE_UPDATE_PUBLIC_KEY nor PASSAGE_UPDATE_NEXT_PUBLIC_KEY")
 	}
 	m := update.Manifest{Version: version, Files: map[string]update.File{}}
 	for _, target := range []string{"arm64", "armv7", "windows-amd64", "darwin-arm64", "darwin-amd64"} {

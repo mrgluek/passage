@@ -225,6 +225,7 @@ object StatusText {
     fun full(c: Context, s: JSONObject): String {
         if (!s.optBoolean("running")) return c.getString(R.string.proxy_not_running)
         val sb = StringBuilder()
+        AboutInfo.statusLines(c, "").takeIf { it.isNotEmpty() }?.let { sb.append(it).append('\n') }
         sb.append(c.getString(R.string.status_route, routeName(c, s.optString("route"), s.optString("via")).uppercase(),
             clock(s.optString("route_since")), s.optString("mode"))).append('\n')
         sb.append(c.getString(R.string.status_network, stateName(c, s.optString("state")))).append('\n')
@@ -359,12 +360,14 @@ object StatusText {
         val r = JSONObject(s.toString())
         r.remove("zone")
         if (r.optString("dns_egress").isNotEmpty()) r.put("dns_egress", "[addr]")
-        r.put("app", JSONObject()
+        val app = JSONObject()
             .put("version", version)
             .put("listen", settings.listen)
             .put("auth", settings.auth)
             .put("mode_setting", settings.mode)
-            .put("last_error", PassageService.lastError?.let(Diagnostics::redact) ?: JSONObject.NULL))
+            .put("last_error", PassageService.lastError?.let(Diagnostics::redact) ?: JSONObject.NULL)
+        AboutInfo.addToReport(c, app, version)
+        r.put("app", app)
         r.put("device", Diagnostics.device())
         val diagnostics = Diagnostics.snapshot()
         for (key in listOf("events", "process_exits", "last_crash")) {

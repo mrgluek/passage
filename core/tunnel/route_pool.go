@@ -730,6 +730,9 @@ type irohClient struct {
 	dial        dialFunc
 	cleanup     func()
 	closed      bool
+	startMu     sync.Mutex // not under mu: Close must reach a start in progress
+	stopStart   context.CancelFunc
+	closing     bool
 	generation  uint64
 	ready       atomic.Bool
 	now         func() time.Time
@@ -785,7 +788,19 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 				return startIroh(ctx, c.route, c.binary, c.dir, c.dns)
 			}
 		}
+		c.startMu.Lock()
+		if c.closing {
+			c.startMu.Unlock()
+			cancel()
+			c.mu.Unlock()
+			return nil, net.ErrClosed
+		}
+		c.stopStart = cancel
+		c.startMu.Unlock()
 		dial, cleanup, err := start(life)
+		c.startMu.Lock()
+		c.stopStart = nil
+		c.startMu.Unlock()
 		if err != nil {
 			cancel()
 			c.mu.Unlock()
@@ -936,6 +951,12 @@ func (s *irohStream) CloseWrite() error {
 func (c *irohClient) Established() bool          { return c.ready.Load() }
 func (c *irohClient) PathStats() []soar.PathStat { return nil }
 func (c *irohClient) Close() error {
+	c.startMu.Lock()
+	c.closing = true
+	if c.stopStart != nil {
+		c.stopStart()
+	}
+	c.startMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true

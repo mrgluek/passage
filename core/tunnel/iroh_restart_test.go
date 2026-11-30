@@ -301,3 +301,29 @@ func TestIrohQuietSiteDialsDoNotRestart(t *testing.T) {
 		t.Fatalf("restarts %d, stops %d, failures %d, ready %v", restarts, stops, failures, c.ready.Load())
 	}
 }
+
+func TestIrohCloseDoesNotWaitForStart(t *testing.T) {
+	entered := make(chan struct{})
+	c := &irohClient{dir: t.TempDir()}
+	c.start = func(ctx context.Context) (dialFunc, func(), error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	dialed := make(chan error, 1)
+	go func() {
+		_, err := c.DialContext(context.Background(), "tcp", "example.org:443")
+		dialed <- err
+	}()
+	<-entered
+	closed := make(chan struct{})
+	go func() { c.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the helper start")
+	}
+	if err := <-dialed; err == nil {
+		t.Fatal("dial succeeded")
+	}
+}

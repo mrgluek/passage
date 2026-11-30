@@ -1,0 +1,2 @@
+# Git tag signing key (namespace git), checked by the release workflow.
+release-tag namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdbwgl5FMG2ZmVUMhpyK2u8OZriZn6KXBfcWEa76xLu

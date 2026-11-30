@@ -280,6 +280,7 @@ type Tunnel struct {
 	healthGood  time.Time
 	healthSince time.Time
 	feedbackSeq atomic.Uint64
+	helper      atomic.Pointer[HelperInfo] // read once at start; nil until then
 	tunnelStall *hold
 	// Bytes per route, counted as they flow: IMAP IDLE connections live for
 	// hours, so totals taken at close would show nothing for them.
@@ -303,6 +304,7 @@ type Tunnel struct {
 	siteDiagOnce sync.Once
 	siteTotal    atomic.Int64
 	siteLastOK   atomic.Int64 // unix nanoseconds of the last site reply
+	freezes      freezeTracker
 }
 
 type tracked struct {
@@ -509,6 +511,11 @@ func Start(cfg Config) (*Tunnel, error) {
 		t.log.add("started: mode=%s resolvers=%d (network %d, operator %s +%d) soar=%s", cfg.Mode, len(t.resolvers),
 			len(cfg.SystemResolvers), cfg.Operator, len(OperatorResolvers[cfg.Operator]), SoarVersion())
 	}
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.readHelper()
+	}()
 	if skipped6 > 0 {
 		t.log.add("no IPv6 route: skipped %d IPv6 resolvers", skipped6)
 	}
@@ -1218,6 +1225,10 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			return true
 		})
 		watcher, _ = remote.(*responseWatch)
+		watcher.watchFreeze(func(kb int64) {
+			t.noteFreeze(freezeGroupName(g), route.String(), kb, raw, route == RouteTunnel)
+			c.Close()
+		})
 	}
 	defer remote.Close()
 	var wg sync.WaitGroup
@@ -2575,6 +2586,7 @@ type Status struct {
 	Active         map[string]int        `json:"active"`
 	Stats          map[string]routeStats `json:"stats"`
 	Soar           string                `json:"soar"`
+	Helper         *HelperInfo           `json:"helper,omitempty"`
 	Memory         MemoryStatus          `json:"memory"`
 	// Tunnels has one row per configured tunnel route, in priority order.
 	Tunnels []RouteState `json:"tunnels"`
@@ -2593,6 +2605,8 @@ type Status struct {
 	Groups map[string]GroupStatus `json:"groups"`
 	// OtherNetworks sums up the "other" group by network and port, never by address.
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
+	// Frozen counts connections that stopped inside a TLS record early on.
+	Frozen *FreezeSummary `json:"frozen,omitempty"`
 	// Started is when the router started; Health is the plain verdict for the windows.
 	Started time.Time `json:"started"`
 	Health  Health    `json:"health"`
@@ -2682,9 +2696,11 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Active:         map[string]int{},
 		Stats:          map[string]routeStats{},
 		Soar:           SoarVersion(),
+		Helper:         t.helper.Load(),
 		Memory:         readMemory(),
 		Groups:         map[string]GroupStatus{},
 		OtherNetworks:  t.others.summary(otherReportTop),
+		Frozen:         t.freezes.summary(),
 	}
 	for _, f := range t.forwards {
 		row := f.status
@@ -3068,4 +3084,23 @@ func (t *Tunnel) networkLimitedLocked() bool {
 	limited, ok := t.usableVerdictLocked()
 	canary := !t.canaryAt.IsZero() && t.timeNow().Sub(t.canaryAt) < refFresh+refGrace
 	return ok && limited && t.mode == ModeAuto && canary
+}
+
+// readHelper asks the helper file for its version once and logs it.
+func (t *Tunnel) readHelper() {
+	h := ReadHelperContext(t.ctx, t.cfg.IrohBinary)
+	if t.ctx.Err() != nil {
+		return
+	}
+	t.helper.Store(&h)
+	switch h.Problem() {
+	case "missing":
+		t.log.add("helper: not found (expected %s)", h.Expected)
+	case "unreadable":
+		t.log.add("helper: no version answer (expected %s)", h.Expected)
+	case "differs":
+		t.log.add("helper: %s differs from this build (expected %s)", h.Label, h.Expected)
+	default:
+		t.log.add("helper: %s", h.Label)
+	}
 }

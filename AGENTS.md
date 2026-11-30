@@ -117,9 +117,9 @@ archives, with checksums and first-launch instructions.
 
 The release also signs `update.json`, the manifest the app's update check
 reads, with the `PASSAGE_UPDATE_KEY` secret of the `release` environment.
-`passage-update-manifest keygen` makes the key. Its public half is the
-`PASSAGE_UPDATE_PUBLIC_KEY` variable, built into the app; without it the app
-shows no updates. Desktop builds use the same variables. The
+`passage-update-manifest keygen` makes the key. Its public half is
+`PASSAGE_UPDATE_PUBLIC_KEY` in `release/keys.env`, built into the app; without
+it the app shows no updates. See RELEASING.md. Desktop builds use the same variables. The
 `PASSAGE_UPDATE_SOURCES` variable adds comma-separated sources: directories
 with `update.json`, the APKs and desktop app ZIPs, like `fdroid/repo`.
 Run `python3 scripts/test-mac-update.py` in a macOS desktop session to check

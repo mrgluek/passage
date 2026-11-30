@@ -150,9 +150,10 @@ jobs:
       - name: Build passage-cli
         run: scripts/build-cli.sh ci "$RUNNER_TEMP/cli" linux/amd64
 
+      - name: Load the public keys
+        run: scripts/load-keys.sh release/keys.env >> "$GITHUB_ENV"
+
       - name: Build libpassage.so
-        env:
-          PASSAGE_LINK_AUTHOR_KEY: ${{ vars.PASSAGE_LINK_AUTHOR_KEY }}
         run: scripts/build-native.sh
 
       # Unsigned: only tagged releases get the signing key.

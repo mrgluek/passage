@@ -18,8 +18,12 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-REV = "77a397ef5259ea41323ce9630848b8d2ffdf20f6"
-DIGEST = "ecbc0e0f0268289784bdcc2514980f448b9339b33faaa260d54e140a37ad3cee"
+REV = "9bcf26b06f4e39faa869d518886b2434e5f95340"
+DIGEST = "8ce534142bf87bee7ece22f58d6a4dc4f3c88ab6a9d1b4df686f74cf18ea5740"
+IROH = "0.35.0"
+# The version line `passage-iroh --version` prints after the program name. The
+# apps read it and compare it with their own copy of this file.
+LABEL = (ROOT / "core/tunnel/iroh-helper.txt").read_text().strip()
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
            "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi")}
 
@@ -45,15 +49,31 @@ def prepare(work):
         raise SystemExit("helper source checksum mismatch")
     with tarfile.open(archive) as source: source.extractall(work, filter="data")
     source = work / ("dumbpipe-over-chatmail-" + REV)
+    # Shorter idle limit for pooled connections (--mux-idle-timeout, default 10 s), as in the upstream change.
+    subprocess.run(["git", "apply", "-p1", str(ROOT / "scripts/iroh-mux-idle.patch")], cwd=source, check=True)
     manifest = source / "Cargo.toml"
+    package = re.search(r'^version = "([^"]+)"', manifest.read_text(), re.M).group(1)
+    expected = "%s (%s), iroh %s, patches " % (package, REV[:7], IROH)
+    if not LABEL.startswith(expected) or not LABEL[len(expected):].isdigit():
+        raise SystemExit("core/tunnel/iroh-helper.txt does not match the pinned source: %r, expected %r<n>" % (LABEL, expected))
     manifest.write_text(manifest.read_text().replace('iroh = { version = "0.35", default-features = false }', 'iroh = { version = "0.35", default-features = false, features = ["test-utils"] }'))
     main = source / "src/main.rs"
     text = re.sub(r'const DEFAULT_RELAYS: &\[&str\] = &\[.*?\];', 'const DEFAULT_RELAYS: &[&str] = &[];', main.read_text(), flags=re.S)
     text = text.replace('builder = builder.relay_mode(RelayMode::Custom(DEFAULT_RELAY_MAP.clone()));', 'anyhow::bail!("an explicit relay is required");')
     text = text.replace('let endpoint = builder.bind().await.context("failed to bind endpoint")?;', 'if common.no_direct { builder = builder.path_selection(iroh::endpoint::PathSelection::RelayOnly); }\n    let endpoint = builder.bind().await.context("failed to bind endpoint")?;')
+    # A slow upload must not be cut after local EOF: wait for the peer's acknowledgement as long as the forwarding idle timeout (a lost peer ends the wait through the connection idle limit).
+    stopped = "const STOPPED_TIMEOUT: Duration = Duration::from_secs(10);"
+    if text.count(stopped) != 1: raise SystemExit("helper stop timeout not found")
+    text = text.replace(stopped, "const STOPPED_TIMEOUT: Duration = Duration::from_secs(2400);")
+    # SIGTERM closes the endpoint like SIGINT does.
+    signal = "                if tokio::signal::ctrl_c().await.is_ok() {\n                    cancel.cancel();\n                }\n"
+    if text.count(signal) != 1: raise SystemExit("helper signal handler not found")
+    text = text.replace(signal, "                #[cfg(unix)]\n                if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {\n                    let cancel = cancel.clone();\n                    tokio::spawn(async move {\n                        term.recv().await;\n                        cancel.cancel();\n                    });\n                }\n" + signal)
+    if text.count("#[clap(version)]") != 1: raise SystemExit("helper version attribute not found")
+    text = text.replace("#[clap(version)]", '#[clap(version = "%s")]' % LABEL)
     main.write_text(text)
     crate = work / "iroh.crate"
-    with urllib.request.urlopen("https://static.crates.io/crates/iroh/iroh-0.35.0.crate", timeout=60) as response:
+    with urllib.request.urlopen("https://static.crates.io/crates/iroh/iroh-%s.crate" % IROH, timeout=60) as response:
         crate.write_bytes(response.read(4 * 1024 * 1024))
     if hashlib.sha256(crate.read_bytes()).hexdigest() != "6ca758f4ce39ae3f07de922be6c73de6a48a07f39554e78b5745585652ce38f5":
         raise SystemExit("iroh source checksum mismatch")
@@ -67,6 +87,19 @@ def prepare(work):
     old = "portmapper::Client::with_metrics(Default::default(), metrics)"
     if old not in magicsock.read_text(): raise SystemExit("iroh port mapper not found")
     magicsock.write_text(magicsock.read_text().replace(old, "portmapper::Client::with_metrics(portmapper::Config { enable_upnp: false, enable_pcp: false, enable_nat_pmp: false }, metrics)"))
+    # Relay only: no network probes. The fixed relay becomes the home relay
+    # without a report, so no probe packets or requests go to the relay host.
+    text = magicsock.read_text()
+    for old, new in (
+        ("    net_report_config: net_report::Options,\n", "    net_report_config: net_report::Options,\n    relay_only: bool,\n"),
+        ("                    net_report_config,\n", "                    net_report_config,\n                    relay_only: matches!(path_selection, PathSelection::RelayOnly),\n"),
+        ("        let relay_map = self.msock.relay_map.clone();\n        let opts = self.net_report_config.clone();\n",
+         "        if self.relay_only {\n            let relay = self.pick_relay_fallback();\n            self.set_nearest_relay(relay);\n            self.msg_sender.send(ActorMessage::NetReport(Ok(None), why)).await.ok();\n            return;\n        }\n"
+         "        let relay_map = self.msock.relay_map.clone();\n        let opts = self.net_report_config.clone();\n"),
+    ):
+        if text.count(old) != 1: raise SystemExit("iroh network report code not found: " + old.strip())
+        text = text.replace(old, new)
+    magicsock.write_text(text)
     with manifest.open("a") as manifest_file:
         manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")
@@ -75,7 +108,7 @@ def prepare(work):
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v3 16384"
+    expected = REV + " relay-only-v5 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")
@@ -117,6 +150,15 @@ def desktop(target, output):
         binary = "dumbpipe.exe" if "windows" in target else "dumbpipe"
         shutil.copyfile(Path(env["CARGO_TARGET_DIR"]) / target / "release" / binary, output)
         output.chmod(0o755)
+        # Runs when the host can execute the target (cross builds are skipped).
+        try:
+            printed = subprocess.run([str(output.resolve()), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+        except OSError:
+            print("skipping the helper version check: the target does not run on this host")
+            return
+        print("helper version: " + printed)
+        if printed.split(" ", 1)[-1] != LABEL:
+            raise SystemExit("helper prints %r, core/tunnel/iroh-helper.txt says %r" % (printed, LABEL))
 
 if len(sys.argv) == 4 and sys.argv[1] == "desktop":
     desktop(sys.argv[2], sys.argv[3])

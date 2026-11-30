@@ -24,8 +24,6 @@ import "C"
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -33,6 +31,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/mrgluek/passage/core/internal/about"
 	"github.com/mrgluek/passage/core/tunnel"
 	"github.com/mrgluek/passage/core/update"
 )
@@ -251,9 +250,34 @@ func Java_info_gluek_passage_Native_diagnose(env *C.JNIEnv, cls C.jclass) C.jbyt
 	if t == nil {
 		return fail(env, errors.New("proxy is not running"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	return result(env, t.Diagnose(ctx))
+}
+
+// about takes {"lang", "app", "build", "helper"} (the helper's path) and
+// returns {"rows": [...], "status": [...], "warning": "..."}: the About block
+// and the version lines, worded by the same package as on the desktop.
+//
+//export Java_info_gluek_passage_Native_about
+func Java_info_gluek_passage_Native_about(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
+	var in struct {
+		Lang   string `json:"lang"`
+		App    string `json:"app"`
+		Build  int    `json:"build"`
+		Helper string `json:"helper"`
+	}
+	if err := json.Unmarshal([]byte(goString(env, request)), &in); err != nil {
+		return fail(env, err)
+	}
+	info := about.FromHelper(in.App, in.Build, in.Helper)
+	return result(env, map[string]any{
+		"rows":    about.Rows(in.Lang, info),
+		"status":  about.StatusLines(in.Lang, info),
+		"warning": about.Warning(in.Lang, info.Helper),
+		"helper":  about.Label(info.Helper),
+		"soar":    info.Soar,
+	})
 }
 
 // versions returns {"soar": "<module version>", "updates": "<key>"} for the
@@ -261,16 +285,20 @@ func Java_info_gluek_passage_Native_diagnose(env *C.JNIEnv, cls C.jclass) C.jbyt
 //
 //export Java_info_gluek_passage_Native_versions
 func Java_info_gluek_passage_Native_versions(env *C.JNIEnv, cls C.jclass) C.jbyteArray {
-	return result(env, map[string]string{"soar": tunnel.SoarVersion(), "updates": update.PublicKey})
+	key := update.PublicKey
+	if _, err := update.TrustedKeys(); err != nil {
+		key = ""
+	}
+	return result(env, map[string]string{"soar": tunnel.SoarVersion(), "updates": key})
 }
 
 func updateClient(sources []string) (*update.Client, error) {
-	key, err := base64.RawURLEncoding.DecodeString(update.PublicKey)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("this build has no update key")
+	keys, err := update.TrustedKeys()
+	if err != nil {
+		return nil, err
 	}
 	return &update.Client{
-		Key:     ed25519.PublicKey(key),
+		Keys:    keys,
 		Sources: update.Sources(sources),
 		Dials: func() []update.Dial {
 			mu.Lock()

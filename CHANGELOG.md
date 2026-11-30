@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.13
+
+- Android: the network test in a report gets up to a minute, like on desktop.
+  The report text says "up to a minute" on both.
+- Android: the "Return to automatic route choice" button no longer touches
+  the start button.
+- Desktop: the tray tooltip and the window title are set only when their text
+  changes. On macOS this stops a stale status tooltip from sticking to the
+  cursor after the window was opened.
+- A connection whose response stops in the middle of a TLS record, early on,
+  is closed after 10 seconds so the app retries at once. For sites in the
+  list the way is marked as after any other early stall. Reports count these
+  by route, group, network mask and size.
+- The iroh route uses a newer transport helper: faster connection setup for
+  Windows and a lighter load on the exit.
+- The iroh helper no longer runs network probes in relay-only mode: after the
+  start it makes only the relay connection, which is also up sooner. A dead
+  pooled connection is dropped and redialed within about 10 seconds
+  (`--mux-idle-timeout`), a slow upload is no longer cut after its last
+  byte is sent, and the helper closes its connection on SIGTERM.
+- On networks that list IPv6 DNS servers first but have no IPv6, the iroh route
+  could not connect; the helper now uses an IPv4 DNS server, and an IPv6 one
+  only when there is an IPv6 route.
+- Windows: if the helper's port is taken before it binds it, the app starts it
+  again on another port.
+- About lists the versions of soar, dumbpipe-over-chatmail and iroh, read from
+  the helper file itself, with links and their licenses. Reports and the status
+  show them too, and say so when the helper is missing or is not the version
+  this build expects. `passage-cli -version` prints the same.
+- Updates: the app trusts a list of update keys (the current one and a next
+  one for rotation). Releases signed by the current key verify as before.
+- Release files carry a build attestation: `gh attestation verify <file>
+  --repo mrgluek/passage` shows the workflow and commit that built them.
+- The release workflow builds only from a signed tag whose commit is on
+  `main`, and reads the public keys from `release/keys.env`.
+
 ## 0.9.12
 
 - Desktop: Settings > Browsers shows the sites in the list by kind (smart,

@@ -36,6 +36,7 @@ const exeSuffix = ""
 
 var (
 	macApp  *App
+	macDesk *macDesktop
 	macQuit func()
 	macStop func()
 )
@@ -75,6 +76,7 @@ func runDesktop(dir string, autostart bool) {
 		systray.Quit()
 	}
 	d := &macDesktop{app: a}
+	macDesk = d
 	a.changed = d.update
 	systray.Run(func() {
 		icon := macTrayIcon()
@@ -108,16 +110,16 @@ type macDesktop struct {
 	shown    *trayState
 	toggle   *systray.MenuItem
 	routes   map[string]*systray.MenuItem
+	tooltip  lastText
+	title    lastText
 }
 
 func (d *macDesktop) update() {
 	st := d.app.trayState()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	systray.SetTooltip(st.Tooltip)
-	title := C.CString(strings.SplitN(st.Tooltip, "\n", 2)[0])
-	C.passageSetTitle(title)
-	C.free(unsafe.Pointer(title))
+	d.tooltip.apply(st.Tooltip, systray.SetTooltip)
+	d.title.apply(strings.SplitN(st.Tooltip, "\n", 2)[0], setMacTitle)
 	if d.shown == nil || d.shown.Lang != st.Lang || d.shown.My != st.My || d.shown.Update != st.Update || !slices.Equal(d.shown.Routes, st.Routes) {
 		d.buildMenu(st)
 	}
@@ -134,6 +136,21 @@ func (d *macDesktop) update() {
 		}
 	}
 	d.shown = &st
+}
+
+func setMacTitle(s string) {
+	title := C.CString(s)
+	C.passageSetTitle(title)
+	C.free(unsafe.Pointer(title))
+}
+
+// windowOpened sets the title of a window that was just shown and makes the
+// cache agree with it, so the next update does not skip a changed text.
+func (d *macDesktop) windowOpened(caption string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.title = lastText{}
+	d.title.apply(caption, setMacTitle)
 }
 
 func (d *macDesktop) buildMenu(st trayState) {
@@ -175,13 +192,9 @@ func showMacWindow() {
 	html := C.CString(indexHTML)
 	defer C.free(unsafe.Pointer(html))
 	C.passageShowWindow(html)
-	if macApp != nil {
+	if macApp != nil && macDesk != nil {
 		// view() takes a.mu: never on the main thread, which may call this.
-		go func() {
-			title := C.CString(macApp.view().Caption)
-			C.passageSetTitle(title)
-			C.free(unsafe.Pointer(title))
-		}()
+		go func() { macDesk.windowOpened(macApp.view().Caption) }()
 	}
 }
 
