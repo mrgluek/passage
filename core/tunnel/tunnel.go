@@ -511,7 +511,11 @@ func Start(cfg Config) (*Tunnel, error) {
 		t.log.add("started: mode=%s resolvers=%d (network %d, operator %s +%d) soar=%s", cfg.Mode, len(t.resolvers),
 			len(cfg.SystemResolvers), cfg.Operator, len(OperatorResolvers[cfg.Operator]), SoarVersion())
 	}
-	go t.readHelper()
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.readHelper()
+	}()
 	if skipped6 > 0 {
 		t.log.add("no IPv6 route: skipped %d IPv6 resolvers", skipped6)
 	}
@@ -3084,7 +3088,10 @@ func (t *Tunnel) networkLimitedLocked() bool {
 
 // readHelper asks the helper file for its version once and logs it.
 func (t *Tunnel) readHelper() {
-	h := ReadHelper(t.cfg.IrohBinary)
+	h := ReadHelperContext(t.ctx, t.cfg.IrohBinary)
+	if t.ctx.Err() != nil {
+		return
+	}
 	t.helper.Store(&h)
 	switch h.Problem() {
 	case "missing":

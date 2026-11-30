@@ -938,6 +938,7 @@ func (a *App) report() string {
 	a.mu.Lock()
 	t := a.tun
 	text := a.t
+	irohPath := a.iroh
 	a.mu.Unlock()
 	var test []string
 	if t != nil {
@@ -956,6 +957,7 @@ func (a *App) report() string {
 		a.lastTest = d // shown by name in the details, never in the report
 		a.mu.Unlock()
 	}
+	helper := tunnel.ReadHelper(irohPath) // runs a program: not under a.mu
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := map[string]any{"running": a.tun != nil}
@@ -973,7 +975,6 @@ func (a *App) report() string {
 			r[k] = v
 		}
 	}
-	helper := tunnel.ReadHelper(a.iroh)
 	r["app"] = map[string]any{
 		"version":        a.version,
 		"soar":           tunnel.SoarVersion(),

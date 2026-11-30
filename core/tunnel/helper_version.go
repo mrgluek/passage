@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	_ "embed"
 	"os"
 	"regexp"
@@ -78,9 +79,12 @@ var (
 )
 
 // ReadHelper asks the helper file for its version, once per file: a changed
-// file (size or time) is asked again. An empty or missing path is not found.
+// file (size or time) is asked again, and so is one that did not answer. An empty or missing path is not found.
 // It never fails: a helper that does not answer is Found but not Read.
-func ReadHelper(path string) HelperInfo {
+func ReadHelper(path string) HelperInfo { return ReadHelperContext(context.Background(), path) }
+
+// ReadHelperContext is ReadHelper that stops the run when ctx ends.
+func ReadHelperContext(ctx context.Context, path string) HelperInfo {
 	info := HelperInfo{Expected: ExpectedHelper()}
 	if path == "" {
 		return info
@@ -96,12 +100,14 @@ func ReadHelper(path string) HelperInfo {
 		return cached
 	}
 	info.Found = true
-	if out, _ := runHelperVersion(path, helperVersionTimeout); out != "" {
+	if out, _ := runHelperVersion(ctx, path, helperVersionTimeout); out != "" {
 		if parsed, ok := ParseHelperVersion(out); ok {
 			info = parsed
 			info.Expected = ExpectedHelper()
 		}
 	}
-	helperCache[key] = info
+	if info.Read { // a failed run may be a slow start: ask again next time
+		helperCache[key] = info
+	}
 	return info
 }

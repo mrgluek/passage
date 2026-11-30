@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,17 +103,47 @@ func TestReadHelperAsksOncePerFile(t *testing.T) {
 
 func TestStatusReportsHelper(t *testing.T) {
 	path := fakeHelper(t, `echo "dumbpipe 0.40.0 (1234567), iroh 0.35.0, patches 1"`)
-	tun := &Tunnel{cfg: Config{IrohBinary: path}, log: newEventLog(50)}
-	tun.readHelper()
-	h := tun.helper.Load()
-	if h == nil || h.Problem() != "differs" {
-		t.Fatalf("helper %+v", h)
+	tun, err := Start(Config{Mode: ModeOff, IrohBinary: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	waitFor(t, func() bool { return tun.Status(50).Helper != nil })
+	st := tun.Status(50)
+	if st.Helper.Problem() != "differs" {
+		t.Fatalf("helper %+v", st.Helper)
 	}
 	logged := false
-	for _, e := range tun.log.last(50) {
+	for _, e := range st.Events {
 		logged = logged || strings.Contains(e.Msg, "differs from this build")
 	}
 	if !logged {
 		t.Fatal("mismatch is not in the event log")
+	}
+}
+
+// A helper that did not answer once is asked again, not given up for good.
+func TestReadHelperRetriesAfterFailure(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "ready")
+	path := fakeHelper(t, `[ -e "`+flag+`" ] || exit 1; echo "dumbpipe `+ExpectedHelper()+`"`)
+	if h := ReadHelper(path); h.Read {
+		t.Fatalf("read %+v", h)
+	}
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h := ReadHelper(path); !h.Read {
+		t.Fatalf("not asked again: %+v", h)
+	}
+}
+
+func TestReadHelperStopsWithContext(t *testing.T) {
+	path := fakeHelper(t, "sleep 30")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	ReadHelperContext(ctx, path)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %v", d)
 	}
 }
