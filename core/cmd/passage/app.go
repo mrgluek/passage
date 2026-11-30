@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/about"
 	"github.com/mrgluek/passage/core/internal/sysdns"
 	"github.com/mrgluek/passage/core/tunnel"
 )
@@ -23,8 +24,6 @@ import (
 var licenses string
 
 const (
-	siteURL   = "https://passage.gluek.info"
-	sourceURL = "https://github.com/mrgluek/passage"
 	tickEvery = 5 * time.Second
 	// quitRestoreLimit bounds how long quitting waits for the system proxy restore.
 	quitRestoreLimit = 10 * time.Second
@@ -99,6 +98,7 @@ func newApp(dir, version, iroh, lang string, os platform) *App {
 	a.log = openLog(a.path(logName), version)
 	a.stall = &stallGuard{limit: stallLimit, path: a.path(stallName), note: a.log.add}
 	a.event("app start")
+	go tunnel.ReadHelper(iroh) // asks the helper for its version once
 	s, existed, err := loadSettings(a.path(iniName))
 	a.settings = s
 	if s.Lang != "" {
@@ -611,6 +611,9 @@ func (a *App) viewLocked() (view, bool) {
 		v.WhatsAppStatus = formatWhatsAppStatus(a.t, st.Forwards)
 		v.WhatsAppStatus.Hint = s.WhatsApp && !v.WhatsAppStatus.Connected && time.Since(a.whatsappStarted) >= 30*time.Second
 		full = fullStatus(a.t, st)
+		if st.Helper != nil {
+			full = strings.Join(about.StatusLines(a.lang, about.Info{Soar: st.Soar, Helper: *st.Helper}), "\n") + "\n" + full
+		}
 		v.LocalOther = otherLocal(a.t, a.tun.OtherAddresses())
 		for _, r := range st.Stats {
 			v.Traffic += r.Up + r.Down
@@ -921,6 +924,14 @@ func (a *App) recheck() {
 	}
 }
 
+// aboutRows is the About block in the window's language.
+func (a *App) aboutRows() []about.Row {
+	a.mu.Lock()
+	lang, version, iroh := a.lang, a.version, a.iroh
+	a.mu.Unlock()
+	return about.Rows(lang, about.FromHelper(version, 0, iroh))
+}
+
 // report is the status for a bug report, with a network test when the
 // proxy runs. It leaves out the tunnel zone, like everything the link carries.
 func (a *App) report() string {
@@ -962,14 +973,18 @@ func (a *App) report() string {
 			r[k] = v
 		}
 	}
+	helper := tunnel.ReadHelper(a.iroh)
 	r["app"] = map[string]any{
-		"version":      a.version,
-		"platform":     runtime.GOOS + "/" + runtime.GOARCH,
-		"listen":       a.settings.listen(),
-		"auth":         a.settings.Auth,
-		"mode_setting": a.settings.Mode,
-		"last_error":   redact(a.lastErr),
-		"link_error":   redact(a.linkErr),
+		"version":        a.version,
+		"soar":           tunnel.SoarVersion(),
+		"helper":         about.Label(helper),
+		"helper_warning": about.Warning("en", helper),
+		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
+		"listen":         a.settings.listen(),
+		"auth":           a.settings.Auth,
+		"mode_setting":   a.settings.Mode,
+		"last_error":     redact(a.lastErr),
+		"link_error":     redact(a.linkErr),
 	}
 	r["device"] = a.os.device()
 	history := a.log.last(logKeep)
@@ -1001,8 +1016,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	switch method {
 	case "init":
 		lang, text := a.localization()
-		return map[string]any{"lang": lang, "strings": text, "version": a.version, "dir": a.dir,
-			"site": siteURL, "source": sourceURL}, nil
+		return map[string]any{"lang": lang, "strings": text, "version": a.version, "dir": a.dir}, nil
 	case "view":
 		return a.view(), nil
 	case "start":
@@ -1070,7 +1084,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		auth, my, autoUpdate := a.settings.Auth, a.settings.My, a.settings.AutoUpdate
 		a.mu.Unlock()
 		return map[string]any{"auth": auth, "my": my, "autostart": a.os.autostart(),
-			"auto_update": autoUpdate, "soar": tunnel.SoarVersion()}, nil
+			"auto_update": autoUpdate, "about": a.aboutRows()}, nil
 	case "saveMy":
 		return a.saveMy(str())
 	case "whatsappPorts":
@@ -1102,7 +1116,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return nil, a.os.copyText(str())
 	case "open":
 		target := str()
-		if target != siteURL && target != sourceURL && !slices.Contains(downloadURLs, target) {
+		if !slices.Contains(about.Links, target) && !slices.Contains(downloadURLs, target) {
 			return nil, errors.New("not an allowed link")
 		}
 		return nil, a.os.open(target)

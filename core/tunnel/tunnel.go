@@ -280,6 +280,7 @@ type Tunnel struct {
 	healthGood  time.Time
 	healthSince time.Time
 	feedbackSeq atomic.Uint64
+	helper      atomic.Pointer[HelperInfo] // read once at start; nil until then
 	tunnelStall *hold
 	// Bytes per route, counted as they flow: IMAP IDLE connections live for
 	// hours, so totals taken at close would show nothing for them.
@@ -510,6 +511,7 @@ func Start(cfg Config) (*Tunnel, error) {
 		t.log.add("started: mode=%s resolvers=%d (network %d, operator %s +%d) soar=%s", cfg.Mode, len(t.resolvers),
 			len(cfg.SystemResolvers), cfg.Operator, len(OperatorResolvers[cfg.Operator]), SoarVersion())
 	}
+	go t.readHelper()
 	if skipped6 > 0 {
 		t.log.add("no IPv6 route: skipped %d IPv6 resolvers", skipped6)
 	}
@@ -2580,6 +2582,7 @@ type Status struct {
 	Active         map[string]int        `json:"active"`
 	Stats          map[string]routeStats `json:"stats"`
 	Soar           string                `json:"soar"`
+	Helper         *HelperInfo           `json:"helper,omitempty"`
 	Memory         MemoryStatus          `json:"memory"`
 	// Tunnels has one row per configured tunnel route, in priority order.
 	Tunnels []RouteState `json:"tunnels"`
@@ -2689,6 +2692,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Active:         map[string]int{},
 		Stats:          map[string]routeStats{},
 		Soar:           SoarVersion(),
+		Helper:         t.helper.Load(),
 		Memory:         readMemory(),
 		Groups:         map[string]GroupStatus{},
 		OtherNetworks:  t.others.summary(otherReportTop),
@@ -3076,4 +3080,20 @@ func (t *Tunnel) networkLimitedLocked() bool {
 	limited, ok := t.usableVerdictLocked()
 	canary := !t.canaryAt.IsZero() && t.timeNow().Sub(t.canaryAt) < refFresh+refGrace
 	return ok && limited && t.mode == ModeAuto && canary
+}
+
+// readHelper asks the helper file for its version once and logs it.
+func (t *Tunnel) readHelper() {
+	h := ReadHelper(t.cfg.IrohBinary)
+	t.helper.Store(&h)
+	switch h.Problem() {
+	case "missing":
+		t.log.add("helper: not found (expected %s)", h.Expected)
+	case "unreadable":
+		t.log.add("helper: no version answer (expected %s)", h.Expected)
+	case "differs":
+		t.log.add("helper: %s differs from this build (expected %s)", h.Label, h.Expected)
+	default:
+		t.log.add("helper: %s", h.Label)
+	}
 }

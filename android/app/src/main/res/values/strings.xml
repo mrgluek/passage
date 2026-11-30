@@ -90,17 +90,13 @@
     <string name="new_access_done">New port and password set</string>
     <string name="background_label">Background</string>
     <string name="about_label">About</string>
-    <string name="about_version">Passage %1$s (build %2$d), soar %3$s</string>
     <string name="about_cert">Signing certificate, SHA-256 (tap to copy for AppVerifier):</string>
-    <string name="about_source">Source code: %1$s</string>
-    <string name="about_site">Website: %1$s</string>
     <string name="open_proxy_link">Open in app</string>
     <string name="no_app_for_link">No app on this phone opens proxy links. Copy the link instead.</string>
     <string name="about_cert_copied">Package name and certificate copied</string>
     <string name="about_cert_help">To check this APK, compare it with the fingerprint on the project page, not with this copy: a modified app would show its own.</string>
     <string name="route_smart">direct (tuned)</string>
     <string name="status_smart">Direct (tuned)</string>
-    <string name="about_licenses">Open-source licenses</string>
     <string name="tunnel_no_link">no link</string>
     <string name="tunnel_label">tunnel: %1$s</string>
     <string name="tunnel_route">%1$s: %2$s</string>

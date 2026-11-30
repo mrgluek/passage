@@ -20,6 +20,10 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 REV = "9bcf26b06f4e39faa869d518886b2434e5f95340"
 DIGEST = "8ce534142bf87bee7ece22f58d6a4dc4f3c88ab6a9d1b4df686f74cf18ea5740"
+IROH = "0.35.0"
+# The version line `passage-iroh --version` prints after the program name. The
+# apps read it and compare it with their own copy of this file.
+LABEL = (ROOT / "core/tunnel/iroh-helper.txt").read_text().strip()
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
            "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi")}
 
@@ -46,14 +50,20 @@ def prepare(work):
     with tarfile.open(archive) as source: source.extractall(work, filter="data")
     source = work / ("dumbpipe-over-chatmail-" + REV)
     manifest = source / "Cargo.toml"
+    package = re.search(r'^version = "([^"]+)"', manifest.read_text(), re.M).group(1)
+    expected = "%s (%s), iroh %s, patches " % (package, REV[:7], IROH)
+    if not LABEL.startswith(expected) or not LABEL[len(expected):].isdigit():
+        raise SystemExit("core/tunnel/iroh-helper.txt does not match the pinned source: %r, expected %r<n>" % (LABEL, expected))
     manifest.write_text(manifest.read_text().replace('iroh = { version = "0.35", default-features = false }', 'iroh = { version = "0.35", default-features = false, features = ["test-utils"] }'))
     main = source / "src/main.rs"
     text = re.sub(r'const DEFAULT_RELAYS: &\[&str\] = &\[.*?\];', 'const DEFAULT_RELAYS: &[&str] = &[];', main.read_text(), flags=re.S)
     text = text.replace('builder = builder.relay_mode(RelayMode::Custom(DEFAULT_RELAY_MAP.clone()));', 'anyhow::bail!("an explicit relay is required");')
     text = text.replace('let endpoint = builder.bind().await.context("failed to bind endpoint")?;', 'if common.no_direct { builder = builder.path_selection(iroh::endpoint::PathSelection::RelayOnly); }\n    let endpoint = builder.bind().await.context("failed to bind endpoint")?;')
+    if text.count("#[clap(version)]") != 1: raise SystemExit("helper version attribute not found")
+    text = text.replace("#[clap(version)]", '#[clap(version = "%s")]' % LABEL)
     main.write_text(text)
     crate = work / "iroh.crate"
-    with urllib.request.urlopen("https://static.crates.io/crates/iroh/iroh-0.35.0.crate", timeout=60) as response:
+    with urllib.request.urlopen("https://static.crates.io/crates/iroh/iroh-%s.crate" % IROH, timeout=60) as response:
         crate.write_bytes(response.read(4 * 1024 * 1024))
     if hashlib.sha256(crate.read_bytes()).hexdigest() != "6ca758f4ce39ae3f07de922be6c73de6a48a07f39554e78b5745585652ce38f5":
         raise SystemExit("iroh source checksum mismatch")
@@ -75,7 +85,7 @@ def prepare(work):
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v4 16384"
+    expected = REV + " relay-only-v4 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")

@@ -8,6 +8,10 @@
   by route, group, network mask and size.
 - The iroh route uses a newer transport helper: faster connection setup for
   Windows and a lighter load on the exit.
+- About lists the versions of soar, dumbpipe-over-chatmail and iroh, read from
+  the helper file itself, with links and their licenses. Reports and the status
+  show them too, and say so when the helper is missing or is not the version
+  this build expects. `passage-cli -version` prints the same.
 - Updates: the app trusts a list of update keys (the current one and a next
   one for rotation). Releases signed by the current key verify as before.
 - Release files carry a build attestation: `gh attestation verify <file>

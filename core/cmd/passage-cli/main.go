@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/about"
 	"github.com/mrgluek/passage/core/internal/sysdns"
 	"github.com/mrgluek/passage/core/tunnel"
 )
@@ -60,7 +61,13 @@ func main() {
 	remove := flag.String("subscribe-remove", "", "remove a subscription by ID and exit")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
+	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Print(about.Version(cliLanguage(), about.FromHelper(version, 0, irohHelper(*iroh))))
+		return
+	}
 
 	if *linkFile != "" {
 		b, err := os.ReadFile(*linkFile)
@@ -145,6 +152,9 @@ func main() {
 	fmt.Fprintf(os.Stderr, "Passage %s: SOCKS5 on %s, mode %s, %d resolvers (%d system, %d from the link)\n",
 		version, t.Addr(), cfg.Mode, len(cfg.Effective()), len(cfg.SystemResolvers), len(cfg.Resolvers))
 
+	if w := about.Warning(cliLanguage(), tunnel.ReadHelper(cfg.IrohBinary)); w != "" {
+		fmt.Fprintln(os.Stderr, "Warning:", w)
+	}
 	if *browserListen != "" {
 		if url := t.PACURL(); url != "" {
 			fmt.Fprintf(os.Stderr, "Browser PAC: %s (%d sites)\n", url, cfg.SiteCount())
@@ -298,4 +308,17 @@ func parseForward(value string) (tunnel.Forward, error) {
 		return tunnel.Forward{}, fmt.Errorf("forward must be listen=target")
 	}
 	return tunnel.Forward{Listen: listen, Target: target}, nil
+}
+
+// cliLanguage is "ru" for a Russian locale, else "en".
+func cliLanguage() string {
+	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := os.Getenv(name); v != "" {
+			if strings.HasPrefix(strings.ToLower(v), "ru") {
+				return "ru"
+			}
+			return "en"
+		}
+	}
+	return "en"
 }

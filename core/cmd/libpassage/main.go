@@ -31,6 +31,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/mrgluek/passage/core/internal/about"
 	"github.com/mrgluek/passage/core/tunnel"
 	"github.com/mrgluek/passage/core/update"
 )
@@ -252,6 +253,31 @@ func Java_info_gluek_passage_Native_diagnose(env *C.JNIEnv, cls C.jclass) C.jbyt
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return result(env, t.Diagnose(ctx))
+}
+
+// about takes {"lang", "app", "build", "helper"} (the helper's path) and
+// returns {"rows": [...], "status": [...], "warning": "..."}: the About block
+// and the version lines, worded by the same package as on the desktop.
+//
+//export Java_info_gluek_passage_Native_about
+func Java_info_gluek_passage_Native_about(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
+	var in struct {
+		Lang   string `json:"lang"`
+		App    string `json:"app"`
+		Build  int    `json:"build"`
+		Helper string `json:"helper"`
+	}
+	if err := json.Unmarshal([]byte(goString(env, request)), &in); err != nil {
+		return fail(env, err)
+	}
+	info := about.FromHelper(in.App, in.Build, in.Helper)
+	return result(env, map[string]any{
+		"rows":    about.Rows(in.Lang, info),
+		"status":  about.StatusLines(in.Lang, info),
+		"warning": about.Warning(in.Lang, info.Helper),
+		"helper":  about.Label(info.Helper),
+		"soar":    info.Soar,
+	})
 }
 
 // versions returns {"soar": "<module version>", "updates": "<key>"} for the

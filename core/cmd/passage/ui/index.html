@@ -279,10 +279,7 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
   </section>
   <section class="card">
   <h2 data-t="about_label"></h2>
-  <p class="hint" id="about"></p>
-  <p class="hint"><span data-t="about_site"></span>: <a id="site"></a></p>
-  <p class="hint"><span data-t="about_source"></span>: <a id="source"></a></p>
-  <p class="hint"><a id="licenses" data-t="about_licenses"></a></p>
+  <div id="about"></div>
   </section>
 </main>
 
@@ -874,7 +871,7 @@ function showSettings() {
     $("autostart").checked = s.autostart;
     $("my").value = s.my;
     $("myClear").classList.toggle("hidden", !s.my);
-    $("about").textContent = t("about_version", info.version, s.soar);
+    renderAbout(s.about);
   }, fail);
   showLink(false);
 }
@@ -979,9 +976,23 @@ window.addEventListener("focus", () => {
   if (!$("settings").classList.contains("hidden")) refreshAutostart();
 });
 $("openFolder").onclick = () => call("openFolder").catch(fail);
-$("site").onclick = () => call("open", info.site).catch(fail);
-$("source").onclick = () => call("open", info.source).catch(fail);
-$("licenses").onclick = () => call("licenses").then(text => modal(t("about_licenses"), text, t("close")), fail);
+function renderAbout(rows) {
+  const box = $("about");
+  box.replaceChildren();
+  for (const row of rows || []) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    for (const part of row.parts) {
+      if (!part.url && !part.action) { p.append(part.text); continue; }
+      const a = document.createElement("a");
+      a.textContent = part.text;
+      a.onclick = part.url ? () => call("open", part.url).catch(fail)
+        : () => call("licenses").then(text => modal(part.text, text, t("close")), fail);
+      p.append(a);
+    }
+    box.append(p);
+  }
+}
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || $("modal").classList.contains("hidden")) return;
   ($("modalCancel").classList.contains("hidden") ? $("modalOk") : $("modalCancel")).click();
@@ -995,8 +1006,6 @@ function applyStrings(i) {
   $("linkText").placeholder = t("link_hint");
   $("my").placeholder = t("my_route_hint");
   $("folder").textContent = i.dir;
-  $("site").textContent = i.site;
-  $("source").textContent = i.source;
   tip("settingsBtn", "settings");
   tip("backBtn", "back");
   tip("myClear", "clear");

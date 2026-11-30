@@ -25,6 +25,7 @@ object Native {
     @JvmStatic external fun diagnose(): ByteArray
     @JvmStatic external fun otherAddresses(): ByteArray
     @JvmStatic external fun versions(): ByteArray
+    @JvmStatic external fun about(request: ByteArray): ByteArray
     @JvmStatic external fun updateCheck(request: ByteArray): ByteArray
     @JvmStatic external fun updateDownload(dest: ByteArray): ByteArray
     @JvmStatic external fun updateProgress(): ByteArray
