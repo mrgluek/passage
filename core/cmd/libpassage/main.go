@@ -285,7 +285,11 @@ func Java_info_gluek_passage_Native_about(env *C.JNIEnv, cls C.jclass, request C
 //
 //export Java_info_gluek_passage_Native_versions
 func Java_info_gluek_passage_Native_versions(env *C.JNIEnv, cls C.jclass) C.jbyteArray {
-	return result(env, map[string]string{"soar": tunnel.SoarVersion(), "updates": update.PublicKey})
+	key := update.PublicKey
+	if _, err := update.TrustedKeys(); err != nil {
+		key = ""
+	}
+	return result(env, map[string]string{"soar": tunnel.SoarVersion(), "updates": key})
 }
 
 func updateClient(sources []string) (*update.Client, error) {
