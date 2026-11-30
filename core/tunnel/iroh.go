@@ -85,7 +85,17 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 			return nil, nil, err
 		}
 		// A helper that cannot bind its port exits at once: try another port.
-		if network != "tcp" || !exitsSoon(done, irohBindWait) {
+		if network != "tcp" {
+			break
+		}
+		exited, werr := awaitBind(ctx, done, address, irohBindWait)
+		if werr != nil {
+			cancel()
+			<-done
+			os.RemoveAll(dir)
+			return nil, nil, werr
+		}
+		if !exited {
 			break
 		}
 		cancel()
@@ -136,15 +146,41 @@ var (
 	irohBindTries = 4
 )
 
-// exitsSoon reports whether done closes within wait.
-func exitsSoon(done <-chan struct{}, wait time.Duration) bool {
-	t := time.NewTimer(wait)
-	defer t.Stop()
-	select {
-	case <-done:
-		return true
-	case <-t.C:
-		return false
+// irohBindPoll is how often awaitBind tries the helper's port.
+const irohBindPoll = 50 * time.Millisecond
+
+// awaitBind returns as soon as the helper accepts on address (false), or
+// when done closes first (true). After wait it assumes the helper is up.
+func awaitBind(ctx context.Context, done <-chan struct{}, address string, wait time.Duration) (bool, error) {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(irohBindPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return true, nil
+		default:
+		}
+		d := net.Dialer{Timeout: irohBindPoll}
+		if conn, err := d.DialContext(ctx, "tcp", address); err == nil {
+			conn.Close()
+			select {
+			case <-done:
+				return true, nil
+			default:
+				return false, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-done:
+			return true, nil
+		case <-deadline.C:
+			return false, nil
+		case <-tick.C:
+		}
 	}
 }
 

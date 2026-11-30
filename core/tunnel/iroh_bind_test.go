@@ -5,6 +5,7 @@ package tunnel
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +48,50 @@ func TestStartIrohGivesUpWhenHelperKeepsExiting(t *testing.T) {
 	helper := fakeHelper(t, `exit 0`)
 	if _, _, err := startIroh(context.Background(), links.Route{}, helper, work, nil); err != errIrohExited {
 		t.Fatalf("err = %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(work, "iroh-*")); len(left) != 0 {
+		t.Fatalf("directories left: %v", left)
+	}
+}
+
+// A helper that binds at once is not waited on for the whole irohBindWait.
+func TestStartIrohReturnsWhenHelperBinds(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not found")
+	}
+	irohTCP, irohBindWait = true, 10*time.Second
+	t.Cleanup(func() { irohTCP, irohBindWait = false, 2*time.Second })
+	helper := fakeHelper(t, `exec python3 -c 'import socket,sys,time
+h,p=sys.argv[1].rsplit(":",1)
+s=socket.socket()
+s.bind((h,int(p)))
+s.listen(5)
+time.sleep(30)' "$3"`)
+	began := time.Now()
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("start took %v", took)
+	}
+}
+
+func TestStartIrohStopsWhenCancelled(t *testing.T) {
+	irohTCP, irohBindWait = true, 10*time.Second
+	t.Cleanup(func() { irohTCP, irohBindWait = false, 2*time.Second })
+	helper := fakeHelper(t, `exec sleep 30`)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	began := time.Now()
+	work := t.TempDir()
+	_, _, err := startIroh(ctx, links.Route{}, helper, work, nil)
+	if err == nil {
+		t.Fatal("start succeeded after cancel")
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("cancel took %v", took)
 	}
 	if left, _ := filepath.Glob(filepath.Join(work, "iroh-*")); len(left) != 0 {
 		t.Fatalf("directories left: %v", left)
