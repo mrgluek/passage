@@ -42,11 +42,6 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 	if err != nil {
 		return nil, nil, err
 	}
-	network, address, listen, err := irohListen(dir)
-	if err != nil {
-		os.RemoveAll(dir)
-		return nil, nil, err
-	}
 	key := make([]byte, 32)
 	if _, err = rand.Read(key); err != nil {
 		os.RemoveAll(dir)
@@ -56,9 +51,8 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		os.RemoveAll(dir)
 		return nil, nil, err
 	}
-	childCtx, cancel := context.WithCancel(ctx)
 	// Loopback only: relay traffic needs no listening socket on the network.
-	args := append(listen, "--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket)
+	rest := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
 	var env []string
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(v, "IROH_SECRET=") {
@@ -68,15 +62,37 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 	for _, resolver := range dns {
 		host, _, err := net.SplitHostPort(resolver)
 		if err == nil && net.ParseIP(host) != nil {
-			args = append(args, "--dns-server", host)
+			rest = append(rest, "--dns-server", host)
 			break
 		}
 	}
-	done, err := startHelper(childCtx, binaryPath, args, env, dir)
-	if err != nil {
+	var network, address string
+	var done <-chan struct{}
+	var cancel context.CancelFunc
+	for try := 1; ; try++ {
+		var listen []string
+		network, address, listen, err = irohListen(dir)
+		if err != nil {
+			os.RemoveAll(dir)
+			return nil, nil, err
+		}
+		var childCtx context.Context
+		childCtx, cancel = context.WithCancel(ctx)
+		done, err = startHelper(childCtx, binaryPath, append(listen, rest...), env, dir)
+		if err != nil {
+			cancel()
+			os.RemoveAll(dir)
+			return nil, nil, err
+		}
+		// A helper that cannot bind its port exits at once: try another port.
+		if network != "tcp" || !exitsSoon(done, irohBindWait) {
+			break
+		}
 		cancel()
-		os.RemoveAll(dir)
-		return nil, nil, err
+		if try == irohBindTries {
+			os.RemoveAll(dir)
+			return nil, nil, errIrohExited
+		}
 	}
 	cleanup := func() { cancel(); <-done; os.RemoveAll(dir) }
 	dial := func(ctx context.Context, _, target string) (net.Conn, error) {
@@ -111,10 +127,31 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 	return dial, cleanup, nil
 }
 
+// irohTCP is true where the helper has no socket mode and listens on a
+// loopback port. irohBindWait and irohBindTries bound the retries when that
+// port is taken before the helper binds it.
+var (
+	irohTCP       = runtime.GOOS == "windows"
+	irohBindWait  = 2 * time.Second
+	irohBindTries = 4
+)
+
+// exitsSoon reports whether done closes within wait.
+func exitsSoon(done <-chan struct{}, wait time.Duration) bool {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
 // irohListen picks where the helper listens: a socket in dir, or a free
-// loopback port on Windows, where the helper has no socket mode.
+// loopback port when irohTCP is set.
 func irohListen(dir string) (network, address string, args []string, err error) {
-	if runtime.GOOS != "windows" {
+	if !irohTCP {
 		socket := filepath.Join(dir, "proxy.sock")
 		return "unix", socket, []string{"connect-unix", "--socket-path", socket}, nil
 	}
