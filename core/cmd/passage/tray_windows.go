@@ -119,6 +119,7 @@ type desktop struct {
 	imports  []string
 	ready    bool
 	tooltip  lastText
+	title    lastText // of the open window
 }
 
 // update redraws the icon and tooltip, and rebuilds the menu when the
@@ -134,8 +135,9 @@ func (d *desktop) update() {
 	}
 	d.tooltip.apply(st.Tooltip, systray.SetTooltip)
 	if w := d.view; w != nil {
-		title := strings.SplitN(st.Tooltip, "\n", 2)[0]
-		w.Dispatch(func() { w.SetTitle(title) })
+		d.title.apply(strings.SplitN(st.Tooltip, "\n", 2)[0], func(s string) {
+			w.Dispatch(func() { w.SetTitle(s) })
+		})
 	}
 	if d.shown == nil || d.shown.Lang != st.Lang || d.shown.My != st.My || d.shown.Update != st.Update || !slices.Equal(d.shown.Routes, st.Routes) {
 		d.buildMenu(st)
@@ -247,6 +249,7 @@ func (d *desktop) runWindow() {
 	d.mu.Lock()
 	d.opening = false
 	d.view = w
+	d.title = lastText{} // the new window starts with its own caption
 	d.mu.Unlock()
 	if w == nil {
 		_, text := d.app.localization()

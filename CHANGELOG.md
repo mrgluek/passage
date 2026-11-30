@@ -21,6 +21,9 @@
   pooled connection is dropped and redialed within about 10 seconds
   (`--mux-idle-timeout`), a slow upload is no longer cut after its last
   byte is sent, and the helper closes its connection on SIGTERM.
+- On networks that list IPv6 DNS servers first but have no IPv6, the iroh route
+  could not connect; the helper now uses an IPv4 DNS server, and an IPv6 one
+  only when there is an IPv6 route.
 - Windows: if the helper's port is taken before it binds it, the app starts it
   again on another port.
 - About lists the versions of soar, dumbpipe-over-chatmail and iroh, read from
