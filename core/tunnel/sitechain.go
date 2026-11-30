@@ -146,6 +146,8 @@ type siteRelay struct {
 	downTotal        int64
 	requestWaiting   bool // a write of a request size since the site's last byte
 	canSwitch        bool // connectSite has another way to try
+	entry            *siteEntry
+	frozen           bool // the answering remote stopped inside a TLS record
 }
 
 // tlsFlightLocked: the kept client bytes start a TLS handshake. Only such
@@ -257,11 +259,15 @@ func (r *siteRelay) down(c net.Conn, gen int, w siteWay) {
 	r.lastDown, r.downTotal = time.Now(), int64(n)
 	r.mu.Unlock()
 	r.events <- relayEvent{gen: gen, answered: true}
+	fw := newFreezeWatch(func(kb int64) { r.frozenOn(c, w, kb) })
+	defer fw.stop()
+	fw.feed(b[:n])
 	r.browser.Write(b[:n])
 	r.t.downBytes[w.route].Add(int64(n))
 	for err == nil {
 		n, err = c.Read(b)
 		if n > 0 {
+			fw.feed(b[:n])
 			r.mu.Lock()
 			r.lastDown = time.Now()
 			r.downTotal += int64(n)
@@ -273,12 +279,36 @@ func (r *siteRelay) down(c net.Conn, gen int, w siteWay) {
 			r.t.downBytes[w.route].Add(int64(n))
 		}
 	}
-	if cw, ok := r.browser.(interface{ CloseWrite() error }); ok {
+	r.mu.Lock()
+	frozen := r.frozen
+	r.mu.Unlock()
+	if cw, ok := r.browser.(interface{ CloseWrite() error }); ok && !frozen {
 		cw.CloseWrite()
 	} else {
-		r.browser.Close()
+		r.browser.Close() // a frozen connection is dead: the browser retries
 	}
 	close(r.finished)
+}
+
+// frozenOn handles the answering remote c stopping inside a TLS record:
+// the same marks as a stall, and the connection is closed.
+func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
+	r.mu.Lock()
+	r.frozen = true
+	r.mu.Unlock()
+	t, entry := r.t, r.entry
+	t.noteFreeze("site", w.route.String(), kb, c, w.route == RouteTunnel)
+	now := t.timeNow()
+	if w.route != RouteTunnel {
+		t.markWayBad(entry, w)
+		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB", entry.label(), w, kb)
+		if entry.tunnel && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
+			t.log.add("%s uses the tunnel for 24 h after a freeze on %s", entry.label(), w)
+		}
+	} else {
+		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB (not marked)", entry.label(), w, kb)
+	}
+	r.dropRemote(c)
 }
 
 func (r *siteRelay) current() (net.Conn, siteWay, int) {
@@ -341,7 +371,7 @@ func (t *Tunnel) connectSite(c bufferedConn, entry *siteEntry, host, addr string
 	t.siteOpen.Add(1)
 	defer t.siteOpen.Add(-1)
 
-	r := &siteRelay{t: t, browser: c, started: time.Now(), wrote: make(chan struct{}), events: make(chan relayEvent, 16), finished: make(chan struct{})}
+	r := &siteRelay{t: t, entry: entry, browser: c, started: time.Now(), wrote: make(chan struct{}), events: make(chan relayEvent, 16), finished: make(chan struct{})}
 	first := siteWay{route, strat}
 	r.setRemote(remote, first)
 	defer func() {
@@ -502,7 +532,7 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 		case <-tick.C:
 		}
 		r.mu.Lock()
-		waiting := r.requestWaiting
+		waiting := r.requestWaiting && !r.frozen
 		stalled := waiting && time.Since(r.lastUp) >= wait
 		got := r.downTotal
 		r.mu.Unlock()

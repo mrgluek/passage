@@ -303,6 +303,7 @@ type Tunnel struct {
 	siteDiagOnce sync.Once
 	siteTotal    atomic.Int64
 	siteLastOK   atomic.Int64 // unix nanoseconds of the last site reply
+	freezes      freezeTracker
 }
 
 type tracked struct {
@@ -1218,6 +1219,10 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			return true
 		})
 		watcher, _ = remote.(*responseWatch)
+		watcher.watchFreeze(func(kb int64) {
+			t.noteFreeze(freezeGroupName(g), route.String(), kb, raw, route == RouteTunnel)
+			c.Close()
+		})
 	}
 	defer remote.Close()
 	var wg sync.WaitGroup
@@ -2593,6 +2598,8 @@ type Status struct {
 	Groups map[string]GroupStatus `json:"groups"`
 	// OtherNetworks sums up the "other" group by network and port, never by address.
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
+	// Frozen counts connections that stopped inside a TLS record early on.
+	Frozen *FreezeSummary `json:"frozen,omitempty"`
 	// Started is when the router started; Health is the plain verdict for the windows.
 	Started time.Time `json:"started"`
 	Health  Health    `json:"health"`
@@ -2685,6 +2692,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Memory:         readMemory(),
 		Groups:         map[string]GroupStatus{},
 		OtherNetworks:  t.others.summary(otherReportTop),
+		Frozen:         t.freezes.summary(),
 	}
 	for _, f := range t.forwards {
 		row := f.status

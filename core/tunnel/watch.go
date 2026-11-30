@@ -44,6 +44,24 @@ type responseWatch struct {
 	keepLate func() bool
 	// Unix nanoseconds of the last bytes read from and written to the server.
 	lastRead, lastWrite atomic.Int64
+	freeze              *freezeWatch
+}
+
+// watchFreeze closes the connection when the server stops inside a TLS
+// record, early in the connection; onFreeze gets the KB received so far.
+func (c *responseWatch) watchFreeze(onFreeze func(kb int64)) {
+	c.freeze = newFreezeWatch(func(kb int64) {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		c.closed = true
+		c.stopTimerLocked()
+		c.mu.Unlock()
+		onFreeze(kb)
+		c.Conn.Close()
+	})
 }
 
 // quiet reports how long ago the server last sent bytes and the app last
@@ -140,6 +158,9 @@ func (c *responseWatch) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
 		c.lastRead.Store(time.Now().UnixNano())
+		if c.freeze != nil {
+			c.freeze.feed(b[:n])
+		}
 		c.mu.Lock()
 		if !c.closed {
 			first := c.first
@@ -159,6 +180,9 @@ func (c *responseWatch) Close() error {
 	c.closed = true
 	c.stopTimerLocked()
 	c.mu.Unlock()
+	if c.freeze != nil {
+		c.freeze.stop()
+	}
 	return c.Conn.Close()
 }
 func (c *responseWatch) CloseWrite() error {
