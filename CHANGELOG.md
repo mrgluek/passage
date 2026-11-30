@@ -8,6 +8,13 @@
   by route, group, network mask and size.
 - The iroh route uses a newer transport helper: faster connection setup for
   Windows and a lighter load on the exit.
+- The iroh helper no longer runs network probes in relay-only mode: after the
+  start it makes only the relay connection, which is also up sooner. A dead
+  pooled connection is dropped and redialed within about 10 seconds
+  (`--mux-idle-timeout`), a slow upload is no longer cut after its last
+  byte is sent, and the helper closes its connection on SIGTERM.
+- Windows: if the helper's port is taken before it binds it, the app starts it
+  again on another port.
 - About lists the versions of soar, dumbpipe-over-chatmail and iroh, read from
   the helper file itself, with links and their licenses. Reports and the status
   show them too, and say so when the helper is missing or is not the version
