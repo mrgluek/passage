@@ -212,7 +212,9 @@ class MainActivity : ThemedActivity() {
             addView(Ui.hint(this@MainActivity, getString(R.string.home_manual_note)).apply {
                 setPadding(0, 0, 0, Ui.dp(this@MainActivity, 10))
             })
-            addView(Ui.chip(this@MainActivity, getString(R.string.home_manual_back)) { backToAuto() })
+            addView(Ui.chip(this@MainActivity, getString(R.string.home_manual_back)) { backToAuto() }.apply {
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@MainActivity, 12) }
+            })
         }
         status.addView(manualBox)
         primary = Ui.primaryButton(this, "") { if (!settings.hasLink) addLink() else onStartClicked() }

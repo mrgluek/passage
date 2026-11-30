@@ -2,6 +2,11 @@
 
 ## 0.9.13
 
+- Android: the network test in a report now gets up to a minute, like on
+  desktop, so the listed-site checks are no longer cut off after 20 seconds.
+  The report text says "up to a minute" on both.
+- Android: the "Return to automatic route choice" button no longer touches
+  the start button.
 - Desktop: the tray tooltip and the window title are set only when their text
   changes. On macOS this stops a stale status tooltip from sticking to the
   cursor after the window was opened.

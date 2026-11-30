@@ -250,7 +250,7 @@ func Java_info_gluek_passage_Native_diagnose(env *C.JNIEnv, cls C.jclass) C.jbyt
 	if t == nil {
 		return fail(env, errors.New("proxy is not running"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	return result(env, t.Diagnose(ctx))
 }

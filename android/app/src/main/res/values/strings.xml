@@ -116,7 +116,7 @@
     <string name="status_relays">Relays:</string>
     <string name="status_relay">"  %1$s: %2$s, %3$s"</string>
     <string name="test_network">Test network</string>
-    <string name="testing_network">Checking the connection, up to 20 seconds…</string>
+    <string name="testing_network">Checking the connection, up to a minute…</string>
     <string name="test_target">target</string>
     <string name="test_time">Network test at %1$s</string>
     <string name="import_title">Import routes</string>
@@ -271,7 +271,7 @@
     <string name="home_battery_reason">Without this, Android may stop the proxy when the screen is off.</string>
     <string name="home_battery_allow">Allow</string>
     <string name="home_help">Something wrong?</string>
-    <string name="home_report_what">You can run a full check of all added routes on this network (about 20 seconds) and forward the generated report to the developer.</string>
+    <string name="home_report_what">You can run a full check of all added routes on this network (up to a minute) and forward the generated report to the developer.</string>
     <string name="home_report_link">What\'s in the report?</string>
     <string name="home_report_not">The report contains no messages, passwords or your subscription link. It will include: the installed Passage version, the device model and Android version, when and why the system stopped the app, how much memory the app uses, the network type (for a mobile network: + operator code), DNS servers, the names of the chatmail servers and the addresses of the Telegram servers that connections were attempted to, and the recent connection history.</string>
     <string name="home_details">See the details yourself</string>
