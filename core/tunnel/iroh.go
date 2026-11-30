@@ -59,12 +59,8 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 			env = append(env, v)
 		}
 	}
-	for _, resolver := range dns {
-		host, _, err := net.SplitHostPort(resolver)
-		if err == nil && net.ParseIP(host) != nil {
-			rest = append(rest, "--dns-server", host)
-			break
-		}
+	if host := irohResolver(dns, hasIPv6Route()); host != "" {
+		rest = append(rest, "--dns-server", host)
 	}
 	var network, address string
 	var done <-chan struct{}
@@ -135,6 +131,22 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		}
 	}
 	return dial, cleanup, nil
+}
+
+// irohResolver picks the helper's DNS server: the first IPv4 address, else
+// the first IPv6 one when this device has an IPv6 route. An unreachable
+// IPv6 resolver stalls every relay lookup in the helper.
+func irohResolver(dns []string, ipv6 bool) string {
+	if !ipv6 {
+		dns, _ = withoutIPv6(dns)
+	}
+	for _, resolver := range ipv4First(dns) {
+		host, _, err := net.SplitHostPort(resolver)
+		if err == nil && net.ParseIP(host) != nil {
+			return host
+		}
+	}
+	return ""
 }
 
 // irohTCP is true where the helper has no socket mode and listens on a
