@@ -262,7 +262,8 @@ func (t *Tunnel) noteFreeze(group, way string, kb int64, c net.Conn, viaTunnel b
 		p, ok = freezeNet(c)
 	}
 	now := t.timeNow()
-	if logIt, more := t.freezes.record(group, way, kb, p, ok, now); logIt {
+	// A site freeze is logged by its siteNote line.
+	if logIt, more := t.freezes.record(group, way, kb, p, ok, now); logIt && group != "site" {
 		if more > 0 {
 			t.log.add("frozen: %s %s after %d KB (+%d more)", group, way, kb, more)
 		} else {

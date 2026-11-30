@@ -374,3 +374,39 @@ func TestFreezeWatchIsConstantSize(t *testing.T) {
 		t.Fatalf("%v allocations per feed", allocs)
 	}
 }
+
+// A stall and a freeze of one connection count as one early stall, and the
+// freeze is logged once.
+func TestOneConnectionCountsOnceTowardTunnelOnly(t *testing.T) {
+	tt := newBrowserTunnel(t, testSites, failDialer(new(atomic.Int32)), echoDialer("t:", new(atomic.Int32)))
+	e := tt.sites.match("example.net")
+	now := time.Now()
+	way := siteWay{route: RouteDirect}
+	relay := func() *siteRelay { return &siteRelay{t: tt, entry: e} }
+	first := relay()
+	if !first.claimEarly() || !e.tunnel || e.noteEarlyStall(now) {
+		t.Fatal("first early stall")
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	first.frozenOn(a, way, 16) // the same connection freezes after its stall
+	if e.tunnelOnlyNow(now) {
+		t.Fatal("one connection started tunnel-only")
+	}
+	lines := 0
+	for _, l := range tt.log.last(50) {
+		if strings.Contains(l.Msg, "frozen:") {
+			lines++
+		}
+	}
+	if lines != 1 {
+		t.Fatalf("%d frozen lines", lines)
+	}
+	// A second connection does count.
+	c, d := net.Pipe()
+	defer d.Close()
+	relay().frozenOn(c, way, 16)
+	if !e.tunnelOnlyNow(now) {
+		t.Fatal("two connections did not start tunnel-only")
+	}
+}

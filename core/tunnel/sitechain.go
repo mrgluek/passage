@@ -148,6 +148,7 @@ type siteRelay struct {
 	canSwitch        bool // connectSite has another way to try
 	entry            *siteEntry
 	frozen           bool // the answering remote stopped inside a TLS record
+	earlyNoted       bool // this connection already counted as an early stall
 }
 
 // tlsFlightLocked: the kept client bytes start a TLS handshake. Only such
@@ -302,13 +303,25 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 	if w.route != RouteTunnel {
 		t.markWayBad(entry, w)
 		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB", entry.label(), w, kb)
-		if entry.tunnel && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
+		if entry.tunnel && r.claimEarly() && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
 			t.log.add("%s uses the tunnel for 24 h after a freeze on %s", entry.label(), w)
 		}
 	} else {
 		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB (not marked)", entry.label(), w, kb)
 	}
 	r.dropRemote(c)
+}
+
+// claimEarly reports whether this connection has not yet counted as an early
+// stall: a stall and a freeze of one connection count once.
+func (r *siteRelay) claimEarly() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.earlyNoted {
+		return false
+	}
+	r.earlyNoted = true
+	return true
 }
 
 func (r *siteRelay) current() (net.Conn, siteWay, int) {
@@ -544,7 +557,7 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 				r.t.markWayBad(entry, w)
 				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB", entry.label(), w, got/1024)
 				// One stall can be a slow reply; a second one soon after is not.
-				if entry.tunnel && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
+				if entry.tunnel && r.claimEarly() && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
 					r.t.log.add("%s uses the tunnel for 24 h after a stall on %s", entry.label(), w)
 				}
 			} else {
