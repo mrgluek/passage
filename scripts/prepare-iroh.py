@@ -127,6 +127,15 @@ def desktop(target, output):
         binary = "dumbpipe.exe" if "windows" in target else "dumbpipe"
         shutil.copyfile(Path(env["CARGO_TARGET_DIR"]) / target / "release" / binary, output)
         output.chmod(0o755)
+        # Runs when the host can execute the target (cross builds are skipped).
+        try:
+            printed = subprocess.run([str(output.resolve()), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+        except OSError:
+            print("skipping the helper version check: the target does not run on this host")
+            return
+        print("helper version: " + printed)
+        if printed.split(" ", 1)[-1] != LABEL:
+            raise SystemExit("helper prints %r, core/tunnel/iroh-helper.txt says %r" % (printed, LABEL))
 
 if len(sys.argv) == 4 and sys.argv[1] == "desktop":
     desktop(sys.argv[2], sys.argv[3])
