@@ -118,6 +118,7 @@ type desktop struct {
 	opening  bool
 	imports  []string
 	ready    bool
+	tooltip  lastText
 }
 
 // update redraws the icon and tooltip, and rebuilds the menu when the
@@ -131,7 +132,7 @@ func (d *desktop) update() {
 	} else {
 		systray.SetIcon(iconOff)
 	}
-	systray.SetTooltip(st.Tooltip)
+	d.tooltip.apply(st.Tooltip, systray.SetTooltip)
 	if w := d.view; w != nil {
 		title := strings.SplitN(st.Tooltip, "\n", 2)[0]
 		w.Dispatch(func() { w.SetTitle(title) })

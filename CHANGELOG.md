@@ -2,6 +2,9 @@
 
 ## 0.9.13
 
+- Desktop: the tray tooltip and the window title are set only when their text
+  changes. On macOS this stops a stale status tooltip from sticking to the
+  cursor after the window was opened.
 - A connection whose response stops in the middle of a TLS record, early on,
   is closed after 10 seconds so the app retries at once. For sites in the
   list the way is marked as after any other early stall. Reports count these
