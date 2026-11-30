@@ -18,8 +18,8 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-REV = "77a397ef5259ea41323ce9630848b8d2ffdf20f6"
-DIGEST = "ecbc0e0f0268289784bdcc2514980f448b9339b33faaa260d54e140a37ad3cee"
+REV = "9bcf26b06f4e39faa869d518886b2434e5f95340"
+DIGEST = "8ce534142bf87bee7ece22f58d6a4dc4f3c88ab6a9d1b4df686f74cf18ea5740"
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
            "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi")}
 
@@ -75,7 +75,7 @@ def prepare(work):
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v3 16384"
+    expected = REV + " relay-only-v4 16384"
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")

@@ -6,6 +6,8 @@
   is closed after 10 seconds so the app retries at once. For sites in the
   list the way is marked as after any other early stall. Reports count these
   by route, group, network mask and size.
+- The iroh route uses a newer transport helper: faster connection setup for
+  Windows and a lighter load on the exit.
 - Updates: the app trusts a list of update keys (the current one and a next
   one for rotation). Releases signed by the current key verify as before.
 - Release files carry a build attestation: `gh attestation verify <file>
