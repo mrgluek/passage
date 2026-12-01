@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestLastTextSetsOncePerDistinctText(t *testing.T) {
 	var l lastText
@@ -34,5 +37,36 @@ func TestLastTextFirstEmptyIsSet(t *testing.T) {
 	l.apply("", func(string) { n++ })
 	if n != 1 {
 		t.Fatalf("calls = %d, want 1", n)
+	}
+}
+
+func TestTrayTextsSetTooltipOnceAndKeepStatusCurrent(t *testing.T) {
+	var tips, status, titles []string
+	x := trayTexts{
+		setTooltip: func(s string) { tips = append(tips, s) },
+		setStatus:  func(s string) { status = append(status, s) },
+		setTitle:   func(s string) { titles = append(titles, s) },
+	}
+	for i := 0; i < 200; i++ {
+		x.apply("Passage: works\nTg: via a")
+	}
+	x.apply("Passage: works\nTg: via b")
+	for i := 0; i < 200; i++ {
+		x.apply("Passage: works\nTg: via b")
+	}
+	if len(tips) != 1 || tips[0] != "Passage" {
+		t.Fatalf("tooltip calls = %q", tips)
+	}
+	if want := []string{"Passage: works / Tg: via a", "Passage: works / Tg: via b"}; !slices.Equal(status, want) {
+		t.Fatalf("status line calls = %q, want %q", status, want)
+	}
+	if want := []string{"Passage: works"}; !slices.Equal(titles, want) {
+		t.Fatalf("title calls = %q, want %q", titles, want)
+	}
+	// A rebuilt menu has a new item: the line is set again.
+	x.menuRebuilt()
+	x.apply("Passage: works\nTg: via b")
+	if len(status) != 3 || len(tips) != 1 {
+		t.Fatalf("after a rebuild: status %q, tooltip %q", status, tips)
 	}
 }

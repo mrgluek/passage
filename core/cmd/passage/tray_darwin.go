@@ -76,6 +76,11 @@ func runDesktop(dir string, autostart bool) {
 		systray.Quit()
 	}
 	d := &macDesktop{app: a}
+	d.texts = trayTexts{
+		setTooltip: systray.SetTooltip,
+		setStatus:  func(s string) { d.status.SetTitle(s) },
+		setTitle:   setMacTitle,
+	}
 	macDesk = d
 	a.changed = d.update
 	systray.Run(func() {
@@ -87,6 +92,17 @@ func runDesktop(dir string, autostart bool) {
 			go a.event("stopped %d helper(s) left by an earlier run", n)
 		}
 		go func() { a.run(ctx); close(done) }()
+		go func() {
+			// The status line is current whenever the menu opens.
+			for {
+				select {
+				case <-systray.TrayOpenedCh:
+					d.update()
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
 		go func() {
 			for {
 				select {
@@ -110,16 +126,14 @@ type macDesktop struct {
 	shown    *trayState
 	toggle   *systray.MenuItem
 	routes   map[string]*systray.MenuItem
-	tooltip  lastText
-	title    lastText
+	status   *systray.MenuItem
+	texts    trayTexts
 }
 
 func (d *macDesktop) update() {
 	st := d.app.trayState()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.tooltip.apply(st.Tooltip, systray.SetTooltip)
-	d.title.apply(strings.SplitN(st.Tooltip, "\n", 2)[0], setMacTitle)
 	if d.shown == nil || d.shown.Lang != st.Lang || d.shown.My != st.My || d.shown.Update != st.Update || !slices.Equal(d.shown.Routes, st.Routes) {
 		d.buildMenu(st)
 	}
@@ -135,6 +149,7 @@ func (d *macDesktop) update() {
 			item.Uncheck()
 		}
 	}
+	d.texts.apply(st.Tooltip)
 	d.shown = &st
 }
 
@@ -149,8 +164,8 @@ func setMacTitle(s string) {
 func (d *macDesktop) windowOpened(caption string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.title = lastText{}
-	d.title.apply(caption, setMacTitle)
+	d.texts.title = lastText{}
+	d.texts.title.apply(caption, d.texts.setTitle)
 }
 
 func (d *macDesktop) buildMenu(st trayState) {
@@ -162,6 +177,10 @@ func (d *macDesktop) buildMenu(st trayState) {
 	done := d.menuDone
 	onMenuClick := func(item *systray.MenuItem, f func()) { go listenMenu(done, item.ClickedCh, f) }
 	systray.ResetMenu()
+	d.status = systray.AddMenuItem(macTooltip, "")
+	d.status.Disable()
+	d.texts.menuRebuilt()
+	systray.AddSeparator()
 	onMenuClick(systray.AddMenuItem(t.f("tray_open"), ""), showMacWindow)
 	if st.Update != "" {
 		onMenuClick(systray.AddMenuItem(t.f("update_available", st.Update), ""), showMacWindow)
