@@ -4,14 +4,15 @@ options:
   deploymentTarget:
     iOS: '16.0'
   knownRegions: [en, ru]
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
 settings:
   base:
     SWIFT_VERSION: '6.0'
-    DEVELOPMENT_TEAM: ''
-    CODE_SIGNING_ALLOWED: YES
-    CODE_SIGNING_REQUIRED: NO
-    CODE_SIGN_IDENTITY: ''
-    'CODE_SIGN_IDENTITY[sdk=iphonesimulator*]': '-'
+    CODE_SIGN_STYLE: Automatic
+    "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
     TARGETED_DEVICE_FAMILY: '1'
 targets:
   Passage:
@@ -20,7 +21,8 @@ targets:
     sources: [Passage]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: info.gluek.passage
+        PRODUCT_BUNDLE_IDENTIFIER: $(PASSAGE_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: Passage/Passage.entitlements
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -39,7 +41,7 @@ targets:
       - target: Passage
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: info.gluek.passage.tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(PASSAGE_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   Passage:

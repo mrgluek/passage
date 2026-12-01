@@ -24,3 +24,4 @@ core/cmd/passage/*.syso
 # iOS core build artifacts
 ios/build/
 ios/Passage.xcodeproj/
+ios/Local.xcconfig

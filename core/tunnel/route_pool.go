@@ -153,6 +153,9 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			client = c
 			server = wssServer(params, c)
 		case "iroh":
+			if !irohSupported {
+				continue
+			}
 			client = &irohClient{route: r, binary: cfg.IrohBinary, dir: cfg.PrivateDir, dns: cfg.SystemResolvers,
 				now: p.clock, onIdle: func(now time.Time) {
 					if p.log != nil {
