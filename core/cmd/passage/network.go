@@ -215,7 +215,9 @@ func classifyNetwork(old, now networkState) (netAction, []string) {
 		return dnsSet(slices.DeleteFunc(slices.Clone(s.dns), func(d string) bool { return slices.Contains(s.virtualDNS, d) }))
 	}
 	if !slices.Equal(dnsSet(old.dns), dnsSet(now.dns)) {
-		if slices.Equal(physical(old), physical(now)) {
+		// With no physical resolver at all (a Hyper-V external switch carries them
+		// all) a virtual change is a real one.
+		if len(physical(old)) > 0 && slices.Equal(physical(old), physical(now)) {
 			parts = append(parts, "dns (virtual adapters)")
 		} else {
 			parts = append(parts, "dns")

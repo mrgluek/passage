@@ -329,3 +329,12 @@ func TestNetworkChangeLine(t *testing.T) {
 		t.Fatalf("line %q", got)
 	}
 }
+
+// When every resolver belongs to a virtual adapter, a change of them is not soft.
+func TestNetworkChangeOfOnlyVirtualResolversRestarts(t *testing.T) {
+	old := networkState{dns: []string{"v.example.org:53"}, virtualDNS: []string{"v.example.org:53"}}
+	now := networkState{dns: []string{"w.example.org:53"}, virtualDNS: []string{"w.example.org:53"}}
+	if got, parts := classifyNetwork(old, now); got != netRestart || strings.Join(parts, ",") != "dns" {
+		t.Fatalf("action %v parts %v", got, parts)
+	}
+}

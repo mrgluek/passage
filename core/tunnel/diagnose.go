@@ -222,9 +222,12 @@ func dataTargets(rows []DiagRow) []dataTarget {
 // shortError keeps the part of an error a person can act on.
 func shortError(err error) string {
 	var stall *dataStall
+	var route *routeFailure
 	switch {
 	case errors.As(err, &stall):
 		return stall.Error()
+	case errors.As(err, &route):
+		return route.Error() // already short and without addresses
 	case errors.Is(err, errSiteDoT):
 		return "dot failed"
 	case errors.Is(err, context.DeadlineExceeded):

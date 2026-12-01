@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -264,5 +265,76 @@ func TestTransportStageDetail(t *testing.T) {
 	}
 	if err := failed(errWSSFailed, context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) || !isDialTimeout(err) || err.Error() != "WSS handshake failed (timeout)" {
 		t.Fatal(err)
+	}
+}
+
+// DialContext keeps the stage of a handshake that timed out; it used to
+// replace it with the bare context error.
+func TestDialContextKeepsTheTimeoutStage(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	for _, httpRoute := range []bool{false, true} {
+		endpoint := "wss://" + silent.Addr().String() + "/p"
+		if httpRoute {
+			endpoint = "https://" + silent.Addr().String() + "/p"
+		}
+		c := stageClient(t, endpoint, httpRoute)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		_, err := c.DialContext(ctx, "tcp", "target.example.org:443")
+		cancel()
+		if got := stageOf(err); got != "timeout" {
+			t.Fatalf("http=%v: stage %q (%v)", httpRoute, got, err)
+		}
+		if !errors.Is(err, failedBase(httpRoute)) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("http=%v: lost the base or the deadline: %v", httpRoute, err)
+		}
+	}
+}
+
+// A route failure keeps its own text in reports, whatever its cause is.
+func TestShortErrorOfRouteFailure(t *testing.T) {
+	for name, cause := range map[string]error{
+		"alert":       tls.AlertError(70),
+		"bad alert":   tls.AlertError(42),
+		"certificate": &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}},
+		"connect":     &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
+	} {
+		err := failed(errWSSFailed, cause)
+		if got := shortError(err); got != err.Error() {
+			t.Errorf("%s: got %q, want %q", name, got, err.Error())
+		}
+	}
+}
+
+// The exit's own failure is not an answer of the destination.
+func TestRouteFailureIsNotADestinationAnswer(t *testing.T) {
+	for name, cause := range map[string]error{
+		"refused":     &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
+		"unreachable": &net.OpError{Op: "dial", Err: syscall.ENETUNREACH},
+		"dns":         &net.DNSError{Err: "no such host", Name: "exit.example.org"},
+	} {
+		err := failed(errWSSFailed, cause)
+		if got := otherOutcomeOf(err); got != otherFailed {
+			t.Errorf("%s: outcome %v", name, got)
+		}
+		got := logErr(&group{kind: kindOther}, "198.51.100.10:443", err)
+		if got != err.Error() || strings.Contains(got, "198.51.100") {
+			t.Errorf("%s: log text %q", name, got)
+		}
+	}
+	if got := otherOutcomeOf(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}); got != otherRefused {
+		t.Errorf("a destination refusal became %v", got)
 	}
 }

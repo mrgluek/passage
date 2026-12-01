@@ -177,7 +177,8 @@ Some antivirus engines may flag `passage.exe`. Microsoft Defender has reported
 it as `Trojan:Win32/Wacatac.C!ml`, a machine-learning heuristic that reacts to
 new, unsigned programs; it is not a match with known malware. To check your
 download, compare its SHA-256 with `SHA256SUMS`, verify `SHA256SUMS.sig` and
-the build attestation as described in "Who builds the files". If Defender
+the build attestation as described in
+[Verify downloads](#verify-downloads). If Defender
 removes the file, you can report the false positive at
 <https://www.microsoft.com/wdsi/filesubmission> (choose "Software developer"),
 and tell us in an [issue](https://github.com/mrgluek/passage/issues) with the

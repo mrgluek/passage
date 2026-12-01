@@ -22,7 +22,7 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	cmd.Dir = dir
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	cmd.WaitDelay = helperWaitDelay // a child holding the pipes must not hang Wait
+	cmd.WaitDelay = helperTermGrace + helperWaitDelay // the group kill at the end of the grace comes first; a child holding the pipes must not hang Wait
 	prepareHelper(cmd)
 	helpersMu.Lock()
 	defer helpersMu.Unlock()

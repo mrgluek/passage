@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,18 +71,33 @@ func TestStartHelperCancelSendsSIGTERM(t *testing.T) {
 	}
 }
 
-// A helper that ignores SIGTERM is killed once the grace period is over.
+// A helper that ignores SIGTERM is killed, with its child, when the grace
+// period is over: before os/exec's own WaitDelay would kill the leader alone.
 func TestStartHelperCancelKillsAfterGrace(t *testing.T) {
 	old := helperTermGrace
 	helperTermGrace = 300 * time.Millisecond
 	defer func() { helperTermGrace = old }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done, _ := startTrap(t, ctx, `trap '' TERM`)
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	done, _ := startTrap(t, ctx, `trap '' TERM; sleep 60 & echo $! > `+pidFile)
+	var child int
+	for i := 0; i < 100 && child == 0; i++ {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			child, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if child == 0 {
+		t.Fatal("child did not start")
+	}
 	cancel()
-	took := waitDone(t, done, helperWaitDelay+2*time.Second)
+	took := waitDone(t, done, helperTermGrace+time.Second)
 	if took < helperTermGrace-50*time.Millisecond {
 		t.Fatalf("helper ended after %v, before the grace period", took)
+	}
+	if !waitGone(child) {
+		t.Fatal("the helper's child outlived the grace kill")
 	}
 }
 

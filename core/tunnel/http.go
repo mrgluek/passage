@@ -223,6 +223,9 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 	case <-s.ready:
 		if !stop() { // the deadline cancelled the session just now
 			s.fail(ctx.Err())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, failed(errHTTPFailed, ctx.Err())
+			}
 			return nil, ctx.Err()
 		}
 		return s, nil
