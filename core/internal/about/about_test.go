@@ -26,13 +26,13 @@ func texts2(rows []Row) []string {
 }
 
 func TestRowsEnglish(t *testing.T) {
-	in := Info{App: "1.2.3", Soar: "v0.2.4", Helper: helper(t, tunnel.ExpectedHelper())}
+	in := Info{App: "1.2.3", Soar: "v0.2.6", Helper: helper(t, tunnel.ExpectedHelper())}
 	rows := Rows("en", in)
 	want := []string{
 		"Passage 1.2.3",
 		"Website: https://passage.gluek.info",
 		"Source code: https://github.com/mrgluek/passage",
-		"Used: soar v0.2.4; dumbpipe-over-chatmail 0.41.1 (f82b67a) and iroh 0.35.0",
+		"Used: soar v0.2.6; dumbpipe-over-chatmail 0.41.1 (f82b67a) and iroh 0.35.0",
 		"Open-source licenses",
 	}
 	got := texts2(rows)
@@ -49,13 +49,13 @@ func TestRowsEnglish(t *testing.T) {
 }
 
 func TestRowsRussian(t *testing.T) {
-	in := Info{App: "1.2.3", Build: 123, Soar: "v0.2.4", Helper: helper(t, tunnel.ExpectedHelper())}
+	in := Info{App: "1.2.3", Build: 123, Soar: "v0.2.6", Helper: helper(t, tunnel.ExpectedHelper())}
 	got := texts2(Rows("ru", in))
 	want := []string{
 		"Passage 1.2.3 (сборка 123)",
 		"Сайт: https://passage.gluek.info",
 		"Исходный код: https://github.com/mrgluek/passage",
-		"Используются: soar v0.2.4; dumbpipe-over-chatmail 0.41.1 (f82b67a) и iroh 0.35.0",
+		"Используются: soar v0.2.6; dumbpipe-over-chatmail 0.41.1 (f82b67a) и iroh 0.35.0",
 		"Лицензии открытого ПО",
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -80,7 +80,7 @@ func TestEveryLanguageHasTheSameKeys(t *testing.T) {
 }
 
 func TestMissingHelperShowsNotFound(t *testing.T) {
-	in := Info{App: "1.2.3", Soar: "v0.2.4", Helper: tunnel.ReadHelper("/nonexistent/passage-iroh")}
+	in := Info{App: "1.2.3", Soar: "v0.2.6", Helper: tunnel.ReadHelper("/nonexistent/passage-iroh")}
 	rows := texts2(Rows("en", in))
 	if !strings.Contains(rows[3], "dumbpipe-over-chatmail not found") {
 		t.Fatalf("used line: %q", rows[3])
@@ -99,7 +99,7 @@ func TestMissingHelperShowsNotFound(t *testing.T) {
 
 func TestMismatchIsReported(t *testing.T) {
 	stale := helper(t, "0.40.0 (1234567), iroh 0.35.0, patches 1")
-	in := Info{App: "1.2.3", Soar: "v0.2.4", Helper: stale}
+	in := Info{App: "1.2.3", Soar: "v0.2.6", Helper: stale}
 	rows := texts2(Rows("en", in))
 	if !strings.Contains(rows[3], "dumbpipe-over-chatmail 0.40.0 (1234567)") {
 		t.Fatalf("used line shows %q", rows[3])
@@ -114,7 +114,7 @@ func TestMismatchIsReported(t *testing.T) {
 	if ru := Warning("ru", stale); !strings.Contains(ru, "Переустановите") {
 		t.Fatalf("ru warning: %q", ru)
 	}
-	if lines := StatusLines("ru", in); len(lines) != 2 || !strings.HasPrefix(lines[0], "Версии: soar v0.2.4, dumbpipe-over-chatmail 0.40.0") {
+	if lines := StatusLines("ru", in); len(lines) != 2 || !strings.HasPrefix(lines[0], "Версии: soar v0.2.6, dumbpipe-over-chatmail 0.40.0") {
 		t.Fatalf("status lines: %q", lines)
 	}
 	if got := Warning("en", helper(t, tunnel.ExpectedHelper())); got != "" {

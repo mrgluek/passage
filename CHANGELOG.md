@@ -20,6 +20,9 @@
 - On Linux, macOS and Android the helper is stopped with SIGTERM first (and
   killed if it has not exited in 2 seconds), so it closes its connection
   cleanly. On Windows it is still ended at once.
+- The soar route uses soar v0.2.6: queries on slow resolvers wait long enough
+  for their answers instead of expiring first, and a path that answers late
+  is kept instead of being dropped as dead. It works with servers on v0.2.4.
 - README, Windows: a note that some antivirus engines may flag `passage.exe`,
   how to verify the download and how to report a false positive.
 - Windows: some antivirus engines, for example Microsoft Defender
