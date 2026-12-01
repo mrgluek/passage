@@ -21,6 +21,10 @@ func killHelper(cmd *exec.Cmd) {
 	}
 }
 
+// termHelper kills the helper: a console program without a window has no
+// graceful way to be asked to end.
+func termHelper(cmd *exec.Cmd) { killHelper(cmd) }
+
 var (
 	jobOnce sync.Once
 	job     windows.Handle

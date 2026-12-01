@@ -21,3 +21,11 @@ func TestIrohResolver(t *testing.T) {
 		}
 	}
 }
+
+func TestIrohKeepalive(t *testing.T) {
+	for goos, want := range map[string]string{"linux": "3", "darwin": "3", "windows": "3", "android": "5"} {
+		if got := irohKeepalive(goos); got != want {
+			t.Errorf("%s: got %q, want %q", goos, got, want)
+		}
+	}
+}

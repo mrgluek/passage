@@ -33,6 +33,18 @@ var errDestinationUnreachable = fmt.Errorf("%w: unreachable", errDestinationRefu
 // connection waiting in IMAP IDLE, which is renewed within 29 minutes.
 const irohConnSilence = "2400"
 
+// irohKeepalive is the helper's --keepalive (seconds): it pings idle pooled
+// connections that often and drops one that was silent that long, so a peer that
+// restarted or a network that changed is noticed in about that time. The phone
+// uses a longer interval: fewer radio wake-ups, and a short stall on a mobile
+// link does not drop good connections.
+func irohKeepalive(goos string) string {
+	if goos == "android" {
+		return "5"
+	}
+	return "3"
+}
+
 func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir string, dns []string) (dialFunc, func(), error) {
 	if !filepath.IsAbs(binaryPath) {
 		return nil, nil, errors.New("provide an absolute dumbpipe path")
@@ -52,7 +64,7 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		return nil, nil, err
 	}
 	// Loopback only: relay traffic needs no listening socket on the network.
-	rest := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
+	rest := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--keepalive", irohKeepalive(runtime.GOOS), "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
 	var env []string
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(v, "IROH_SECRET=") {

@@ -2,12 +2,23 @@
 
 ## 0.9.14
 
+- The iroh route uses the transport helper 0.41.1: a dead pooled connection is
+  noticed by the helper's own keepalive (3 s on desktop, 5 s on Android)
+  instead of a patched idle limit, and the pool no longer has an upper size.
+- The helper is now stopped with SIGTERM first (and killed if it has not
+  exited in 2 seconds), so it closes its connection cleanly; on Android too.
 - Route errors in logs and reports tell the failure apart: name lookup,
   connection, TLS (with the alert name, a certificate problem, a non-TLS
   answer or a handshake timeout), timeout, and a server refusal with its HTTP
   status, for both the WSS and the HTTP route. They never contain addresses.
 - README, Windows: a note that some antivirus engines may flag `passage.exe`,
   how to verify the download and how to report a false positive.
+- Windows: some antivirus engines, for example Microsoft Defender
+  (`Trojan:Win32/Wacatac.C!ml`, a machine-learning heuristic), may flag
+  `passage.exe` because it is new and unsigned. Check the download against
+  `SHA256SUMS`, `SHA256SUMS.sig` and the build attestation (README, "Who
+  builds the files"). To report a false positive, use the Microsoft Security
+  Intelligence file submission page and open an issue with the detection name.
 
 ## 0.9.13
 
