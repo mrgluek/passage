@@ -42,7 +42,7 @@ func TestWatchNetwork(t *testing.T) {
 	state, ok := readNetwork()
 	var change networkChange
 	if ok {
-		change = networkChange{current: state.key()}
+		change = newNetworkChange(state)
 	}
 	last, restarts := state.key(), 0
 	fmt.Printf("%s start ok=%v dns=%v paths=%q\n", time.Now().Format("15:04:05"), ok, state.dns, state.paths)

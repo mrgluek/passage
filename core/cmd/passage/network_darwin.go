@@ -56,7 +56,9 @@ func routeIP(sa syscall.Sockaddr) net.IP {
 	}
 }
 
-func networkResolvers([]networkRoute) []string { return sysdns.Resolvers() }
+func networkResolvers([]networkRoute) (all, virtualOnly []string) {
+	return sysdns.ResolversSplit(func(name string) bool { return !physicalInterfaceName(name) })
+}
 
 func parseRouteMessages(rib []byte) ([]*syscall.RouteMessage, error) {
 	var out []*syscall.RouteMessage

@@ -410,3 +410,29 @@ func TestOneConnectionCountsOnceTowardTunnelOnly(t *testing.T) {
 		t.Fatal("two connections did not start tunnel-only")
 	}
 }
+
+// The soft network path (NetworkChanged without a router restart) keeps the
+// freeze counters and the event log.
+func TestNetworkChangedKeepsFreezeCounters(t *testing.T) {
+	shortFreeze(t)
+	var closed atomic.Bool
+	tt := newTestTunnel(t, ModeAuto, frozenServer(16<<10+700, 4096, &closed), echoDialer("t:", new(atomic.Int32)))
+	c, code := socksConnect(t, tt.Addr(), "u", "p", "192.0.2.10:443")
+	if code != repSucceeded {
+		t.Fatalf("code %d", code)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.Write([]byte("GET / first"))
+	io.ReadAll(c)
+	waitFor(t, closed.Load)
+	before := tt.Status(0).Frozen
+	if before == nil || before.Total != 1 {
+		t.Fatalf("%+v", before)
+	}
+	tt.NetworkChanged()
+	after := tt.Status(0).Frozen
+	if after == nil || after.Total != before.Total || after.Ways["direct"] != 1 || after.Groups["other"] != 1 {
+		t.Fatalf("freeze counters changed: %+v", after)
+	}
+}

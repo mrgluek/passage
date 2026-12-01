@@ -260,7 +260,7 @@ func (a *App) startLocked(why string) {
 		a.tun = nil
 	}
 	cfg, state := a.routerConfigLocked()
-	a.network = networkChange{current: state.key()}
+	a.network = newNetworkChange(state)
 	a.event("router start: %s mode=%s", why, cfg.Mode)
 	cfg, err := cfg.Normalize()
 	if err == nil {
@@ -274,6 +274,24 @@ func (a *App) startLocked(why string) {
 	}
 	a.lastErr = ""
 	a.whatsappStarted = time.Now()
+}
+
+// networkChangedLocked acts on a settled network change: it logs the names
+// of the parts that changed, then restarts the router or only nudges it.
+// It reports whether it handled a change.
+func (a *App) networkChangedLocked(now time.Time) bool {
+	action := a.networkChanged(now)
+	if action == netNone {
+		return false
+	}
+	a.event("%s", networkChangeLine(action, a.network.parts))
+	if action == netSoft {
+		a.tun.NetworkChanged()
+		return true
+	}
+	go a.extendSystemPAC("network change")
+	a.startLocked("restart on network change")
+	return true
 }
 
 // tick restarts a dead router, follows network and link file changes.
@@ -297,9 +315,7 @@ func (a *App) tick() {
 		a.startLocked("retry")
 	case reload:
 		a.startLocked("restart on link change")
-	case a.networkChanged(time.Now()):
-		go a.extendSystemPAC("network change")
-		a.startLocked("restart on network change")
+	case a.networkChangedLocked(time.Now()):
 	default:
 		if a.subscriptionRefreshing {
 			return

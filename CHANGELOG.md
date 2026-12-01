@@ -2,15 +2,22 @@
 
 ## 0.9.14
 
-- The iroh route uses the transport helper 0.41.1: a dead pooled connection is
-  noticed by the helper's own keepalive (3 s on desktop, 5 s on Android)
-  instead of a patched idle limit, and the pool no longer has an upper size.
-- The helper is now stopped with SIGTERM first (and killed if it has not
-  exited in 2 seconds), so it closes its connection cleanly; on Android too.
+- Desktop: a change of only the DNS servers of virtual adapters, or only the
+  address on the same interface and gateway, no longer restarts the router.
+  It rechecks routes at once and keeps its counters. A new interface,
+  gateway or DNS server of a physical adapter still restarts it.
+- Desktop: the log says which part of the network changed (DNS, interface,
+  gateway or address, by name only) when the router restarts for a network
+  change.
 - Route errors in logs and reports tell the failure apart: name lookup,
   connection, TLS (with the alert name, a certificate problem, a non-TLS
   answer or a handshake timeout), timeout, and a server refusal with its HTTP
   status, for both the WSS and the HTTP route. They never contain addresses.
+- The iroh route uses the transport helper 0.41.1: a dead pooled connection is
+  noticed by the helper's own keepalive (3 s on desktop, 5 s on Android)
+  instead of a patched idle limit, and the pool no longer has an upper size.
+- The helper is stopped with SIGTERM first (and killed if it has not exited
+  in 2 seconds), so it closes its connection cleanly; on Android too.
 - README, Windows: a note that some antivirus engines may flag `passage.exe`,
   how to verify the download and how to report a false positive.
 - Windows: some antivirus engines, for example Microsoft Defender
