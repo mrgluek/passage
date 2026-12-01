@@ -144,6 +144,9 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 	resp, err := httpRequest(trace, c.httpClient, c.params.Endpoint, token, nil)
 	if err != nil {
 		cancel()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, errHTTPFailed) {
+			err = failed(errHTTPFailed, ctx.Err())
+		}
 		return nil, err
 	}
 	local, bridge := net.Pipe()
@@ -229,6 +232,9 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 	case <-ctx.Done():
 		s.fail(ctx.Err())
 		cancel()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errHTTPFailed, ctx.Err())
+		}
 		return nil, ctx.Err()
 	}
 }

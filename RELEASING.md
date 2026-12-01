@@ -54,6 +54,20 @@ key verifies in every build.
    signing tool accepts either key), then in a later commit make it
    `PASSAGE_UPDATE_PUBLIC_KEY` and make a fresh key the new next one.
 
+## Antivirus warnings
+
+The release notes are the version's CHANGELOG section. When a detection of
+`passage.exe` is known for a release, add this under its `## <version>`:
+
+```
+- Windows: some antivirus engines, for example Microsoft Defender
+  (`Trojan:Win32/Wacatac.C!ml`, a machine-learning heuristic), may flag
+  `passage.exe` because it is new and unsigned. Check the download against
+  `SHA256SUMS`, `SHA256SUMS.sig` and the build attestation (README, "Who
+  builds the files"). To report a false positive, use the Microsoft Security
+  Intelligence file submission page and open an issue with the detection name.
+```
+
 ## Check a release
 
 ```

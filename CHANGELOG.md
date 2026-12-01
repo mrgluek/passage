@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.14
+
+- Route errors in logs and reports tell the failure apart: name lookup,
+  connection, TLS (with the alert name, a certificate problem, a non-TLS
+  answer or a handshake timeout), timeout, and a server refusal with its HTTP
+  status, for both the WSS and the HTTP route. They never contain addresses.
+- README, Windows: a note that some antivirus engines may flag `passage.exe`,
+  how to verify the download and how to report a false positive.
+
 ## 0.9.13
 
 - Android: the network test in a report gets up to a minute, like on desktop.

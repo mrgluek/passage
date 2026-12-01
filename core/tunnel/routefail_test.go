@@ -22,8 +22,8 @@ func TestTransportStage(t *testing.T) {
 		err  error
 		want string
 	}{
-		"tls alert":    {tls.AlertError(40), "tls"},
-		"tls text":     {errors.New("remote error: tls: handshake failure"), "tls"},
+		"tls alert":    {tls.AlertError(40), "tls alert: handshake failure"},
+		"tls text":     {errors.New("remote error: tls: handshake failure"), "tls alert: handshake failure"},
 		"dns":          {&net.DNSError{Err: "no such host", Name: "example.org"}, "dns"},
 		"deadline":     {context.DeadlineExceeded, "timeout"},
 		"dial refused": {&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "connect"},
@@ -68,7 +68,7 @@ func TestWSSUpgradeRefusalAndCutAreDistinct(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err = c2.dialWSSSession(ctx)
-	if !errors.Is(err, errWSSFailed) || !strings.Contains(err.Error(), "(tls)") {
+	if !errors.Is(err, errWSSFailed) || !strings.Contains(err.Error(), "(tls not-tls)") {
 		t.Fatalf("tls cut: %v", err)
 	}
 }
@@ -114,5 +114,155 @@ func TestDestinationRefusalIsNoGroupResult(t *testing.T) {
 	tt.recordFailedDial(g, "berry-uk", errors.New("reset"), 0)
 	if g.lastConnOK.IsZero() || g.lastConnResult.Outcome != "refused" {
 		t.Fatal("ok time or failure lost", g.lastConnOK, g.lastConnResult)
+	}
+}
+
+// stageOf is the stage in the error text, "" when there is none.
+func stageOf(err error) string {
+	var f *routeFailure
+	if errors.As(err, &f) {
+		return f.stage
+	}
+	return ""
+}
+
+func stageClient(t *testing.T, endpoint string, http bool) *WSSClient {
+	t.Helper()
+	key := make([]byte, 32)
+	var c *WSSClient
+	var err error
+	if http {
+		c, err = NewHTTPClient(links.HTTPParams{Endpoint: endpoint, Key: key})
+	} else {
+		c, err = NewWSSClient(links.WSSParams{Endpoint: endpoint, Key: key})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// Each failure class has its own stage, in the WSS and the HTTP route alike,
+// and the text carries no address.
+func TestRouteFailureStagesAgainstLocalServers(t *testing.T) {
+	// TLS server that only speaks 1.3, reached by a client limited to 1.2: a real alert.
+	modern := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	modern.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	modern.StartTLS()
+	defer modern.Close()
+	// Server that answers with a fixed status.
+	status := func(code int) *httptest.Server {
+		return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", code) }))
+	}
+	s403, s503 := status(403), status(503)
+	defer s403.Close()
+	defer s503.Close()
+	// Server that accepts and never answers.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	// A port nobody listens on.
+	closed, _ := net.Listen("tcp", "127.0.0.1:0")
+	closedAddr := closed.Addr().String()
+	closed.Close()
+
+	trust := func(c *WSSClient, s *httptest.Server) {
+		c.httpClient.Transport.(*http.Transport).TLSClientConfig = s.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	}
+	cases := []struct {
+		name   string
+		url    string // host:port
+		setup  func(*WSSClient)
+		timeIn time.Duration
+		want   string
+		base   func(bool) error
+	}{
+		{"connect", closedAddr, nil, 5 * time.Second, "connect", failedBase},
+		{"tls alert", strings.TrimPrefix(modern.URL, "https://"), func(c *WSSClient) {
+			trust(c, modern)
+			c.httpClient.Transport.(*http.Transport).TLSClientConfig.MaxVersion = tls.VersionTLS12
+		}, 5 * time.Second, "tls alert: protocol version not supported", failedBase},
+		{"tls certificate", strings.TrimPrefix(modern.URL, "https://"), nil, 5 * time.Second, "tls certificate", failedBase},
+		{"tls timeout", silent.Addr().String(), nil, 300 * time.Millisecond, "timeout", failedBase},
+		{"status 403", strings.TrimPrefix(s403.URL, "https://"), func(c *WSSClient) { trust(c, s403) }, 5 * time.Second, "HTTP 403", refusedBase},
+		{"status 503", strings.TrimPrefix(s503.URL, "https://"), func(c *WSSClient) { trust(c, s503) }, 5 * time.Second, "HTTP 503", refusedBase},
+	}
+	for _, httpRoute := range []bool{false, true} {
+		for _, tc := range cases {
+			name := tc.name + " wss"
+			endpoint := "wss://" + tc.url + "/p"
+			if httpRoute {
+				name, endpoint = tc.name+" http", "https://"+tc.url+"/p"
+			}
+			t.Run(name, func(t *testing.T) {
+				c := stageClient(t, endpoint, httpRoute)
+				if tc.setup != nil {
+					tc.setup(c)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), tc.timeIn)
+				defer cancel()
+				var err error
+				if httpRoute {
+					_, err = c.openHTTPSession(ctx)
+				} else {
+					_, err = c.dialWSSSession(ctx)
+				}
+				if got := stageOf(err); got != tc.want {
+					t.Fatalf("stage %q, want %q (%v)", got, tc.want, err)
+				}
+				if !errors.Is(err, tc.base(httpRoute)) {
+					t.Fatalf("base lost: %v", err)
+				}
+				if strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "localhost") {
+					t.Fatalf("address in %q", err)
+				}
+			})
+		}
+	}
+}
+
+func failedBase(http bool) error {
+	if http {
+		return errHTTPFailed
+	}
+	return errWSSFailed
+}
+
+func refusedBase(http bool) error {
+	if http {
+		return errHTTPRefused
+	}
+	return errWSSUpgrade
+}
+
+func TestTransportStageDetail(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"alert":       {&net.OpError{Op: "remote error", Err: tls.AlertError(40)}, "tls alert: handshake failure"},
+		"remote text": {errors.New("Get x: remote error: tls: bad certificate"), "tls alert: bad certificate"},
+		"certificate": {&tls.CertificateVerificationError{Err: errors.New("x")}, "tls certificate"},
+		"not tls":     {tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}, "tls not-tls"},
+		"tls timeout": {errors.New("net/http: TLS handshake timeout"), "tls timeout"},
+	} {
+		if got := transportStage(tc.err); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	if err := failed(errWSSFailed, context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) || !isDialTimeout(err) || err.Error() != "WSS handshake failed (timeout)" {
+		t.Fatal(err)
 	}
 }

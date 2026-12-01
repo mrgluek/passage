@@ -290,6 +290,9 @@ func (c *WSSClient) dialWSSSession(ctx context.Context) (*wssSession, error) {
 		if response != nil && response.Body != nil {
 			response.Body.Close()
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errWSSFailed, ctx.Err())
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
