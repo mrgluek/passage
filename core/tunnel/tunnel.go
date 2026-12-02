@@ -1213,7 +1213,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			c.Close()
 		}, func() bool {
 			age, got := time.Since(start), down.Load()
-			if earlyFreeze(age, got) {
+			if earlyFreeze(age, got, up.Load()) {
 				return false
 			}
 			if kept.CompareAndSwap(false, true) {
@@ -1228,6 +1228,9 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		watcher.watchFreeze(func(kb int64) {
 			t.noteFreeze(freezeGroupName(g), route.String(), kb, raw, route == RouteTunnel)
 			c.Close()
+		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
+			t.log.add("%s: stall check: %s, written %d B, queued %d B, last server byte %d s ago", connectionRoute(raw, route), verdict, written, queued, int(quiet.Seconds()))
+		}
 		})
 	}
 	defer remote.Close()

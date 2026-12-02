@@ -18,10 +18,13 @@ const (
 const (
 	earlyFreezeAge   = time.Minute
 	earlyFreezeBytes = 32 << 10
+	// A connection that sent more than this is an upload: a small reply
+	// after a big request is normal and slow to come.
+	earlyFreezeUpload = 128 << 10
 )
 
-func earlyFreeze(age time.Duration, received int64) bool {
-	return age <= earlyFreezeAge && received <= earlyFreezeBytes
+func earlyFreeze(age time.Duration, received, sent int64) bool {
+	return age <= earlyFreezeAge && received <= earlyFreezeBytes && sent <= earlyFreezeUpload
 }
 
 // Variables allow short deadlines in tests.
@@ -44,7 +47,19 @@ type responseWatch struct {
 	keepLate func() bool
 	// Unix nanoseconds of the last bytes read from and written to the server.
 	lastRead, lastWrite atomic.Int64
+	written             atomic.Int64
 	freeze              *freezeWatch
+	// unsent returns the bytes the system still holds in the send queue of
+	// the connection; nil or ok false when unknown.
+	unsent func() (int, bool)
+	// A quiet period ends while the queue shrinks: the app is still
+	// delivering, the wait is not for a reply yet.
+	queueSeen  bool
+	lastQueued int
+	// decide, when set, gets each expiry decision: "waiting", "kept" or
+	// "stalled", the bytes written, the bytes still queued (-1 unknown) and
+	// the time since the last server byte (zero when none).
+	decide func(verdict string, written int64, queued int, quiet time.Duration)
 }
 
 // watchFreeze closes the connection when the server stops inside a TLS
@@ -85,7 +100,18 @@ func watchResponses(c net.Conn, success func(), stalled func(bool)) net.Conn {
 // replies may leave the connection open: many protocols send acknowledgements
 // that get no answer, so silence after a write is not proof of a dead path.
 func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate func() bool) net.Conn {
-	return &responseWatch{Conn: c, first: true, firstLimit: firstResponseTimeout, laterLimit: responseStallTimeout, success: success, stalled: stalled, keepLate: keepLate}
+	w := &responseWatch{Conn: c, first: true, firstLimit: firstResponseTimeout, laterLimit: responseStallTimeout, success: success, stalled: stalled, keepLate: keepLate}
+	w.unsent = func() (int, bool) { return unsentBytes(c) }
+	return w
+}
+
+// report passes a decision to w.decide.
+func (c *responseWatch) report(verdict string, queued int) {
+	if c.decide == nil {
+		return
+	}
+	read, _ := c.quiet()
+	c.decide(verdict, c.written.Load(), queued, read)
 }
 func (c *responseWatch) stopTimerLocked() {
 	c.generation++
@@ -104,32 +130,60 @@ func (c *responseWatch) armLocked() {
 	if c.first {
 		limit = c.firstLimit
 	}
-	c.timer = time.AfterFunc(limit, func() {
+	c.timer = time.AfterFunc(limit, func() { c.expire(generation) })
+}
+
+// expire handles the end of a quiet period. It runs once per period per
+// connection that waited for a reply: at most one send-queue read.
+func (c *responseWatch) expire(generation uint64) {
+	live := func() bool { return c.pending && !c.closed && c.writing == 0 && c.generation == generation }
+	c.mu.Lock()
+	if !live() {
+		c.mu.Unlock()
+		return
+	}
+	queued := -1
+	if c.unsent != nil {
+		c.mu.Unlock()
+		q, ok := c.unsent()
 		c.mu.Lock()
-		if !c.pending || c.closed || c.writing > 0 || c.generation != generation {
+		if !live() {
 			c.mu.Unlock()
 			return
 		}
-		if !c.first && c.keepLate != nil {
-			c.mu.Unlock()
-			keep := c.keepLate()
-			c.mu.Lock()
-			if !c.pending || c.closed || c.writing > 0 || c.generation != generation {
-				c.mu.Unlock()
-				return
-			}
-			if keep {
-				c.pending = false // wait for the next write
-				c.mu.Unlock()
-				return
-			}
+		if ok {
+			queued = q
 		}
-		c.closed = true
-		first := c.first
+		if queued > 0 && (!c.queueSeen || queued < c.lastQueued) {
+			c.queueSeen, c.lastQueued = true, queued
+			c.armLocked()
+			c.mu.Unlock()
+			c.report("waiting", queued)
+			return
+		}
+	}
+	c.queueSeen = false
+	if !c.first && c.keepLate != nil {
 		c.mu.Unlock()
-		c.stalled(first)
-		c.Conn.Close()
-	})
+		keep := c.keepLate()
+		c.mu.Lock()
+		if !live() {
+			c.mu.Unlock()
+			return
+		}
+		if keep {
+			c.pending = false // wait for the next write
+			c.mu.Unlock()
+			c.report("kept", queued)
+			return
+		}
+	}
+	c.closed = true
+	first := c.first
+	c.mu.Unlock()
+	c.report("stalled", queued)
+	c.stalled(first)
+	c.Conn.Close()
 }
 func (c *responseWatch) Write(b []byte) (int, error) {
 	if len(b) == 0 {
@@ -142,9 +196,13 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	if n > 0 {
 		c.lastWrite.Store(time.Now().UnixNano())
+		c.written.Add(int64(n))
 	}
 	c.mu.Lock()
 	c.writing--
+	if n > 0 {
+		c.queueSeen = false
+	}
 	if n > 0 && err == nil {
 		c.pending = true
 	}
