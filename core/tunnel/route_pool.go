@@ -40,6 +40,11 @@ const (
 	unreachableFor = 5 * time.Second
 )
 
+// A route that answered "network unreachable" for an IPv6 destination (or
+// "not allowed" for an IPv6 literal) has no IPv6: it is not sent IPv6
+// destinations for ipv6OffFor, or until the network changes.
+const ipv6OffFor = 30 * time.Minute
+
 type routePool struct {
 	log          *eventLog
 	onFailure    func()
@@ -59,6 +64,7 @@ type routePool struct {
 	network      string
 	stalls       map[string]map[int]*hold
 	refused      map[string]time.Time // "route index|address" -> until
+	noIPv6       map[int]time.Time    // route index -> until it is asked for IPv6 again
 	only         string               // a route type or route:<id>; empty tries all
 	now          func() time.Time     // for tests; nil = time.Now
 }
@@ -233,6 +239,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	host, _, _ := net.SplitHostPort(address)
 	anyRoute := ctx.Value(anyRouteKey{}) != nil
 	order := p.orderFor(net.ParseIP(host), anyRoute)
+	if len(order) == 0 && isIPv6Address(address) && p.anyIPv6Off() {
+		return nil, errIPv6Off
+	}
 	if background {
 		order = slices.DeleteFunc(order, p.reserveRoute)
 	}
@@ -419,6 +428,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			if errors.Is(r.err, errDestinationRefused) {
 				refusals++
 				p.markRefused(r.i, address, errors.Is(r.err, errDestinationUnreachable))
+				if isIPv6Address(address) && (errors.Is(r.err, errNetworkUnreachable) || !errors.Is(r.err, errDestinationUnreachable)) {
+					p.markNoIPv6(r.i)
+				}
 			}
 			if canStart() {
 				startNext()
@@ -485,6 +497,39 @@ func (p *routePool) markRefused(i int, address string, unreachable bool) {
 	p.refused[refusedKey(i, address)] = now.Add(skip)
 }
 
+// markNoIPv6 remembers that route i cannot reach IPv6.
+func (p *routePool) markNoIPv6(i int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.noIPv6 == nil {
+		p.noIPv6 = map[int]time.Time{}
+	}
+	if !p.clock().Before(p.noIPv6[i]) && p.log != nil {
+		p.log.add("%s: no IPv6, not asked for IPv6 destinations for %d min", p.routeName(i), int(ipv6OffFor.Minutes()))
+	}
+	p.noIPv6[i] = p.clock().Add(ipv6OffFor)
+}
+
+// anyIPv6Off reports whether some route is skipped for IPv6 right now.
+func (p *routePool) anyIPv6Off() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock()
+	for _, until := range p.noIPv6 {
+		if now.Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
+// resetIPv6 forgets the routes' IPv6 answers, after a network change.
+func (p *routePool) resetIPv6() {
+	p.mu.Lock()
+	p.noIPv6 = nil
+	p.mu.Unlock()
+}
+
 // order lists the routes that can carry ip in priority order, the ones that
 // failed recently last.
 func (p *routePool) order(ip net.IP) []int { return p.orderFor(ip, false) }
@@ -497,7 +542,7 @@ func (p *routePool) orderFor(ip net.IP, anyRoute bool) []int {
 	p.tickLocked(now)
 	var ready, reserve, cooling, stalled []int
 	for i := range p.clients {
-		if ip != nil && ip.To4() == nil && !p.ipv6[i] || !anyRoute && !p.matches(i, p.only) {
+		if ip != nil && ip.To4() == nil && (!p.ipv6[i] || now.Before(p.noIPv6[i])) || !anyRoute && !p.matches(i, p.only) {
 			continue
 		}
 		if p.stalledLocked(p.network, i) {

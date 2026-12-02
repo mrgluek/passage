@@ -949,6 +949,9 @@ func (t *Tunnel) Recheck() {
 // tunnel anyway.
 func (t *Tunnel) NetworkChanged() {
 	t.sites.resetMemory()
+	if p, ok := t.client.(*routePool); ok {
+		p.resetIPv6()
+	}
 	t.dropVerdict()
 	t.kickProbe()
 }
