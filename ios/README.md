@@ -1,6 +1,6 @@
 # iOS prototype
 
-SwiftUI app over the Go core, linked as an xcframework. Foreground only: no Network Extension, no background modes, no paid entitlements. The iroh route is not available on iOS (it needs a helper process, which iOS does not allow); iroh routes in a link are skipped.
+SwiftUI app over the Go core, linked as an xcframework. Foreground only: no Network Extension, no background modes, no paid entitlements. The iroh route is not available on iOS (it needs a helper process, which iOS does not allow); iroh routes in a link are skipped. Requires iOS 15 or newer.
 
 ## Build
 
@@ -24,7 +24,7 @@ Builds signed with a free Personal Team expire after 7 days; install again from 
 3. Select the Passage target > Signing & Capabilities: leave "Automatically manage signing" on and pick your Personal Team.
 4. If Xcode says the Bundle Identifier is not available, change it (for example `info.gluek.passage.dev.yourname`).
 5. To keep the team and bundle ID across `xcodegen generate`, copy `Local.xcconfig.example` to `Local.xcconfig` (ignored by git) and fill it in.
-6. Connect the iPhone and trust the computer. On the phone, enable Settings > Privacy & Security > Developer Mode and restart when asked.
+6. Connect the iPhone and trust the computer. On iOS 16 and newer, enable Settings > Privacy & Security > Developer Mode and restart when asked; iOS 15 has no Developer Mode step.
 7. Pick the iPhone as the run destination and press Run.
 8. On the phone: Settings > General > VPN & Device Management > your Apple ID > Trust.
 

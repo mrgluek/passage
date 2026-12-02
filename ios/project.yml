@@ -2,7 +2,7 @@ name: Passage
 options:
   minimumXcodeGenVersion: 2.46.0
   deploymentTarget:
-    iOS: '16.0'
+    iOS: '15.0'
   knownRegions: [en, ru]
 configFiles:
   Debug: Config.xcconfig

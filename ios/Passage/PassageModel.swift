@@ -44,7 +44,7 @@ final class PassageModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refresh()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             }
         }
     }

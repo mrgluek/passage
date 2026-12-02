@@ -18,12 +18,12 @@ struct ContentView: View {
     @ObservedObject var model: PassageModel
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 Section(localized("link_label")) {
-                    TextField(localized("link_hint"), text: $model.link, axis: .vertical)
+                    LinkField(text: $model.link)
                         .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .disableAutocorrection(true)
                         .keyboardType(.URL)
                         .privacySensitive()
                     Button(localized("add_routes")) { Task { await model.prepareImport() } }
@@ -52,10 +52,10 @@ struct ContentView: View {
                     ForEach(model.routes) { Text($0.summary).font(.system(.body, design: .monospaced)) }
                 }
                 Section(localized("access_label")) {
-                    LabeledContent(localized("proxy_host"), value: "127.0.0.1")
-                    LabeledContent(localized("proxy_port"), value: String(model.settings.port))
-                    LabeledContent(localized("proxy_user"), value: model.settings.user)
-                    LabeledContent(localized("proxy_pass"), value: model.settings.pass)
+                    AccessRow(localized("proxy_host"), "127.0.0.1")
+                    AccessRow(localized("proxy_port"), String(model.settings.port))
+                    AccessRow(localized("proxy_user"), model.settings.user)
+                    AccessRow(localized("proxy_pass"), model.settings.pass)
                         .privacySensitive()
                 }.textSelection(.enabled)
             }
@@ -69,14 +69,46 @@ struct ContentView: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(model.error ?? "") }
             .sheet(isPresented: Binding(get: { model.diagnosis != nil }, set: { if !$0 { model.diagnosis = nil } })) {
-                NavigationStack {
+                NavigationView {
                     ScrollView([.horizontal, .vertical]) {
                         Text(model.diagnosis ?? "").font(.system(.caption, design: .monospaced)).padding().textSelection(.enabled)
                     }
                     .navigationTitle(localized("test_network"))
                     .toolbar { Button("OK") { model.diagnosis = nil } }
                 }
+                .navigationViewStyle(.stack)
             }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+private struct LinkField: View {
+    @Binding var text: String
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            TextField(localized("link_hint"), text: $text, axis: .vertical)
+        } else {
+            TextField(localized("link_hint"), text: $text)
+        }
+    }
+}
+
+private struct AccessRow: View {
+    let label: String
+    let value: String
+
+    init(_ label: String, _ value: String) {
+        self.label = label
+        self.value = value
+    }
+
+    var body: some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value).foregroundColor(.secondary)
         }
     }
 }

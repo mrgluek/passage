@@ -27,8 +27,8 @@ module PassageCore {
 MODULE
 }
 
-build_archive iphoneos arm64-apple-ios16.0 ios-arm64
-build_archive iphonesimulator arm64-apple-ios16.0-simulator ios-arm64-simulator
+build_archive iphoneos arm64-apple-ios15.0 ios-arm64
+build_archive iphonesimulator arm64-apple-ios15.0-simulator ios-arm64-simulator
 
 rm -rf "$out/Passage.xcframework"
 xcodebuild -create-xcframework \
