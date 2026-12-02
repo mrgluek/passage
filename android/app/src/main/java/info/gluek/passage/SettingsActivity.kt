@@ -458,6 +458,12 @@ class SettingsActivity : ThemedActivity() {
             if (!Subscriptions.isClosed(status) && (refreshingSubscriptions || refreshResult.isNotEmpty())) {
                 subscriptionsSection.addView(Ui.hint(this, if (refreshingSubscriptions) getString(R.string.sub_refreshing) else refreshResult))
             }
+            if (!Subscriptions.isClosed(status)) subscriptionsSection.addView(
+                Ui.outlinedButton(this, getString(R.string.sub_share)) { shareSubscription(id, sub) }.apply {
+                    isEnabled = !refreshingSubscriptions && !editingRoutes
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@SettingsActivity, 12) }
+                }
+            )
             val buttons = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
@@ -517,6 +523,61 @@ class SettingsActivity : ThemedActivity() {
                 renderSavedRoutes(); showRoutes(); describeLink()
             }
         }
+    }
+
+    private fun shareSubscription(id: String, sub: org.json.JSONObject) {
+        if (!Subscriptions.canShare(sub)) {
+            AlertDialog.Builder(this).setMessage(R.string.sub_share_relink).setPositiveButton(android.R.string.ok, null).showStyled()
+            return
+        }
+        val previous = settings.routesConfig
+        worker.execute {
+            val share = try {
+                val request = Subscriptions.request(previous).put("id", id)
+                Subscriptions.parseShare(Native.json(Native.shareSubscription(request.toString().toByteArray(Charsets.UTF_8))))
+            } catch (_: Throwable) { null }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (share == null) {
+                    Toast.makeText(this, R.string.sub_share_failed, Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                showShare(share)
+            }
+        }
+    }
+
+    /** The invite stays in this dialog and the share intent: never in a log, report or saved state. */
+    private fun showShare(share: Subscriptions.Share) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@SettingsActivity, 24), Ui.dp(this@SettingsActivity, 8), Ui.dp(this@SettingsActivity, 24), 0)
+        }
+        box.addView(Ui.hint(this, getString(R.string.sub_share_warning)))
+        if (share.qr.isEmpty()) {
+            box.addView(Ui.hint(this, getString(R.string.sub_share_no_qr)))
+        } else {
+            val (size, pixels) = Subscriptions.qrPixels(share.qr, 6)
+            val bitmap = android.graphics.Bitmap.createBitmap(pixels, size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            box.addView(android.widget.ImageView(this).apply {
+                setImageBitmap(bitmap)
+                contentDescription = getString(R.string.sub_share)
+                adjustViewBounds = true
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 240), Ui.dp(this@SettingsActivity, 240)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = Ui.dp(this@SettingsActivity, 12)
+                }
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sub_share)
+            .setView(box)
+            .setNegativeButton(R.string.close, null)
+            .setPositiveButton(R.string.sub_share_send) { _, _ ->
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share.invite)
+                try { startActivity(Intent.createChooser(send, getString(R.string.sub_share))) } catch (_: Exception) {}
+            }.showStyled()
     }
 
     private fun removeSubscription(id: String) {

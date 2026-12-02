@@ -112,6 +112,18 @@ func (a *App) applySubscriptionsLocked(cfg tunnel.Config, restart bool) error {
 	return nil
 }
 
+// shareSubscription returns the kept invite and its QR rows. Neither is
+// logged: the invite is a credential.
+func (a *App) shareSubscription(id string) (tunnel.Share, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	share, err := tunnel.ShareSubscription(a.linkCfg, id)
+	if errors.Is(err, tunnel.ErrNoInvite) {
+		return tunnel.Share{}, errors.New(a.t.f("sub_share_relink"))
+	}
+	return share, err
+}
+
 func (a *App) removeSubscription(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -175,6 +187,9 @@ type subscriptionRow struct {
 	Detail string `json:"detail"`
 	Result string `json:"result"`
 	Busy   bool   `json:"busy"`
+	// CanShare is true when the original invite was kept. The invite itself
+	// is sent only by shareSubscription.
+	CanShare bool `json:"can_share"`
 }
 
 func (a *App) subscriptionRowsLocked() []subscriptionRow {
@@ -212,7 +227,7 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 		if sub.Closed {
 			detail, result, busy = a.t.f("sub_closed"), "", false
 		}
-		rows = append(rows, subscriptionRow{sub.Closed, sub.ID, sub.DisplayName(), detail, result, busy})
+		rows = append(rows, subscriptionRow{sub.Closed, sub.ID, sub.DisplayName(), detail, result, busy, sub.CanShare()})
 	}
 	return rows
 }

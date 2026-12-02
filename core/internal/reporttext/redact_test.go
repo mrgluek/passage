@@ -16,3 +16,11 @@ func TestSecretsPreservesFollowingFields(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSecretsHidesInviteLinks(t *testing.T) {
+	for _, in := range []string{"shared passage://add#v2.AAAABBBB done", "shared https://example.org/i#v2.AAAABBBB done"} {
+		if got := Secrets(in); got != "shared [link] done" {
+			t.Fatalf("%q -> %q", in, got)
+		}
+	}
+}

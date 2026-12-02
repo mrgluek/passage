@@ -86,6 +86,35 @@ object Subscriptions {
 
     fun isClosed(sub: JSONObject): Boolean = sub.optBoolean("closed")
 
+    /** Only whether an invite was kept; the router checks it when sharing. */
+    fun canShare(sub: JSONObject): Boolean = !isClosed(sub) && sub.optString("invite").isNotEmpty()
+
+    /** The invite and QR rows from the router; the invite is never logged. */
+    class Share(val invite: String, val qr: List<String>)
+
+    /** Null when the subscription has no kept invite or the router refused. */
+    fun parseShare(result: JSONObject): Share? {
+        if (result.has("error")) return null
+        val invite = result.optString("invite").takeIf { it.isNotEmpty() } ?: return null
+        val rows = result.optJSONArray("qr")
+        val qr = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
+        return Share(invite, qr)
+    }
+
+    /** Black modules on white with a four-module quiet zone, as ARGB pixels. */
+    fun qrPixels(rows: List<String>, scale: Int): Pair<Int, IntArray> {
+        val quiet = 4
+        val modules = rows.size + 2 * quiet
+        val size = modules * scale
+        val pixels = IntArray(size * size) { -1 }
+        for ((y, row) in rows.withIndex()) for ((x, c) in row.withIndex()) if (c == '1') {
+            for (dy in 0 until scale) for (dx in 0 until scale) {
+                pixels[((y + quiet) * scale + dy) * size + (x + quiet) * scale + dx] = 0xFF000000.toInt()
+            }
+        }
+        return size to pixels
+    }
+
     /**
      * Routes of this subscription's file that another subscription provides: the router's
      * count when it gave one, else counted from the saved rows (the router is stopped).

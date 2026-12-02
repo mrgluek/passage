@@ -133,6 +133,8 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
   display: flex; flex-direction: column; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
 #modal h3 { margin: 0 0 8px; font-size: 15px; }
 #modalBody { overflow: auto; white-space: pre-wrap; user-select: text; }
+#modalExtra { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+#modalExtra canvas { background: #fff; padding: 12px; border-radius: 6px; width: 220px; height: 220px; image-rendering: pixelated; }
 #modal .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 </style>
 </head>
@@ -287,6 +289,7 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 <div id="modal" class="hidden"><div>
   <h3 id="modalTitle"></h3>
   <div id="modalBody"></div>
+  <div id="modalExtra"></div>
   <div class="buttons"><button id="modalCancel"></button><button class="primary" id="modalOk"></button></div>
 </div></div>
 <div id="toast"></div>
@@ -337,10 +340,31 @@ function modal(title, body, ok, cancel) {
     $("modalCancel").textContent = cancel || "";
     $("modalCancel").classList.toggle("hidden", !cancel);
     $("modal").classList.remove("hidden");
-    const done = v => { $("modal").classList.add("hidden"); $("modalOk").onclick = $("modalCancel").onclick = null; resolve(v); };
+    const done = v => { $("modal").classList.add("hidden"); $("modalExtra").textContent = ""; $("modalOk").onclick = $("modalCancel").onclick = null; resolve(v); };
     $("modalOk").onclick = () => done(true);
     $("modalCancel").onclick = () => done(false);
   });
+}
+function drawQR(rows) {
+  const n = rows.length, quiet = 0, scale = 8, c = document.createElement("canvas");
+  c.width = c.height = (n + quiet) * scale;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000";
+  rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === "1") g.fillRect(x * scale, y * scale, scale, scale); });
+  c.setAttribute("role", "img");
+  return c;
+}
+// The invite and its QR code live only in this window and the clipboard.
+async function shareSubscription(sub) {
+  let share;
+  try { share = await call("shareSubscription", sub.id); } catch (e) { return modal(t("sub_share_title"), String(e.message || e), t("close")); }
+  copy(share.invite, t("sub_share_copied"));
+  const extra = $("modalExtra");
+  const done = modal(t("sub_share_title"), t("sub_share_warning"), t("close"));
+  extra.textContent = "";
+  if (share.qr && share.qr.length) extra.append(drawQR(share.qr));
+  else { const p = document.createElement("p"); p.className = "hint"; p.textContent = t("sub_share_no_qr"); extra.append(p); }
+  return done;
 }
 function copy(text, message) {
   call("copy", text).then(() => toast(message)).catch(() =>
@@ -793,13 +817,16 @@ function renderSubscriptions(rows) {
     const refreshButton = document.createElement("button"); refreshButton.textContent = t("sub_refresh"); refreshButton.disabled = sub.busy;
     refreshButton.hidden = sub.closed;
     refreshButton.onclick = () => call("refreshSubscriptions", sub.id).then(refresh, fail);
+    const share = document.createElement("button"); share.textContent = t("sub_share");
+    share.hidden = sub.closed;
+    share.onclick = () => sub.can_share ? shareSubscription(sub) : modal(t("sub_share_title"), t("sub_share_relink"), t("close"));
     const remove = document.createElement("button"); remove.textContent = t("sub_remove");
     remove.onclick = async () => {
       if (await modal(t("sub_remove"), t("sub_remove_confirm", sub.name), t("sub_remove"), t("cancel"))) {
         call("removeSubscription", sub.id).then(() => { showLink(false); refresh(); }, fail);
       }
     };
-    const actions = document.createElement("div"); actions.className = "row"; actions.append(refreshButton, remove);
+    const actions = document.createElement("div"); actions.className = "row"; actions.append(refreshButton, share, remove);
     row.append(title, detail, result, actions); box.append(row);
   }
 }

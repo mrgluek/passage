@@ -1074,6 +1074,8 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return nil, nil
 	case "refreshSubscriptions":
 		return nil, a.refreshSubscriptions(str())
+	case "shareSubscription":
+		return a.shareSubscription(str())
 	case "removeSubscription":
 		return nil, a.removeSubscription(str())
 	case "saveRoutes":

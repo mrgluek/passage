@@ -252,6 +252,12 @@
     <string name="home_turn_on">Turn on</string>
     <string name="home_turn_off">Turn off</string>
     <string name="home_try_again">Try again</string>
+    <string name="sub_share">Share subscription</string>
+    <string name="sub_share_warning">Whoever gets this link gets the same routes. Share it only with people you trust or your own devices.</string>
+    <string name="sub_share_send">Share link</string>
+    <string name="sub_share_no_qr">The link is too long for a QR code. Use Share link instead.</string>
+    <string name="sub_share_relink">To share this subscription, paste its link again once and subscribe. Subscriptions added before this version do not keep the link.</string>
+    <string name="sub_share_failed">Could not prepare the link.</string>
     <string name="home_sub_none">Without a subscription, routes are not updated. Paste a subscription link from whoever gave you Passage.</string>
     <string name="home_manual_note">The route was chosen manually. Passage will try to use only that route.</string>
     <string name="home_manual_back">Return to automatic route choice</string>
