@@ -252,6 +252,7 @@
     <string name="home_turn_on">Turn on</string>
     <string name="home_turn_off">Turn off</string>
     <string name="home_try_again">Try again</string>
+    <string name="home_sub_none">Without a subscription, routes are not updated. Paste a subscription link from whoever gave you Passage.</string>
     <string name="home_manual_note">The route was chosen manually. Passage will try to use only that route.</string>
     <string name="home_manual_back">Return to automatic route choice</string>
     <string name="home_step_link">Add your link</string>

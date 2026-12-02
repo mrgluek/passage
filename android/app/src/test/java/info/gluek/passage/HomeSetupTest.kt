@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeSetupTest {
+    @Test fun subscriptionHintShowsOnlyWithoutSubscriptions() {
+        assertTrue(HomeSetup.subscriptionHintVisible(0))
+        assertFalse(HomeSetup.subscriptionHintVisible(1))
+        assertFalse(HomeSetup.subscriptionHintVisible(3))
+    }
     @Test fun linkIsFirstEvenWhenRunningOrPreviouslySeen() {
         for (running in listOf(false, true)) for (seen in listOf(false, true)) {
             assertEquals(1, HomeSetup.step(false, running, seen))

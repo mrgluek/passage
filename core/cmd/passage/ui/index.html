@@ -165,6 +165,7 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <p class="hint" id="sReason"></p>
     <p class="hint warn hidden" id="sError"></p>
     <p class="hint hidden" id="sManual"></p>
+    <p class="hint hidden" id="sSubHint"></p>
     <button class="wide hidden" id="sManualBack"></button>
     <button class="primary wide hidden" id="sMain"></button>
     <button class="textbtn hidden" id="sSecond"></button>
@@ -554,6 +555,8 @@ function renderHome(v) {
   setHidden("sReason", !secondLine);
   $("sError").textContent = v.error || "";
   setHidden("sError", !v.error);
+  $("sSubHint").textContent = v.subscription_hint || "";
+  setHidden("sSubHint", !v.subscription_hint);
   const manual = !!v.mode && v.mode !== "auto";
   setHidden("sManual", !manual);
   setHidden("sManualBack", !manual);
