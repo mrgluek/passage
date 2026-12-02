@@ -226,13 +226,13 @@ app's quarantine flag; it does not disable Gatekeeper for other apps.
 With [Homebrew](https://brew.sh) the app installs without these steps:
 
 ```bash
-brew tap mrgluek/passage
-brew trust mrgluek/passage
-brew install --cask passage
+brew install --cask mrgluek/passage/passage
 ```
 
-`brew trust` is needed because newer Homebrew versions load third-party taps
-only after it. The app updates itself as described above.
+Homebrew 6.0.0 and newer taps and trusts the repository by itself. On older
+versions run `brew tap mrgluek/passage`, `brew trust mrgluek/passage` (5.1.15
+and newer) and then `brew install --cask passage`. The app updates itself as
+described above.
 
 Releases also have `passage-cli` for Linux and macOS (`amd64`, `arm64`) and
 Windows (`amd64`): the same proxy without the app. Unpack the archive for
@@ -250,9 +250,10 @@ On macOS, allow the unsigned binaries once with
 `passage-cli.exe` is in the same archive as `passage.exe`; run it from a
 terminal in the unpacked folder.
 
-With Homebrew on macOS or Linux, `brew tap mrgluek/passage`,
-`brew trust mrgluek/passage` and `brew install passage-cli` install it with
-the helper next to it; no `xattr` step is needed.
+With Homebrew on macOS or Linux, `brew install mrgluek/passage/passage-cli`
+installs it with the helper next to it; no `xattr` step is needed. On Homebrew
+older than 6.0.0, run `brew tap mrgluek/passage` and
+`brew trust mrgluek/passage` first.
 
 ## Build
 

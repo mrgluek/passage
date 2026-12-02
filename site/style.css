@@ -103,7 +103,7 @@ section { padding: 16px 0; border-bottom: 1px solid var(--line); }
 section:last-child { border-bottom: 0; }
 
 h2 { font-size: 1.3rem; margin: 16px 0 8px; }
-
+h3 { font-size: 1.1rem; margin: 18px 0 6px; }
 .muted { color: var(--muted); }
 
 .buttons {
