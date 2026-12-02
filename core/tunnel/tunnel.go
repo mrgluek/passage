@@ -1229,7 +1229,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		})
 		watcher, _ = remote.(*responseWatch)
 		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
-			t.log.add("%s: stall check: %s, written %d B, queued %d B, last server byte %d s ago", connectionRoute(raw, route), verdict, written, queued, int(quiet.Seconds()))
+			t.log.add("%s", stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet))
 		}
 		watcher.watchFreeze(func(kb int64) {
 			t.noteFreeze(freezeGroupName(g), route.String(), kb, raw, route == RouteTunnel)
@@ -1483,6 +1483,13 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 				trial.released.Store(true)
 			}
 			trial = nil
+		}
+		if errors.Is(err, errNoIPv6Route) {
+			// Every route answered no IPv6: no route is at fault.
+			if trial != nil {
+				trial.released.Store(true)
+			}
+			return nil, r, err
 		}
 		if !observed && !trialFailed {
 			waited := time.Since(dialStart)

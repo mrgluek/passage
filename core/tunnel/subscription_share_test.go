@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,7 +53,10 @@ func TestShareSurvivesStateFile(t *testing.T) {
 	if err := SaveSubscriptionState(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := RestoreSubscriptionState(cfg, path)
+	bare := cfg
+	bare.Subscriptions = slices.Clone(cfg.Subscriptions)
+	bare.Subscriptions[0].Invite = ""
+	restored, err := RestoreSubscriptionState(bare, path)
 	if err != nil {
 		t.Fatal(err)
 	}

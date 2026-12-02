@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -138,7 +139,8 @@ func TestIPv6OffClearedByNetworkChange(t *testing.T) {
 	f := newV6Pool()
 	f.err = [2]error{errNetworkUnreachable, errNetworkUnreachable}
 	f.dial(v6Target)
-	f.pool.resetIPv6()
+	tt := &Tunnel{client: f.pool, log: newEventLog(10), kick: make(chan struct{}, 1), ctx: context.Background()}
+	tt.NetworkChanged()
 	if f.pool.anyIPv6Off() {
 		t.Fatal("still off after reset")
 	}
@@ -161,5 +163,42 @@ func TestSocksReplyCodes(t *testing.T) {
 		if code != 3 && errors.Is(err, errNetworkUnreachable) {
 			t.Errorf("reply %d counted as network unreachable", code)
 		}
+	}
+}
+
+// Only a reserve route could still carry IPv6: a background probe has nothing
+// to ask, and that is not a failure of the pool.
+func TestBackgroundProbeSkipsReserveForIPv6(t *testing.T) {
+	f := newV6Pool()
+	f.pool.uses = []string{"", "reserve"}
+	f.pool.markNoIPv6(0)
+	failed := 0
+	f.pool.onFailure = func() { failed++ }
+	f.pool.established.Store(true)
+	_, err := f.pool.probeDialContext(context.Background(), "tcp", v6Target)
+	if !errors.Is(err, errIPv6Off) || failed != 0 || !f.pool.established.Load() || f.asked[1] != 0 {
+		t.Fatalf("err %v, failures %d, established %v, reserve asked %d", err, failed, f.pool.established.Load(), f.asked[1])
+	}
+}
+
+// A destination no route can carry over IPv6 is answered "network
+// unreachable" at once: no failure, no probe, no further route.
+func TestNoIPv6RouteIsNotATunnelFailure(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var direct atomic.Int32
+	tt, g := slowTunnel(&now, pipeDialer(0, nil, &direct, nil), pipeDialer(0, errIPv6Off, nil, nil))
+	tt.cfg.TunnelIPv6 = true
+	tt.ipv6Route = func() bool { return true }
+	tt.kick = make(chan struct{}, 1)
+	g.route = RouteTunnel
+	c, _, err := tt.dial(g, "[2001:db8::2]:443")
+	if c != nil {
+		c.Close()
+	}
+	if !errors.Is(err, errNoIPv6Route) || direct.Load() != 0 {
+		t.Fatalf("err %v, direct calls %d", err, direct.Load())
+	}
+	if g.lastConnResult.Outcome != "" || tt.stats[RouteTunnel].Fails != 0 || len(tt.kick) != 0 {
+		t.Fatalf("counted as a failure: %+v fails %d kicks %d", g.lastConnResult, tt.stats[RouteTunnel].Fails, len(tt.kick))
 	}
 }

@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -105,6 +106,18 @@ func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate
 	return w
 }
 
+// stallCheckLine words a stall decision; unknown parts are left out.
+func stallCheckLine(route, verdict string, written int64, queued int, quiet time.Duration) string {
+	line := fmt.Sprintf("%s: stall check: %s, written %d B", route, verdict, written)
+	if queued >= 0 {
+		line += fmt.Sprintf(", queued %d B", queued)
+	}
+	if quiet > 0 {
+		return line + fmt.Sprintf(", last server byte %d s ago", int(quiet.Seconds()))
+	}
+	return line + ", no server byte yet"
+}
+
 // report passes a decision to w.decide.
 func (c *responseWatch) report(verdict string, queued int) {
 	if c.decide == nil {
@@ -133,6 +146,17 @@ func (c *responseWatch) armLocked() {
 	c.timer = time.AfterFunc(limit, func() { c.expire(generation) })
 }
 
+// waitAgain reports a "waiting" decision, then starts the next period unless
+// something else has touched the watch meanwhile.
+func (c *responseWatch) waitAgain(generation uint64, queued int) {
+	c.report("waiting", queued)
+	c.mu.Lock()
+	if c.generation == generation {
+		c.armLocked()
+	}
+	c.mu.Unlock()
+}
+
 // expire handles the end of a quiet period. It runs once per period per
 // connection that waited for a reply: at most one send-queue read.
 func (c *responseWatch) expire(generation uint64) {
@@ -156,14 +180,22 @@ func (c *responseWatch) expire(generation uint64) {
 		}
 		if queued > 0 && (!c.queueSeen || queued < c.lastQueued) {
 			c.queueSeen, c.lastQueued = true, queued
-			c.armLocked()
 			c.mu.Unlock()
-			c.report("waiting", queued)
+			c.waitAgain(generation, queued)
+			return
+		}
+		// The queue emptied since the last period: the server gets one
+		// full period to answer.
+		if queued == 0 && c.queueSeen {
+			c.queueSeen = false
+			c.mu.Unlock()
+			c.waitAgain(generation, queued)
 			return
 		}
 	}
 	c.queueSeen = false
-	if !c.first && c.keepLate != nil {
+	// A queue that is still full and no longer shrinking is a stall, never "kept".
+	if queued <= 0 && !c.first && c.keepLate != nil {
 		c.mu.Unlock()
 		keep := c.keepLate()
 		c.mu.Lock()

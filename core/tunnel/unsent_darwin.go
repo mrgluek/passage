@@ -1,13 +1,13 @@
 package tunnel
 
 import (
-	"net"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 // sockUnsent reads the send queue with SO_NWRITE.
-func sockUnsent(c *net.TCPConn) (int, bool) {
+func sockUnsent(c syscall.Conn) (int, bool) {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return 0, false

@@ -2,7 +2,7 @@
 
 package tunnel
 
-import "net"
+import "syscall"
 
 // sockUnsent: this system gives no send queue length.
-func sockUnsent(*net.TCPConn) (int, bool) { return 0, false }
+func sockUnsent(syscall.Conn) (int, bool) { return 0, false }

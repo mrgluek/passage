@@ -3,6 +3,11 @@ package tunnel
 import (
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,7 +35,7 @@ func (q *queueScript) count() int {
 	return q.calls
 }
 
-func uploadWatch(t *testing.T, steps []int) (c *responseWatch, peer net.Conn, stalled chan struct{}, q *queueScript, verdicts *[]string) {
+func uploadWatch(t *testing.T, steps []int) (c *responseWatch, peer net.Conn, stalled chan struct{}, q *queueScript, verdicts func() []string) {
 	t.Helper()
 	setStalls(t, 60*time.Millisecond, 60*time.Millisecond)
 	a, b := net.Pipe()
@@ -41,10 +46,15 @@ func uploadWatch(t *testing.T, steps []int) (c *responseWatch, peer net.Conn, st
 	q = &queueScript{steps: steps}
 	c.unsent = q.read
 	var mu sync.Mutex
-	verdicts = new([]string)
+	var got []string
+	verdicts = func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
 	c.decide = func(v string, written int64, queued int, quiet time.Duration) {
 		mu.Lock()
-		*verdicts = append(*verdicts, v)
+		got = append(got, v)
 		mu.Unlock()
 	}
 	t.Cleanup(func() { c.Close(); b.Close() })
@@ -83,7 +93,7 @@ func TestStuckQueueIsStillAStall(t *testing.T) {
 	if q.count() != 2 {
 		t.Fatalf("queue read %d times, want 2 (one wait, one stall)", q.count())
 	}
-	if got := *verdicts; len(got) != 2 || got[0] != "waiting" || got[1] != "stalled" {
+	if got := verdicts(); len(got) != 2 || got[0] != "waiting" || got[1] != "stalled" {
 		t.Fatalf("decisions %v, want [waiting stalled]", got)
 	}
 }
@@ -106,8 +116,8 @@ func TestQueueIsReadOncePerPeriod(t *testing.T) {
 	c.Write([]byte("x"))
 	time.Sleep(10 * responseStallTimeout)
 	// Periods are 60 ms: far fewer reads than a polling loop would make.
-	if q.count() > 12 {
-		t.Fatalf("queue read %d times in 10 periods", q.count())
+	if n := q.count(); n < 5 || n > 12 {
+		t.Fatalf("queue read %d times in 10 periods, want 5 to 12", n)
 	}
 }
 
@@ -158,5 +168,118 @@ func TestUnsentBytesOnLoopback(t *testing.T) {
 	}
 	if n, ok := unsentBytes(viaConn{Conn: c}); !ok || n <= 0 {
 		t.Fatalf("unsent %d ok %v after filling the socket (wrote %d)", n, ok, wrote.Load())
+	}
+}
+
+// A queue that is still full and no longer shrinking after the server's first
+// reply is a stall, even when the connection would otherwise be kept open.
+func TestStuckQueueAfterReplyIsAStall(t *testing.T) {
+	c, _, stalled, _, verdicts := uploadWatch(t, []int{500 << 10})
+	kept := false
+	c.keepLate = func() bool { kept = true; return true }
+	c.first = false
+	if _, err := c.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stalled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("stuck queue was kept open: %v", verdicts())
+	}
+	if kept {
+		t.Fatal("keepLate asked while the queue was stuck")
+	}
+	if got := verdicts(); len(got) != 2 || got[1] != "stalled" {
+		t.Fatalf("decisions %v, want [waiting stalled]", got)
+	}
+}
+
+// A queue that empties during a period gives the server one more full period.
+func TestEmptiedQueueGetsAReplyWindow(t *testing.T) {
+	c, _, stalled, q, verdicts := uploadWatch(t, []int{50 << 10, 0})
+	start := time.Now()
+	if _, err := c.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("not stalled")
+	}
+	if got := verdicts(); len(got) != 3 || got[0] != "waiting" || got[1] != "waiting" || got[2] != "stalled" {
+		t.Fatalf("decisions %v, want [waiting waiting stalled]", got)
+	}
+	if q.count() != 3 || time.Since(start) < 3*responseStallTimeout-10*time.Millisecond {
+		t.Fatalf("queue reads %d after %v: no reply window after the queue emptied", q.count(), time.Since(start))
+	}
+}
+
+func TestUnsentBytesUnwrapsConnections(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer l.Close()
+	go func() {
+		c, _ := l.Accept()
+		if c != nil {
+			defer c.Close()
+			io.Copy(io.Discard, c)
+		}
+	}()
+	c, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, ok := unsentBytes(c); !ok {
+		t.Skip("send queue not readable on this system")
+	}
+	for name, w := range map[string]net.Conn{
+		"partConn":   &partConn{TCPConn: c.(*net.TCPConn)},
+		"irohStream": &irohStream{Conn: c},
+		"counting":   &countingConn{Conn: c},
+	} {
+		if _, ok := unsentBytes(w); !ok {
+			t.Errorf("%s: queue not readable", name)
+		}
+	}
+	dir, err := os.MkdirTemp("", "unsent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ul, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Skip(err)
+	}
+	defer ul.Close()
+	go func() {
+		c, _ := ul.Accept()
+		if c != nil {
+			defer c.Close()
+			io.Copy(io.Discard, c)
+		}
+	}()
+	uc, err := net.Dial("unix", ul.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		if _, ok := unsentBytes(&irohStream{Conn: uc}); !ok {
+			t.Error("unix socket queue not readable")
+		}
+	}
+}
+
+func TestStallLogOmitsWhatIsUnknown(t *testing.T) {
+	got := stallCheckLine("tunnel", "stalled", 10, -1, 0)
+	if strings.Contains(got, "queued") || !strings.Contains(got, "no server byte yet") || strings.Contains(got, "0 s ago") {
+		t.Fatal(got)
+	}
+	got = stallCheckLine("tunnel", "waiting", 10, 5, 3*time.Second)
+	if !strings.Contains(got, "queued 5 B") || !strings.Contains(got, "3 s ago") {
+		t.Fatal(got)
 	}
 }

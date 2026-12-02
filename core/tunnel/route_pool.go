@@ -239,11 +239,11 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	host, _, _ := net.SplitHostPort(address)
 	anyRoute := ctx.Value(anyRouteKey{}) != nil
 	order := p.orderFor(net.ParseIP(host), anyRoute)
-	if len(order) == 0 && isIPv6Address(address) && p.anyIPv6Off() {
-		return nil, errIPv6Off
-	}
 	if background {
 		order = slices.DeleteFunc(order, p.reserveRoute)
+	}
+	if len(order) == 0 && isIPv6Address(address) && p.anyIPv6Off() {
+		return nil, errIPv6Off
 	}
 	available := slices.Clone(order)
 	asked := p.withoutRefused(order, address)
