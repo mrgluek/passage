@@ -45,4 +45,17 @@ final class PassageTests: XCTestCase {
             XCTAssertEqual(encoded["replace"], .bool(replace))
         }
     }
+
+    func testIrohRouteIsMarkedUnsupported() {
+        let config: [String: JSONValue] = ["routes": .array([
+            .object(["id": .string("ir"), "type": .string("iroh"), "priority": .number(30)]),
+            .object(["id": .string("ws"), "type": .string("wss"), "priority": .number(40)])
+        ])]
+        let routes = SavedRoute.list(config)
+        XCTAssertEqual(routes.map(\.supported), [false, true])
+        XCTAssertTrue(routes[0].summary.hasSuffix(localized("not_on_ios")))
+        XCTAssertFalse(routes[0].summary.contains("storage"))
+        let text = DiagnosisText.format(["time": .string("t"), "ways": .array([])], unsupported: ["ir"])
+        XCTAssertTrue(text.contains("ir: \(localized("not_on_ios"))"))
+    }
 }

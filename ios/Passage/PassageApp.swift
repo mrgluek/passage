@@ -36,7 +36,7 @@ struct ContentView: View {
                         Task { await model.setMode(mode) }
                     })) {
                         Text(localized("mode_auto")).tag("auto")
-                        ForEach(model.routes.filter { !$0.off }) { r in Text(r.summary).tag(r.mode) }
+                        ForEach(model.routes.filter { !$0.off && $0.supported }) { r in Text(r.summary).tag(r.mode) }
                         Text(localized("mode_off")).tag("off")
                     }
                     Text(localized("route_hint")).font(.caption).foregroundStyle(.secondary)

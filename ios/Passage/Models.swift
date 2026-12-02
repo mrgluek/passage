@@ -71,7 +71,11 @@ struct SavedRoute: Identifiable, Equatable, Sendable {
     let type: String
     let priority: Int
     let off: Bool
-    var summary: String { "\(priority) \(id) (\(type))" }
+    var supported: Bool { type != "iroh" }
+    var summary: String {
+        let base = "\(priority) \(id) (\(type))"
+        return supported ? base : "\(base) – \(localized("not_on_ios"))"
+    }
     var mode: String { "route:\(id)" }
 
     static func list(_ config: [String: JSONValue]) -> [SavedRoute] {

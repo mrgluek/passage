@@ -46,3 +46,4 @@
 "test_target" = "target";
 "add_routes" = "Add or replace routes";
 "cancel" = "Cancel";
+"not_on_ios" = "not on iOS";
