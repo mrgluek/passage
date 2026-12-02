@@ -2,17 +2,20 @@
 
 ## 0.9.15
 
-- A stuck upload is now noticed: when the data a route has sent stops being
-  accepted, the connection is closed and the route is judged by it, instead of
-  hanging. The log line for it also shows the send queue size. On Windows the
-  queue cannot be read, so that field is absent.
+- Uploads are no longer closed as stalled while their send queue is still
+  draining, and an upload over 128 KB is not closed as an early freeze. A
+  queue that stays full and stops shrinking, or silence after it empties, is
+  still a stall. The stall log line shows the send queue size, also for the
+  local helper's socket; on Windows the queue cannot be read, so the line
+  leaves that part out.
 - Routes that answer "network unreachable" for IPv6 are not sent IPv6
   destinations for 30 minutes; IPv4 and the other routes are not affected.
 - The report shows the number of subscriptions (`subscription_count`).
 - The main screen shows a hint when no subscription is set.
-- Share subscription: the subscription screen has copy, QR code and the share
-  sheet for the invite you added. It works for subscriptions added from 0.9.15
-  on; for older ones the app asks you to paste the link once.
+- Share subscription: in Settings, a subscription added from 0.9.15 on can be
+  shared as a QR code and a link: copied to the clipboard on desktop, sent
+  through the system share sheet on Android. For older subscriptions the app
+  asks you to paste the link once.
 
 ## 0.9.14
 

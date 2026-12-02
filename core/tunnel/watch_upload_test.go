@@ -5,7 +5,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -266,10 +265,8 @@ func TestUnsentBytesUnwrapsConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer uc.Close()
-	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
-		if _, ok := unsentBytes(&irohStream{Conn: uc}); !ok {
-			t.Error("unix socket queue not readable")
-		}
+	if _, ok := unsentBytes(&irohStream{Conn: uc}); !ok {
+		t.Error("unix socket queue not readable")
 	}
 }
 

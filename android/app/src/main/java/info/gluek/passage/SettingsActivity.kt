@@ -52,6 +52,8 @@ class SettingsActivity : ThemedActivity() {
 
     private lateinit var subscriptionsSection: LinearLayout
     private var shownSubscriptionConfig = ""
+    private var shareDialog: AlertDialog? = null
+    private var preparingShare = false
     private var subscriptionStatus = emptyList<org.json.JSONObject>()
     private var refreshingSubscriptions = false
     private var refreshResult = ""
@@ -156,6 +158,8 @@ class SettingsActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        shareDialog?.dismiss()
+        shareDialog = null
         worker.shutdown()
         super.onDestroy()
     }
@@ -530,6 +534,8 @@ class SettingsActivity : ThemedActivity() {
             AlertDialog.Builder(this).setMessage(R.string.sub_share_relink).setPositiveButton(android.R.string.ok, null).showStyled()
             return
         }
+        if (preparingShare) return
+        preparingShare = true
         val previous = settings.routesConfig
         worker.execute {
             val share = try {
@@ -537,6 +543,7 @@ class SettingsActivity : ThemedActivity() {
                 Subscriptions.parseShare(Native.json(Native.shareSubscription(request.toString().toByteArray(Charsets.UTF_8))))
             } catch (_: Throwable) { null }
             runOnUiThread {
+                preparingShare = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (share == null) {
                     Toast.makeText(this, R.string.sub_share_failed, Toast.LENGTH_LONG).show()
@@ -570,14 +577,15 @@ class SettingsActivity : ThemedActivity() {
                 }
             })
         }
-        AlertDialog.Builder(this)
+        shareDialog?.dismiss()
+        shareDialog = AlertDialog.Builder(this)
             .setTitle(R.string.sub_share)
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton(R.string.close, null)
             .setPositiveButton(R.string.sub_share_send) { _, _ ->
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share.invite)
                 try { startActivity(Intent.createChooser(send, getString(R.string.sub_share))) } catch (_: Exception) {}
-            }.showStyled()
+            }.showStyled().also { it.setOnDismissListener { if (shareDialog === it) shareDialog = null } }
     }
 
     private fun removeSubscription(id: String) {
