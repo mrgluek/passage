@@ -4,7 +4,11 @@ import (
 	"context"
 	"os"
 	"syscall"
+	"time"
 )
+
+// helperTermGrace is how long a helper gets to exit after SIGTERM.
+const helperTermGrace = 2 * time.Second
 
 // startHelper runs a helper until ctx ends; the channel closes when it exits.
 //
@@ -39,7 +43,13 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	go func() {
 		select {
 		case <-ctx.Done():
-			syscall.Kill(pid, syscall.SIGKILL)
+			// SIGTERM lets the helper close its connection; SIGKILL if it is still there.
+			syscall.Kill(pid, syscall.SIGTERM)
+			select {
+			case <-done:
+			case <-time.After(helperTermGrace):
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
 		case <-done:
 		}
 	}()

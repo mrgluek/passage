@@ -52,4 +52,6 @@ func defaultRoutes() ([]networkRoute, error) {
 	return routes, nil
 }
 
-func networkResolvers([]networkRoute) []string { return sysdns.Resolvers() }
+func networkResolvers([]networkRoute) (all, virtualOnly []string) {
+	return sysdns.ResolversSplit(func(name string) bool { return !physicalInterfaceName(name) })
+}

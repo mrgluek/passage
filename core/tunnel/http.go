@@ -144,6 +144,11 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 	resp, err := httpRequest(trace, c.httpClient, c.params.Endpoint, token, nil)
 	if err != nil {
 		cancel()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, errHTTPFailed) {
+			err = failed(errHTTPFailed, ctx.Err())
+		} else if ctx.Err() != nil {
+			err = ctx.Err() // cancelled by the caller: not a network failure
+		}
 		return nil, err
 	}
 	local, bridge := net.Pipe()
@@ -220,15 +225,28 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 	case <-s.ready:
 		if !stop() { // the deadline cancelled the session just now
 			s.fail(ctx.Err())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, failed(errHTTPFailed, ctx.Err())
+			}
 			return nil, ctx.Err()
 		}
 		return s, nil
 	case <-s.done:
 		cancel()
+		// The deadline or a cancel ends the session too: it wins over "refused".
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errHTTPFailed, ctx.Err())
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errHTTPEnded
 	case <-ctx.Done():
 		s.fail(ctx.Err())
 		cancel()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errHTTPFailed, ctx.Err())
+		}
 		return nil, ctx.Err()
 	}
 }

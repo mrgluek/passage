@@ -14,8 +14,15 @@ import (
 // comes from /run/systemd/resolve/resolv.conf. Loopback entries are skipped:
 // a local stub can't forward to the tunnel zone any better than its upstreams.
 func Resolvers() []string {
-	if out := adapterResolvers(); out != nil {
-		return out
+	all, _ := ResolversSplit(nil)
+	return all
+}
+
+// ResolversSplit is Resolvers plus the servers that only adapters named by
+// virtual have (Windows only; elsewhere that list is empty).
+func ResolversSplit(virtual func(name string) bool) (all, virtualOnly []string) {
+	if out, only := adapterResolvers(virtual); out != nil {
+		return out, only
 	}
 	for _, path := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
 		f, err := os.Open(path)
@@ -37,8 +44,8 @@ func Resolvers() []string {
 		}
 		f.Close()
 		if len(out) > 0 {
-			return out
+			return out, nil
 		}
 	}
-	return nil
+	return nil, nil
 }

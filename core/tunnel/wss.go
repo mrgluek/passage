@@ -182,6 +182,10 @@ func (c *WSSClient) DialContext(ctx context.Context, network, target string) (ne
 			}
 		}
 		if handshake.Err() != nil {
+			var timeout *routeFailure
+			if errors.Is(handshake.Err(), context.DeadlineExceeded) && errors.As(err, &timeout) {
+				return nil, err // keeps the stage of a handshake that timed out
+			}
 			return nil, handshake.Err()
 		}
 		if !errors.Is(err, errWSSBusy) || attempt == 2 {
@@ -290,6 +294,9 @@ func (c *WSSClient) dialWSSSession(ctx context.Context) (*wssSession, error) {
 		if response != nil && response.Body != nil {
 			response.Body.Close()
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errWSSFailed, ctx.Err())
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -321,6 +328,9 @@ func (c *WSSClient) dialWSSSession(ctx context.Context) (*wssSession, error) {
 		return nil, errors.New("WSS session refused")
 	case <-ctx.Done():
 		s.fail(ctx.Err())
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errWSSFailed, ctx.Err())
+		}
 		return nil, ctx.Err()
 	}
 }

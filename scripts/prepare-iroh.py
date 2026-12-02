@@ -18,8 +18,8 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-REV = "9bcf26b06f4e39faa869d518886b2434e5f95340"
-DIGEST = "8ce534142bf87bee7ece22f58d6a4dc4f3c88ab6a9d1b4df686f74cf18ea5740"
+REV = "f82b67aa19b2afad0be02eb91a441d4867dbc722"
+DIGEST = "2c207355486b64130097fc215c32106eabd6ef7cb5e12bd7cdf130b57b19e169"
 IROH = "0.35.0"
 # The version line `passage-iroh --version` prints after the program name. The
 # apps read it and compare it with their own copy of this file.
@@ -49,8 +49,6 @@ def prepare(work):
         raise SystemExit("helper source checksum mismatch")
     with tarfile.open(archive) as source: source.extractall(work, filter="data")
     source = work / ("dumbpipe-over-chatmail-" + REV)
-    # Shorter idle limit for pooled connections (--mux-idle-timeout, default 10 s), as in the upstream change.
-    subprocess.run(["git", "apply", "-p1", str(ROOT / "scripts/iroh-mux-idle.patch")], cwd=source, check=True)
     manifest = source / "Cargo.toml"
     package = re.search(r'^version = "([^"]+)"', manifest.read_text(), re.M).group(1)
     expected = "%s (%s), iroh %s, patches " % (package, REV[:7], IROH)
@@ -108,7 +106,7 @@ def prepare(work):
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v5 16384 " + LABEL
+    expected = REV + " relay-only-v6 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")

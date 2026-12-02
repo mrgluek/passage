@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.14
+
+- Desktop: a change of only the address on the same interface and gateway no
+  longer restarts the router. On Windows the same holds for a change of only
+  the DNS servers of virtual adapters (when a physical adapter has DNS
+  servers). The router rechecks routes at once and keeps its counters. A new
+  interface, gateway or DNS server of a physical adapter still restarts it.
+- Desktop: on every network change the log names which part changed (DNS,
+  interface, gateway or address, by name only) and whether the router
+  restarted.
+- macOS: the menu bar tooltip is always "Passage" and is set once; the status
+  text ("Passage: working", the route line) is the first, disabled line of the
+  menu, refreshed when the menu opens and when the status changes. This ends
+  the stale tooltip that stuck after the window had been opened.
+- Route errors in logs and reports tell the failure apart: name lookup,
+  connection, TLS (with the alert name, a certificate problem, a non-TLS
+  answer or a handshake timeout), timeout, and a server refusal with its HTTP
+  status, for both the WSS and the HTTP route. They never contain addresses.
+- The iroh route uses the transport helper 0.41.1: a dead pooled connection is
+  noticed by the helper's own keepalive (3 s on desktop, 5 s on Android)
+  instead of a patched idle limit, and the pool no longer has an upper size.
+- On Linux, macOS and Android the helper is stopped with SIGTERM first (and
+  killed if it has not exited in 2 seconds), so it closes its connection
+  cleanly. On Windows it is still ended at once.
+- The soar route uses soar v0.2.6: queries on slow resolvers wait long enough
+  for their answers instead of expiring first, and a path that answers late
+  is kept instead of being dropped as dead. It works with servers on v0.2.4.
+- README, Windows: a note that some antivirus engines may flag `passage.exe`,
+  how to verify the download and how to report a false positive.
+- Windows: some antivirus engines, for example Microsoft Defender
+  (`Trojan:Win32/Wacatac.C!ml`, a machine-learning heuristic), may flag
+  `passage.exe` because it is new and unsigned. Check the download against
+  `SHA256SUMS`, `SHA256SUMS.sig` and the build attestation (README, "Verify
+  downloads"). To report a false positive, use the Microsoft Security
+  Intelligence file submission page and open an issue with the detection name.
+
 ## 0.9.13
 
 - Android: the network test in a report gets up to a minute, like on desktop.

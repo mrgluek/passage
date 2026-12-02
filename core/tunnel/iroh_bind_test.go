@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +96,27 @@ func TestStartIrohStopsWhenCancelled(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(work, "iroh-*")); len(left) != 0 {
 		t.Fatalf("directories left: %v", left)
+	}
+}
+
+// The helper gets --keepalive for this platform.
+func TestStartIrohPassesKeepalive(t *testing.T) {
+	work := t.TempDir()
+	args := filepath.Join(work, "args")
+	helper := fakeHelper(t, `echo "$@" > `+args+`
+exec sleep 30`)
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	var got string
+	for i := 0; i < 100 && got == ""; i++ {
+		b, _ := os.ReadFile(args)
+		got = string(b)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if want := " --keepalive " + irohKeepalive(runtime.GOOS) + " "; !strings.Contains(got, want) {
+		t.Fatalf("helper arguments %q do not contain %q", got, want)
 	}
 }

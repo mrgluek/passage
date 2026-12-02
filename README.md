@@ -173,6 +173,17 @@ program first. When a route that needs the helper `passage-iroh` is used for
 the first time, Windows Firewall may ask whether to allow it. The helper only
 makes outgoing connections, so you can choose Cancel; Passage works either way.
 
+Some antivirus engines may flag `passage.exe`. Microsoft Defender has reported
+it as `Trojan:Win32/Wacatac.C!ml`, a machine-learning heuristic that reacts to
+new, unsigned programs; it is not a match with known malware. To check your
+download, compare its SHA-256 with `SHA256SUMS`, verify `SHA256SUMS.sig` and
+the build attestation as described in
+[Verify downloads](#verify-downloads). If Defender
+removes the file, you can report the false positive at
+<https://www.microsoft.com/wdsi/filesubmission> (choose "Software developer"),
+and tell us in an [issue](https://github.com/mrgluek/passage/issues) with the
+version and the detection name.
+
 With [Scoop](https://scoop.sh), install or update with
 `scoop install https://passage.gluek.info/scoop/passage.json` and
 `scoop update passage`. Quit Passage from its notification area icon before

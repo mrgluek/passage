@@ -22,7 +22,7 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	cmd.Dir = dir
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	cmd.WaitDelay = helperWaitDelay // a child holding the pipes must not hang Wait
+	cmd.WaitDelay = helperTermGrace + helperWaitDelay // the group kill at the end of the grace comes first; a child holding the pipes must not hang Wait
 	prepareHelper(cmd)
 	helpersMu.Lock()
 	defer helpersMu.Unlock()
@@ -42,16 +42,57 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	return done, nil
 }
 
-// KillHelpers kills every helper still running, without waiting for the
-// owners to stop them. A program that is about to exit calls it so that no
-// helper outlives it.
+// KillHelpers stops every helper still running: SIGTERM first (the helper
+// closes its connection), SIGKILL for any that is still there after
+// helperTermGrace. A program that is about to exit calls it so that no helper
+// outlives it.
 func KillHelpers() {
 	helpersMu.Lock()
-	defer helpersMu.Unlock()
+	var stopping []*exec.Cmd
 	for cmd := range helpers {
-		killHelper(cmd)
+		stopping = append(stopping, cmd)
+	}
+	helpersMu.Unlock()
+	for _, cmd := range stopping {
+		termHelper(cmd)
+	}
+	for end := time.Now().Add(helperTermGrace); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		running := false
+		for _, cmd := range stopping {
+			running = running || helperRunning(cmd)
+		}
+		if !running {
+			return
+		}
+	}
+	for _, cmd := range stopping {
+		if helperRunning(cmd) {
+			killHelper(cmd)
+		}
 	}
 }
 
-// helperWaitDelay bounds how long Wait lingers on the helper's pipes after it is killed.
-const helperWaitDelay = 2 * time.Second
+// helperRunning is whether the helper has not been reaped yet.
+func helperRunning(cmd *exec.Cmd) bool {
+	helpersMu.Lock()
+	defer helpersMu.Unlock()
+	_, ok := helpers[cmd]
+	return ok
+}
+
+// stopHelper asks the helper to end and kills it if it is still running after
+// helperTermGrace.
+func stopHelper(cmd *exec.Cmd) {
+	termHelper(cmd)
+	time.AfterFunc(helperTermGrace, func() {
+		if helperRunning(cmd) {
+			killHelper(cmd)
+		}
+	})
+}
+
+// helperTermGrace is how long a helper gets to exit after SIGTERM (a variable for tests).
+var helperTermGrace = 2 * time.Second
+
+// helperWaitDelay bounds how long Wait lingers on the helper's pipes after it is killed (a variable for tests).
+var helperWaitDelay = 2 * time.Second

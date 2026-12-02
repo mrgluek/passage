@@ -247,6 +247,10 @@ func (t *Tunnel) logOther(now time.Time) {
 
 // otherOutcomeOf maps a failed dial to refused or failed.
 func otherOutcomeOf(err error) otherOutcome {
+	var route *routeFailure
+	if errors.As(err, &route) {
+		return otherFailed // the route's own failure, not an answer from the destination
+	}
 	if errors.Is(err, errDestinationRefused) || errors.Is(err, syscall.ECONNREFUSED) {
 		return otherRefused
 	}
@@ -277,7 +281,10 @@ func logErr(g *group, addr string, err error) string {
 		return err.Error()
 	}
 	var ne net.Error
+	var route *routeFailure
 	switch {
+	case errors.As(err, &route):
+		return route.Error() // the route's failure, not the destination's; carries no address
 	case errors.Is(err, errDestinationRefused) || errors.Is(err, syscall.ECONNREFUSED):
 		return "connection refused"
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):

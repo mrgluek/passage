@@ -215,9 +215,10 @@ func TestSiteStallAfterTheFirstReplyMarksTheWay(t *testing.T) {
 	c.Write([]byte("GET / first"))
 	io.ReadFull(c, make([]byte, 3000))
 	c.Write(make([]byte, 200)) // a second request that never gets an answer
-	waitFor(t, func() bool { return tt.sites.match("example.org").badUntil(RouteDirect).After(time.Now()) })
-	if stallLines(tt) != 1 {
-		t.Fatal("no stall line")
+	// The way is marked bad before the line is logged: wait for the line.
+	waitFor(t, func() bool { return stallLines(tt) == 1 })
+	if !tt.sites.match("example.org").badUntil(RouteDirect).After(time.Now()) {
+		t.Fatal("the way was not marked")
 	}
 	for _, e := range tt.log.last(50) {
 		if strings.Contains(e.Msg, "stalled on") && !strings.Contains(e.Msg, "site #1 (smart) stalled on direct after 2 KB") {

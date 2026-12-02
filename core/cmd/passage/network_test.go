@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,7 +54,7 @@ func TestNetworkChangeDebounceRecordedEvents(t *testing.T) {
 		{30, "reconnect settled", dns, []networkRoute{base}, true},
 	}
 	start := time.Unix(1000, 0)
-	n := networkChange{current: networkStateFor(dns, []networkRoute{base}).key()}
+	n := newNetworkChange(networkStateFor(dns, []networkRoute{base}))
 	for _, event := range events {
 		if got := n.observe(networkStateFor(event.dns, event.routes).key(), start.Add(time.Duration(event.second)*time.Second)); got != event.restart {
 			t.Fatalf("%s at %ds: restart %v, want %v", event.name, event.second, got, event.restart)
@@ -106,13 +107,13 @@ func TestNetworkReaderFallbackRecordedRoutes(t *testing.T) {
 			dns := []string{"a.example.org:53"}
 			read := func() (networkState, bool) {
 				return readNetworkWith(func() ([]networkRoute, error) { return tc.routes, tc.err },
-					func([]networkRoute) []string { return nil }, func() []string { return dns })
+					func([]networkRoute) ([]string, []string) { return nil, nil }, func() []string { return dns })
 			}
 			state, ok := read()
 			if ok != (tc.err == nil) || !slices.Equal(state.dns, dns) {
 				t.Fatalf("state %+v, ok %v", state, ok)
 			}
-			n := networkChange{current: state.key()}
+			n := newNetworkChange(state)
 			now := time.Unix(1000, 0)
 			dns = []string{"b.example.org:53"}
 			state, ok = read()
@@ -125,7 +126,7 @@ func TestNetworkReaderFallbackRecordedRoutes(t *testing.T) {
 
 func TestFailedNetworkReadKeepsPathAndComparesDNS(t *testing.T) {
 	dns := []string{"a.example.org:53"}
-	n := networkChange{current: networkStateFor(dns, []networkRoute{{name: "Ethernet", index: 1}}).key()}
+	n := newNetworkChange(networkStateFor(dns, []networkRoute{{name: "Ethernet", index: 1}}))
 	now := time.Unix(1000, 0)
 	state := networkState{dns: dns}
 	if n.observeState(state, false, now) || n.observeState(state, false, now.Add(networkSettle)) {
@@ -142,7 +143,7 @@ func TestNetworkIncludesVPNResolvers(t *testing.T) {
 	dns := []string{"a.example.org:53"}
 	read := func() networkState {
 		state, ok := readNetworkWith(func() ([]networkRoute, error) { return routes, nil },
-			func([]networkRoute) []string { return dns }, func() []string { t.Fatal("unexpected fallback"); return nil })
+			func([]networkRoute) ([]string, []string) { return dns, nil }, func() []string { t.Fatal("unexpected fallback"); return nil })
 		if !ok {
 			t.Fatal("route read failed")
 		}
@@ -201,7 +202,7 @@ func TestNoNetworkStateDoesNotRestart(t *testing.T) {
 	route := networkRoute{name: "Ethernet", index: 1, gateway: "gateway-a", address: "address-a", metric: 10}
 	running := networkStateFor([]string{"a.example.org:53"}, []networkRoute{route})
 	start := time.Unix(1000, 0)
-	change := networkChange{current: running.key()}
+	change := newNetworkChange(running)
 	for i := range 10 {
 		if change.observeState(networkState{}, true, start.Add(time.Duration(i)*2*time.Second)) {
 			t.Fatalf("restart on a state without a network at second %d", i*2)
@@ -224,5 +225,116 @@ func TestNoNetworkStateDoesNotRestart(t *testing.T) {
 	}
 	if restarts != 1 {
 		t.Fatalf("%d restarts after a different network returned, want 1", restarts)
+	}
+}
+
+// fakeNetwork is a state source for the change tests.
+type fakeNetwork struct {
+	dns, virtual []string
+	routes       []networkRoute
+}
+
+func (f fakeNetwork) read() networkState {
+	state, _ := readNetworkWith(func() ([]networkRoute, error) { return f.routes, nil },
+		func([]networkRoute) ([]string, []string) { return f.dns, f.virtual }, func() []string { return nil })
+	return state
+}
+
+// settle feeds state until it holds for networkSettle and returns the action.
+func settle(n *networkChange, state networkState, at *time.Time) netAction {
+	n.observeAction(state, true, *at)
+	*at = at.Add(networkSettle)
+	return n.observeAction(state, true, *at)
+}
+
+func TestNetworkChangeActions(t *testing.T) {
+	base := fakeNetwork{
+		dns:     []string{"a.example.org:53", "v.example.org:53"},
+		virtual: []string{"v.example.org:53"},
+		routes: []networkRoute{
+			{name: "Ethernet", index: 1, gateway: "gw-a", address: "addr-a", metric: 10},
+			{name: "Ethernet", index: 1, gateway: "gw6-a", address: "addr6-a/64", metric: 10, ipv6: true},
+		},
+	}
+	with := func(edit func(*fakeNetwork)) fakeNetwork {
+		f := base
+		f.dns, f.virtual = slices.Clone(base.dns), slices.Clone(base.virtual)
+		f.routes = slices.Clone(base.routes)
+		edit(&f)
+		return f
+	}
+	for _, tc := range []struct {
+		name  string
+		to    fakeNetwork
+		want  netAction
+		parts string
+	}{
+		{"same state", base, netNone, ""},
+		{"virtual adapter DNS", with(func(f *fakeNetwork) {
+			f.dns = []string{"a.example.org:53", "w.example.org:53"}
+			f.virtual = []string{"w.example.org:53"}
+		}), netSoft, "dns (virtual adapters)"},
+		{"physical DNS", with(func(f *fakeNetwork) { f.dns = []string{"b.example.org:53", "v.example.org:53"} }), netRestart, "dns"},
+		{"address v4", with(func(f *fakeNetwork) { f.routes[0].address = "addr-b" }), netSoft, "address v4"},
+		{"address v6", with(func(f *fakeNetwork) { f.routes[1].address = "addr6-b/64" }), netSoft, "address v6"},
+		{"gateway", with(func(f *fakeNetwork) { f.routes[0].gateway = "gw-b" }), netRestart, "gateway v4"},
+		{"interface", with(func(f *fakeNetwork) { f.routes[1].index = 2 }), netRestart, "interface v6"},
+		{"address and gateway", with(func(f *fakeNetwork) { f.routes[0].address, f.routes[0].gateway = "addr-b", "gw-b" }), netRestart, "gateway v4"},
+		{"family lost", with(func(f *fakeNetwork) { f.routes = f.routes[:1] }), netRestart, "interface v6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newNetworkChange(base.read())
+			at := time.Unix(1000, 0)
+			if got := settle(&n, tc.to.read(), &at); got != tc.want {
+				t.Fatalf("action %v, want %v", got, tc.want)
+			}
+			if got := strings.Join(n.parts, ", "); tc.want != netNone && !strings.Contains(got, tc.parts) {
+				t.Fatalf("parts %q, want %q", got, tc.parts)
+			}
+			if tc.want == netSoft {
+				// The soft state is the new baseline: the same state is quiet.
+				if got := settle(&n, tc.to.read(), &at); got != netNone {
+					t.Fatalf("second pass: action %v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestNetworkChangeNamesNoValues(t *testing.T) {
+	old := fakeNetwork{dns: []string{"a.example.org:53"}, routes: []networkRoute{{name: "Ethernet", index: 1, gateway: "gw-secret", address: "addr-secret"}}}
+	now := old
+	now.routes = []networkRoute{{name: "Ethernet", index: 1, gateway: "gw-new", address: "addr-new"}}
+	n := newNetworkChange(old.read())
+	at := time.Unix(1000, 0)
+	settle(&n, now.read(), &at)
+	got := strings.Join(n.parts, ", ")
+	if got != "gateway v4" || strings.Contains(got, "secret") || strings.Contains(got, "new") {
+		t.Fatalf("parts %q", got)
+	}
+}
+
+func TestNetworkChangeLine(t *testing.T) {
+	old := fakeNetwork{dns: []string{"a.example.org:53"}, routes: []networkRoute{{name: "Ethernet", index: 1, gateway: "gw-a", address: "addr-a"}}}
+	now := old
+	now.routes = []networkRoute{{name: "Ethernet", index: 1, gateway: "gw-b", address: "addr-b"}}
+	now.dns = []string{"b.example.org:53"}
+	n := newNetworkChange(old.read())
+	at := time.Unix(1000, 0)
+	action := settle(&n, now.read(), &at)
+	if got := networkChangeLine(action, n.parts); got != "network change: dns, gateway v4" {
+		t.Fatalf("line %q", got)
+	}
+	if got := networkChangeLine(netSoft, []string{"address v4"}); got != "network change: address v4; no restart" {
+		t.Fatalf("line %q", got)
+	}
+}
+
+// When every resolver belongs to a virtual adapter, a change of them is not soft.
+func TestNetworkChangeOfOnlyVirtualResolversRestarts(t *testing.T) {
+	old := networkState{dns: []string{"v.example.org:53"}, virtualDNS: []string{"v.example.org:53"}}
+	now := networkState{dns: []string{"w.example.org:53"}, virtualDNS: []string{"w.example.org:53"}}
+	if got, parts := classifyNetwork(old, now); got != netRestart || strings.Join(parts, ",") != "dns" {
+		t.Fatalf("action %v parts %v", got, parts)
 	}
 }
