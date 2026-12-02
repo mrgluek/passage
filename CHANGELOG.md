@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.15
+
+- A stuck upload is now noticed: when the data a route has sent stops being
+  accepted, the connection is closed and the route is judged by it, instead of
+  hanging. The log line for it also shows the send queue size. On Windows the
+  queue cannot be read, so that field is absent.
+- Routes that answer "network unreachable" for IPv6 are not sent IPv6
+  destinations for 30 minutes; IPv4 and the other routes are not affected.
+- The report shows the number of subscriptions (`subscription_count`).
+- The main screen shows a hint when no subscription is set.
+- Share subscription: the subscription screen has copy, QR code and the share
+  sheet for the invite you added. It works for subscriptions added from 0.9.15
+  on; for older ones the app asks you to paste the link once.
+
 ## 0.9.14
 
 - Desktop: a change of only the address on the same interface and gateway no
