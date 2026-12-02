@@ -11,7 +11,7 @@
   interface, gateway or address, by name only) and whether the router
   restarted.
 - macOS: the menu bar tooltip is always "Passage" and is set once; the status
-  text ("Passage: works", the route line) is the first, disabled line of the
+  text ("Passage: working", the route line) is the first, disabled line of the
   menu, refreshed when the menu opens and when the status changes. This ends
   the stale tooltip that stuck after the window had been opened.
 - Route errors in logs and reports tell the failure apart: name lookup,

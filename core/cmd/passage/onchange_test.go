@@ -48,24 +48,24 @@ func TestTrayTextsSetTooltipOnceAndKeepStatusCurrent(t *testing.T) {
 		setTitle:   func(s string) { titles = append(titles, s) },
 	}
 	for i := 0; i < 200; i++ {
-		x.apply("Passage: works\nTg: via a")
+		x.apply("Passage: working\nTg: via a")
 	}
-	x.apply("Passage: works\nTg: via b")
+	x.apply("Passage: working\nTg: via b")
 	for i := 0; i < 200; i++ {
-		x.apply("Passage: works\nTg: via b")
+		x.apply("Passage: working\nTg: via b")
 	}
 	if len(tips) != 1 || tips[0] != "Passage" {
 		t.Fatalf("tooltip calls = %q", tips)
 	}
-	if want := []string{"Passage: works / Tg: via a", "Passage: works / Tg: via b"}; !slices.Equal(status, want) {
+	if want := []string{"Passage: working / Tg: via a", "Passage: working / Tg: via b"}; !slices.Equal(status, want) {
 		t.Fatalf("status line calls = %q, want %q", status, want)
 	}
-	if want := []string{"Passage: works"}; !slices.Equal(titles, want) {
+	if want := []string{"Passage: working"}; !slices.Equal(titles, want) {
 		t.Fatalf("title calls = %q, want %q", titles, want)
 	}
 	// A rebuilt menu has a new item: the line is set again.
 	x.menuRebuilt()
-	x.apply("Passage: works\nTg: via b")
+	x.apply("Passage: working\nTg: via b")
 	if len(status) != 3 || len(tips) != 1 {
 		t.Fatalf("after a rebuild: status %q, tooltip %q", status, tips)
 	}

@@ -74,9 +74,11 @@ func TestStartHelperCancelSendsSIGTERM(t *testing.T) {
 // A helper that ignores SIGTERM is killed, with its child, when the grace
 // period is over: before os/exec's own WaitDelay would kill the leader alone.
 func TestStartHelperCancelKillsAfterGrace(t *testing.T) {
-	old := helperTermGrace
-	helperTermGrace = 300 * time.Millisecond
-	defer func() { helperTermGrace = old }()
+	oldGrace, oldDelay := helperTermGrace, helperWaitDelay
+	// os/exec's own wait limit (grace + delay) is far below the production 2 s
+	// here, and still above the grace kill: the group kill must come first.
+	helperTermGrace, helperWaitDelay = 300*time.Millisecond, 100*time.Millisecond
+	defer func() { helperTermGrace, helperWaitDelay = oldGrace, oldDelay }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
@@ -108,5 +110,24 @@ func TestKillHelpersSendsSIGTERM(t *testing.T) {
 	waitDone(t, done, time.Second)
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("the helper did not get SIGTERM")
+	}
+}
+
+// A version check that hangs is ended with its whole group, not only the shell.
+func TestRunHelperVersionKillsTheGroupOnTimeout(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	helper := fakeHelper(t, "trap '' TERM\nsleep 60 &\necho $! > "+pidFile+"\nwait")
+	began := time.Now()
+	runHelperVersion(context.Background(), helper, 300*time.Millisecond)
+	if took := time.Since(began); took > 1500*time.Millisecond {
+		t.Fatalf("took %v", took)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if child == 0 || !waitGone(child) {
+		t.Fatalf("the version check's child %d outlived it", child)
 	}
 }

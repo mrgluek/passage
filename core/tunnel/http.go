@@ -146,6 +146,8 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 		cancel()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, errHTTPFailed) {
 			err = failed(errHTTPFailed, ctx.Err())
+		} else if ctx.Err() != nil {
+			err = ctx.Err() // cancelled by the caller: not a network failure
 		}
 		return nil, err
 	}
@@ -231,6 +233,13 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 		return s, nil
 	case <-s.done:
 		cancel()
+		// The deadline or a cancel ends the session too: it wins over "refused".
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, failed(errHTTPFailed, ctx.Err())
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errHTTPEnded
 	case <-ctx.Done():
 		s.fail(ctx.Err())

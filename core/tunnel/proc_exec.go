@@ -94,5 +94,5 @@ func stopHelper(cmd *exec.Cmd) {
 // helperTermGrace is how long a helper gets to exit after SIGTERM (a variable for tests).
 var helperTermGrace = 2 * time.Second
 
-// helperWaitDelay bounds how long Wait lingers on the helper's pipes after it is killed.
-const helperWaitDelay = 2 * time.Second
+// helperWaitDelay bounds how long Wait lingers on the helper's pipes after it is killed (a variable for tests).
+var helperWaitDelay = 2 * time.Second

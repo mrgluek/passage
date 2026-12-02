@@ -15,6 +15,8 @@ func runHelperVersion(parent context.Context, path string, timeout time.Duration
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.WaitDelay = helperWaitDelay
 	prepareHelper(cmd)
+	// A version check needs no goodbye: end its whole group at once.
+	cmd.Cancel = func() error { killHelper(cmd); return nil }
 	out, err := cmd.Output()
 	return string(out), err
 }

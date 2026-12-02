@@ -183,7 +183,7 @@ func (c *WSSClient) DialContext(ctx context.Context, network, target string) (ne
 		}
 		if handshake.Err() != nil {
 			var timeout *routeFailure
-			if errors.As(err, &timeout) {
+			if errors.Is(handshake.Err(), context.DeadlineExceeded) && errors.As(err, &timeout) {
 				return nil, err // keeps the stage of a handshake that timed out
 			}
 			return nil, handshake.Err()

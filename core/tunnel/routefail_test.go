@@ -338,3 +338,55 @@ func TestRouteFailureIsNotADestinationAnswer(t *testing.T) {
 		t.Errorf("a destination refusal became %v", got)
 	}
 }
+
+// A caller's cancel is context.Canceled, not a network failure, in both routes.
+func TestDialContextCancelStaysCanceled(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	for _, httpRoute := range []bool{false, true} {
+		endpoint := "wss://" + silent.Addr().String() + "/p"
+		if httpRoute {
+			endpoint = "https://" + silent.Addr().String() + "/p"
+		}
+		c := stageClient(t, endpoint, httpRoute)
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(200*time.Millisecond, cancel)
+		_, err := c.DialContext(ctx, "tcp", "target.example.org:443")
+		if !errors.Is(err, context.Canceled) || stageOf(err) != "" {
+			t.Fatalf("http=%v: %v", httpRoute, err)
+		}
+	}
+}
+
+// An HTTP exit that answers 200 and then stalls is a timeout, every time: the
+// ended session must not win against the expired deadline.
+func TestHTTPStallAfter200IsATimeout(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	for i := 0; i < 20; i++ {
+		c := stageClient(t, "https://"+strings.TrimPrefix(srv.URL, "https://")+"/p", true)
+		c.httpClient.Transport.(*http.Transport).TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		_, err := c.openHTTPSession(ctx)
+		cancel()
+		if stageOf(err) != "timeout" || !errors.Is(err, errHTTPFailed) {
+			t.Fatalf("round %d: %v", i, err)
+		}
+	}
+}
