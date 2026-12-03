@@ -337,6 +337,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 			sub.RouteIDs = slices.Clone(old.RouteIDs)
 		} else {
 			sub.Revision, sub.RouteIDs, sub.Schema = old.Revision, slices.Clone(old.RouteIDs), old.Schema
+			sub.Collided = slices.Clone(old.Collided)
 			sub.LastOK, sub.LastTry, sub.LastError = old.LastOK, old.LastTry, old.LastError
 			sub.SourceStats = old.SourceStats
 			if sub.Invite == "" {

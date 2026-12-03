@@ -410,6 +410,42 @@ func TestOlderSeedKeepsNewerSubscription(t *testing.T) {
 
 func TestOlderSeedDoesNotTouchOtherSubscription(t *testing.T) {
 	s, key, b := subFixture(t)
+	seedFor := func(sub Subscription, rev uint64, route string) []byte {
+		t.Helper()
+		x := b
+		x.Sub, x.Revision, x.Routes = mustHex(t, sub.ID), rev, []links.Route{subRoute(route)}
+		seed, err := links.SealSubFile(x, x.Sub, sub.ReadKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seed
+	}
+	other := s
+	other.ID = hex.EncodeToString(bytes.Repeat([]byte{9}, 16))
+	cfg, err := SubscribeLink(Config{}, subInvite(t, s, key, seedFor(s, 2, "a-full")), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = SubscribeLink(cfg.Config, subInvite(t, other, key, seedFor(other, 1, "b-one")), false)
+	if err != nil || len(cfg.Config.Subscriptions) != 2 {
+		t.Fatalf("other subscription: %v", err)
+	}
+	before := cfg.Config.Subscriptions[1]
+	r, err := SubscribeLink(cfg.Config, subInvite(t, s, key, seedFor(s, 1, "a-boot")), false)
+	if err != nil {
+		t.Fatalf("older seed for the first subscription: %v", err)
+	}
+	a, b2 := r.Config.Subscriptions[0], r.Config.Subscriptions[1]
+	if a.Revision != 2 || !slices.Equal(a.RouteIDs, []string{"a-full"}) || !slices.Equal(r.IDs, []string{"a-full"}) {
+		t.Fatalf("first subscription went back: revision %d routes %v", a.Revision, a.RouteIDs)
+	}
+	if !reflect.DeepEqual(b2, before) {
+		t.Fatalf("other subscription changed: %+v", b2)
+	}
+}
+
+func TestOlderSeedKeepsCollidedRoutes(t *testing.T) {
+	s, key, b := subFixture(t)
 	full := b
 	full.Revision = 2
 	seed, _ := links.SealSubFile(full, full.Sub, s.ReadKey, key)
@@ -417,19 +453,26 @@ func TestOlderSeedDoesNotTouchOtherSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := s
-	other.ID = hex.EncodeToString(bytes.Repeat([]byte{9}, 16))
-	ob := b
-	ob.Sub, ob.Revision, ob.Routes = bytes.Repeat([]byte{9}, 16), 1, []links.Route{subRoute("other")}
-	oseed, err := links.SealSubFile(ob, ob.Sub, other.ReadKey, key)
+	cfg.Config.Subscriptions[0].Collided = []links.Route{subRoute("held")}
+	cfg.Config.Subscriptions[0].LastError = "collision"
+	old := b
+	old.Revision = 1
+	oldSeed, _ := links.SealSubFile(old, old.Sub, s.ReadKey, key)
+	r, err := SubscribeLink(cfg.Config, subInvite(t, s, key, oldSeed), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := SubscribeLink(cfg.Config, subInvite(t, other, key, oseed), false)
-	if err != nil || len(r.Config.Subscriptions) != 2 {
-		t.Fatalf("other subscription: %v", err)
+	got := r.Config.Subscriptions[0]
+	if len(got.Collided) != 1 || got.Collided[0].ID != "held" || got.LastError != "collision" {
+		t.Fatalf("collided routes lost: %v %q", got.Collided, got.LastError)
 	}
-	if r.Config.Subscriptions[0].Revision != 2 || r.Config.Subscriptions[1].Revision != 1 || !slices.Equal(r.IDs, []string{"other"}) {
-		t.Fatalf("revisions %d %d ids %v", r.Config.Subscriptions[0].Revision, r.Config.Subscriptions[1].Revision, r.IDs)
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return b
 }
