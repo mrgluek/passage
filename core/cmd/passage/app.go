@@ -100,8 +100,12 @@ func newApp(dir, version, iroh, lang string, os platform) *App {
 	a := &App{dir: dir, version: version, iroh: iroh, lang: lang, systemLang: lang, t: table(lang), os: os, changed: func() {},
 		sysProxy: newSystemProxy(), portFree: localPortBindable, wslFn: wslInstalled,
 		downloads: downloadsDir, reveal: runReveal}
-	a.vault = newVault(dir)
+	vlt, keyNote := newVault(dir)
+	a.vault = vlt
 	a.log = openLog(a.path(logName), version)
+	if keyNote != "" {
+		a.log.add("%s", keyNote)
+	}
 	a.stall = &stallGuard{limit: stallLimit, path: a.path(stallName), note: a.log.add}
 	a.event("app start")
 	go tunnel.ReadHelper(iroh) // asks the helper for its version once

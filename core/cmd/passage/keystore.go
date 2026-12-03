@@ -1,8 +1,21 @@
 package main
 
-import "github.com/mrgluek/passage/core/internal/vault"
+import (
+	"fmt"
 
-// newVault opens the sealed files of dir with the key store of this platform.
-func newVault(dir string) *vault.Vault {
-	return vault.New(dir, vault.PortableIn(dir))
+	"github.com/mrgluek/passage/core/internal/vault"
+)
+
+// newVault opens the sealed files of dir with the key store of this install
+// (see keyStores). The returned text, when not empty, is a line for the log:
+// a key moved between stores, or one that could not be.
+func newVault(dir string) (*vault.Vault, string) {
+	use, from := keyStores(dir)
+	note := ""
+	if moved, err := vault.Migrate(use, from...); err != nil {
+		note = fmt.Sprintf("key not moved into the %s store: %v", use.Kind(), err)
+	} else if moved != "" {
+		note = fmt.Sprintf("key moved from the %s store to the %s store", moved, use.Kind())
+	}
+	return vault.New(dir, use), note
 }

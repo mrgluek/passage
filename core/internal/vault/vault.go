@@ -341,3 +341,34 @@ type File struct {
 
 func (f File) Read() ([]byte, error) { return f.V.Read(f.Name) }
 func (f File) Write(b []byte) error  { return f.V.Write(f.Name, b) }
+
+// Migrate makes use the store of this install. When use has no key yet, the
+// key of the first store in from that has one is moved into it (checked, then
+// removed from the old store). When use already has a key, a copy of the same
+// key left in another store is removed, so the key does not stay where the
+// protection of use is not. It returns the kind of the store the key came
+// from, or "". A different key in an old store is left alone.
+func Migrate(use KeyStore, from ...KeyStore) (string, error) {
+	have, err := use.Load()
+	if err != nil && !errors.Is(err, ErrNoKey) {
+		return "", err
+	}
+	for _, old := range from {
+		if errors.Is(err, ErrNoKey) {
+			moved, e := MoveKey(old, use)
+			if e != nil {
+				return "", e
+			}
+			if moved {
+				return old.Kind(), nil
+			}
+			continue
+		}
+		if k, e := old.Load(); e == nil && bytes.Equal(k, have) {
+			if e = old.Remove(); e != nil {
+				return "", e
+			}
+		}
+	}
+	return "", nil
+}

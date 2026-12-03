@@ -205,3 +205,35 @@ func TestPortableFileIsNotText(t *testing.T) {
 		t.Fatalf("size %d", len(b))
 	}
 }
+
+func TestMigrateMovesOrCleans(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	use, old := PortableIn(b), PortableIn(a)
+	// Nothing anywhere: nothing happens.
+	if from, err := Migrate(use, old); from != "" || err != nil {
+		t.Fatalf("empty: %q %v", from, err)
+	}
+	key := bytes.Repeat([]byte{5}, keySize)
+	old.Save(key)
+	if from, err := Migrate(use, old); from != "portable" || err != nil {
+		t.Fatalf("move: %q %v", from, err)
+	}
+	if k, _ := use.Load(); !bytes.Equal(k, key) {
+		t.Fatal("key not moved")
+	}
+	// The same key left behind is removed; a different one is kept.
+	old.Save(key)
+	Migrate(use, old)
+	if _, err := old.Load(); !errors.Is(err, ErrNoKey) {
+		t.Fatal("copy of the key left in the old store")
+	}
+	other := bytes.Repeat([]byte{6}, keySize)
+	old.Save(other)
+	Migrate(use, old)
+	if k, _ := old.Load(); !bytes.Equal(k, other) {
+		t.Fatal("a different key was deleted")
+	}
+	if k, _ := use.Load(); !bytes.Equal(k, key) {
+		t.Fatal("the current key was replaced")
+	}
+}
