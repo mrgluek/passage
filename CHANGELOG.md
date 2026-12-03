@@ -2,6 +2,10 @@
 
 ## 0.9.17
 
+- Opening an invite whose built-in routes are older than the subscription
+  already stored (for example a QR invite opened after the full subscription
+  was fetched) now keeps the newer routes without an error. The invite's name
+  and sources still update.
 - Desktop, Android and `passage-cli`: when an iroh helper starts, leftover
   `iroh-*` folders (a per-run node key and socket) from runs that ended
   without a clean stop are removed, if nothing uses them and they are at least

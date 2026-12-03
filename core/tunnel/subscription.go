@@ -367,7 +367,9 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 		}
 		before := sub.Revision
 		cfg, err = ApplySubFile(cfg, sub, opened.Bundle)
-		if errors.Is(err, links.ErrNotNewer) {
+		// An equal seed changes nothing, and an older one (a boot invite opened
+		// after the full file was fetched) keeps the newer routes.
+		if errors.Is(err, links.ErrNotNewer) || errors.Is(err, links.ErrRollback) {
 			err = nil
 		}
 		if err != nil {
