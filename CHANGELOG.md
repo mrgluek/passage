@@ -2,9 +2,11 @@
 
 ## 0.9.17
 
-- Desktop, Android and `passage-cli`: leftover `iroh-*` folders (a per-run
-  node key and socket) from runs that ended without a clean stop are now
-  removed at the next start, unless a helper still uses them.
+- Desktop, Android and `passage-cli`: when an iroh helper starts, leftover
+  `iroh-*` folders (a per-run node key and socket) from runs that ended
+  without a clean stop are removed, if nothing uses them and they are at least
+  a minute old (five minutes if they have no socket). On Windows a folder that
+  another program holds open is kept.
 
 ## 0.9.16
 
