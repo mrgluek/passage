@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"os"
 	"unsafe"
 
@@ -36,7 +37,8 @@ func (d DPAPI) Load() ([]byte, error) {
 	}
 	var out windows.DataBlob
 	if err = windows.CryptUnprotectData(blob(b), nil, blob(dpapiEntropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return nil, err
+		// Another user, another machine or a restored profile: permanent.
+		return nil, errors.Join(ErrKeyLost, err)
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	key := make([]byte, out.Size)

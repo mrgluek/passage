@@ -54,13 +54,20 @@ func (a *App) openStore(legacyPass bool) {
 	}
 	if legacyPass {
 		// passage.ini is rewritten without the password; the old copy is the rollback.
-		if err := a.writeSecrets(); err != nil {
+		err := a.writeSecrets()
+		if errors.Is(err, vault.ErrKeyLost) {
 			a.storeFailed(err)
-			a.writeSecrets()
+			err = a.writeSecrets()
+		}
+		if err != nil {
+			// Not sealed: the password stays in passage.ini, nothing is lost.
+			a.storeFailed(err)
+			return
 		}
 		if b, err := os.ReadFile(a.path(iniName)); err == nil {
 			_ = os.WriteFile(a.path(iniName)+".migrated", b, 0o600)
 		}
+		a.settings.legacyPass = false
 		a.saveSettings()
 		return
 	}
@@ -82,6 +89,12 @@ func (a *App) openStore(legacyPass bool) {
 
 // storeFailed handles an unreadable sealed file.
 func (a *App) storeFailed(err error) {
+	if errors.Is(err, vault.ErrKeyUnavailable) {
+		// A locked or denied key store: the files are fine, nothing is moved.
+		a.event("private files not opened: key store not available")
+		a.storeBusy = true
+		return
+	}
 	if !errors.Is(err, vault.ErrKeyLost) {
 		a.event("private files: %v", err)
 		return

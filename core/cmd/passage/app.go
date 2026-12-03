@@ -48,7 +48,9 @@ type App struct {
 	dir   string
 	vault *vault.Vault // sealed files; nil in tests that do not need it
 	// storeLost: sealed files could not be opened, the link must be imported again.
-	storeLost  bool
+	storeLost bool
+	// storeBusy: the key store did not answer (locked Keychain); files untouched.
+	storeBusy  bool
 	secretPass string // the password as last sealed
 	version    string
 	iroh       string
@@ -165,6 +167,8 @@ func (a *App) saveSettings() {
 	if err := a.writeSecrets(); err != nil {
 		a.event("proxy password not saved: %v", err)
 	}
+	// A password that could not be sealed stays in passage.ini rather than be lost.
+	a.settings.plainPass = a.settings.legacyPass && a.vault != nil && !a.vault.Exists(secretsName)
 	if err := a.settings.save(a.path(iniName)); err != nil {
 		a.event("settings not saved: %v", err)
 	}
@@ -732,6 +736,9 @@ func (a *App) linkView(withText bool) linkView {
 	}
 	if a.storeLost && a.linkErr == "" && !v.Has {
 		v.Error = a.t.f("store_lost")
+	}
+	if a.storeBusy && a.linkErr == "" && !v.Has {
+		v.Error = a.t.f("store_busy")
 	}
 	if withText || a.linkErr != "" {
 		v.Text = a.linkText()

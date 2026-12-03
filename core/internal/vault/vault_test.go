@@ -166,15 +166,24 @@ type failingStore struct{ Portable }
 
 func (failingStore) Load() ([]byte, error) { return nil, errors.New("cannot decrypt") }
 
-func TestUnreadableStoreIsLostNotNew(t *testing.T) {
+func TestUnavailableStoreIsNeitherLostNorNew(t *testing.T) {
 	v, dir := newTest(t)
 	v.Write("subscription.bin", []byte("data"))
+	before, _ := os.ReadFile(filepath.Join(dir, "subscription.bin"))
 	bad := New(dir, failingStore{PortableIn(dir)})
-	if _, err := bad.Read("subscription.bin"); !errors.Is(err, ErrKeyLost) {
+	if _, err := bad.Read("subscription.bin"); !errors.Is(err, ErrKeyUnavailable) || errors.Is(err, ErrKeyLost) {
 		t.Fatalf("read: %v", err)
 	}
-	if err := bad.Write("subscription.bin", []byte("x")); !errors.Is(err, ErrKeyLost) {
+	if err := bad.Write("subscription.bin", []byte("x")); !errors.Is(err, ErrKeyUnavailable) {
 		t.Fatalf("write: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "subscription.bin"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("sealed file changed")
+	}
+	// The store comes back: everything reads again.
+	if got, err := v.Read("subscription.bin"); err != nil || string(got) != "data" {
+		t.Fatalf("after recovery: %q %v", got, err)
 	}
 }
 

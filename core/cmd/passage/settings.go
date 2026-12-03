@@ -71,6 +71,8 @@ type Settings struct {
 	StoreLost bool
 	// legacyPass: passage.ini still held the password (older versions).
 	legacyPass bool
+	// plainPass keeps pass= in passage.ini because sealing it failed.
+	plainPass bool
 }
 
 func defaultSettings() Settings {
@@ -331,6 +333,9 @@ browser_confirmed=%t
 `, s.Port, s.User, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed)
 	if s.StoreLost {
 		text += "store_lost=true\n"
+	}
+	if s.plainPass {
+		text += "pass=" + s.Pass + "\n"
 	}
 	if s.SysPending {
 		text += "sys_pending=true\n"

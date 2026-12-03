@@ -35,6 +35,10 @@ var (
 	// ErrKeyLost means sealed files exist but the key is missing or does not
 	// open them. The data cannot be recovered; the link must be imported again.
 	ErrKeyLost = errors.New("vault: key lost, import the link again")
+	// ErrKeyUnavailable means the key store could not answer now (a locked
+	// or denied Keychain). Nothing is wrong with the files: they are left as
+	// they are and a later start may work.
+	ErrKeyUnavailable = errors.New("vault: key store not available")
 )
 
 // KeyStore holds the one key of a folder.
@@ -157,10 +161,13 @@ func (v *Vault) loadKey(create bool) ([]byte, error) {
 		v.key = key
 		return key, nil
 	}
+	if errors.Is(err, ErrKeyLost) {
+		return nil, err
+	}
 	if !errors.Is(err, ErrNoKey) {
-		// The store holds a key it cannot give: the sealed data stays
-		// where it is, nothing is replaced.
-		return nil, fmt.Errorf("%w: %v", ErrKeyLost, err)
+		// The store did not answer: the sealed data stays where it is,
+		// nothing is replaced and no new key is made.
+		return nil, fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
 	}
 	if !create {
 		return nil, ErrNoKey

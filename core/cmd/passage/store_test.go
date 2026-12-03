@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -206,5 +207,83 @@ func TestReportNeverHoldsStoreFiles(t *testing.T) {
 		if strings.Contains(text, bad) {
 			t.Errorf("report mentions %q", bad)
 		}
+	}
+}
+
+type busyKeys struct{ vault.Portable }
+
+func (busyKeys) Load() ([]byte, error) { return nil, errors.New("locked") }
+
+func TestStoreUnavailableKeepsEverythingAndSaysSo(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	invite := desktopInvite(t, key, true)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(invite, false); err != nil {
+		t.Fatal(err)
+	}
+	sealed, _ := os.ReadFile(a.path(subStateName))
+	pass := a.settings.Pass
+	old := keyStoresFor
+	keyStoresFor = func(dir string) (vault.KeyStore, []vault.KeyStore) {
+		return busyKeys{vault.PortableIn(dir)}, nil
+	}
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	keyStoresFor = old
+	if !b.storeBusy || b.storeLost {
+		t.Fatalf("busy=%v lost=%v", b.storeBusy, b.storeLost)
+	}
+	if v := b.linkView(false); !strings.Contains(v.Error, "did not answer") {
+		t.Fatalf("message %q", v.Error)
+	}
+	for _, name := range []string{subStateName, secretsName, vault.PortableName} {
+		if _, err := os.Stat(a.path(name)); err != nil {
+			t.Errorf("%s gone: %v", name, err)
+		}
+	}
+	if kept, _ := os.ReadFile(a.path(subStateName)); string(kept) != string(sealed) {
+		t.Fatal("sealed state changed")
+	}
+	if _, err := os.Stat(a.path(subStateName + ".lost")); err == nil {
+		t.Fatal("set aside as lost on a transient error")
+	}
+	// The store answers again at the next start: nothing was lost.
+	c := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if c.settings.Pass != pass || len(c.linkCfg.Subscriptions) != 1 {
+		t.Fatal("data lost after a store that did not answer")
+	}
+}
+
+type busyOnce struct {
+	vault.Portable
+	busy bool
+}
+
+func (b *busyOnce) Load() ([]byte, error) {
+	if b.busy {
+		return nil, errors.New("locked")
+	}
+	return b.Portable.Load()
+}
+
+func TestStoreUnavailableDuringMigrationKeepsPasswordInIni(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, iniName), []byte("[proxy]\nport=23456\nuser=u\npass=keepme1234\nrunning=false\n"), 0600)
+	old := keyStoresFor
+	keyStoresFor = func(dir string) (vault.KeyStore, []vault.KeyStore) {
+		return &busyOnce{vault.PortableIn(dir), true}, nil
+	}
+	a := newApp(dir, "dev", "", "en", &fakePlatform{})
+	keyStoresFor = old
+	a.saveSettings()
+	ini, _ := os.ReadFile(filepath.Join(dir, iniName))
+	if !strings.Contains(string(ini), "pass=keepme1234") {
+		t.Fatalf("password dropped from passage.ini although it was not sealed:\n%s", ini)
+	}
+	b := newApp(dir, "dev", "", "en", &fakePlatform{})
+	if b.settings.Pass != "keepme1234" {
+		t.Fatalf("got %q", b.settings.Pass)
+	}
+	if ini, _ = os.ReadFile(filepath.Join(dir, iniName)); strings.Contains(string(ini), "keepme1234") {
+		t.Fatal("password stays in passage.ini after the store works")
 	}
 }
