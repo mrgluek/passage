@@ -58,7 +58,13 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		return nil, nil, errors.New("provide an absolute dumbpipe path")
 	}
 	p, _ := links.Params[links.IrohParams](r)
-	sweepIrohDirs(privateDir, time.Now())
+	if privateDir != "" {
+		privateDir = filepath.Clean(privateDir)
+	}
+	sweepIrohDirs(ctx, privateDir, time.Now())
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	dir, err := os.MkdirTemp(privateDir, "iroh-*")
 	if err != nil {
 		return nil, nil, err

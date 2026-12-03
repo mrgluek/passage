@@ -1,11 +1,17 @@
 package tunnel
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"syscall"
 	"testing"
+
+	links "github.com/mrgluek/passage-link/link"
 	"time"
 )
 
@@ -48,7 +54,7 @@ func TestSweepIrohDirs(t *testing.T) {
 	}
 	defer ln.Close()
 
-	dead := mkIrohDir(t, root, "iroh-dead", time.Hour)
+	dead := mkIrohDir(t, root, "iroh-dead", 2*time.Minute)
 	dl, _ := net.Listen("unix", filepath.Join(dead, "proxy.sock"))
 	dl.(*net.UnixListener).SetUnlinkOnClose(false)
 	dl.Close()
@@ -60,6 +66,7 @@ func TestSweepIrohDirs(t *testing.T) {
 
 	noSockOld := mkIrohDir(t, root, "iroh-nosock-old", time.Hour)
 	noSockNew := mkIrohDir(t, root, "iroh-nosock-new", time.Second)
+	noSockMid := mkIrohDir(t, root, "iroh-nosock-mid", 2*time.Minute)
 	ours := mkIrohDir(t, root, "iroh-ours", time.Hour)
 	irohActive.Store(ours, true)
 	defer irohActive.Delete(ours)
@@ -67,21 +74,22 @@ func TestSweepIrohDirs(t *testing.T) {
 
 	link := filepath.Join(root, "iroh-link")
 	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks are not available: %v", err)
 	}
 	os.Chtimes(outside, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
 	inner := mkIrohDir(t, root, "iroh-inner", time.Hour)
 	os.Symlink(outside, filepath.Join(inner, "escape"))
 
 	// Creating the socket and the link touched these folders: age them again.
-	for _, d := range []string{live, dead, inner} {
+	for _, d := range []string{live, inner} {
 		old := time.Now().Add(-time.Hour)
 		os.Chtimes(d, old, old)
 	}
-	if n := sweepIrohDirs(root, time.Now()); n != 3 {
+	ageDir(dead, 2*time.Minute)
+	if n := sweepIrohDirs(context.Background(), root, time.Now()); n != 3 {
 		t.Fatalf("removed %d, want 3", n)
 	}
-	for _, p := range []string{live, deadNew, noSockNew, ours, other, link, keepFile} {
+	for _, p := range []string{live, deadNew, noSockNew, noSockMid, ours, other, link, keepFile} {
 		if !exists(p) {
 			t.Errorf("%s was removed", p)
 		}
@@ -99,14 +107,147 @@ func TestSweepIrohDirsRefuses(t *testing.T) {
 	root := t.TempDir()
 	link := filepath.Join(root, "private")
 	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks are not available: %v", err)
 	}
-	for _, p := range []string{"", "relative/dir", link, filepath.Join(root, "missing")} {
-		if n := sweepIrohDirs(p, time.Now()); n != 0 {
+	sep := string(filepath.Separator)
+	for _, p := range []string{"", "relative/dir", link, link + sep, link + sep + ".", filepath.Join(root, "missing")} {
+		if n := sweepIrohDirs(context.Background(), p, time.Now()); n != 0 {
 			t.Errorf("%q: removed %d", p, n)
 		}
 	}
 	if !exists(d) {
 		t.Error("folder outside was removed")
+	}
+}
+
+// Creating the socket touched the folder: age it again.
+func ageDir(dir string, age time.Duration) {
+	old := time.Now().Add(-age)
+	os.Chtimes(dir, old, old)
+}
+
+func TestIrohDialDead(t *testing.T) {
+	for err, want := range map[error]bool{
+		syscall.ECONNREFUSED:      true,
+		syscall.ENOENT:            true,
+		syscall.EACCES:            false,
+		syscall.EPERM:             false,
+		syscall.EMFILE:            false,
+		syscall.EAGAIN:            false,
+		syscall.ENAMETOOLONG:      false,
+		context.DeadlineExceeded:  false,
+		errors.New("i/o timeout"): false,
+	} {
+		wrapped := &net.OpError{Op: "dial", Net: "unix", Err: &os.SyscallError{Syscall: "connect", Err: err}}
+		if got := irohDialDead(wrapped); got != want {
+			t.Errorf("%v: dead=%v, want %v", err, got, want)
+		}
+	}
+}
+
+func TestSweepIrohDirsKeepsOnUnclearProbe(t *testing.T) {
+	root := t.TempDir()
+	d := mkIrohDir(t, root, "iroh-a", time.Hour)
+	sock := filepath.Join(d, "proxy.sock")
+	if l, err := net.Listen("unix", sock); err == nil {
+		l.(*net.UnixListener).SetUnlinkOnClose(false)
+		l.Close()
+	} else {
+		t.Skip("unix sockets are not available")
+	}
+	ageDir(d, time.Hour)
+	old := irohSocketDead
+	defer func() { irohSocketDead = old }()
+	irohSocketDead = func(ctx context.Context, s string) (bool, bool) {
+		return false, irohDialDead(syscall.EACCES)
+	}
+	if n := sweepIrohDirs(context.Background(), root, time.Now()); n != 0 || !exists(d) {
+		t.Fatalf("removed %d, folder kept %v", n, exists(d))
+	}
+	irohSocketDead = old
+	if n := sweepIrohDirs(context.Background(), root, time.Now()); n != 1 || exists(d) {
+		t.Fatalf("a refused socket must go: removed %d", n)
+	}
+}
+
+func TestSweepIrohDirsCleansPath(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	ours := mkIrohDir(t, root, "iroh-ours", time.Hour)
+	irohActive.Store(ours, true)
+	defer irohActive.Delete(ours)
+	sep := string(filepath.Separator)
+	if n := sweepIrohDirs(context.Background(), root+sep+"."+sep+"x"+sep+".."+sep, time.Now()); n != 0 || !exists(ours) {
+		t.Fatalf("active folder removed (%d)", n)
+	}
+}
+
+func TestSweepIrohDirsStopsOnContext(t *testing.T) {
+	root := t.TempDir()
+	d := mkIrohDir(t, root, "iroh-a", time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n := sweepIrohDirs(ctx, root, time.Now()); n != 0 || !exists(d) {
+		t.Fatalf("removed %d after cancel", n)
+	}
+}
+
+func TestSweepIrohDirsKeepsFolderInUse(t *testing.T) {
+	root := t.TempDir()
+	d := mkIrohDir(t, root, "iroh-a", time.Hour)
+	old := irohDirInUse
+	defer func() { irohDirInUse = old }()
+	irohDirInUse = func(string) bool { return true }
+	if n := sweepIrohDirs(context.Background(), root, time.Now()); n != 0 || !exists(filepath.Join(d, "iroh-secret.txt")) {
+		t.Fatalf("removed %d from a folder in use", n)
+	}
+	irohDirInUse = old
+	if n := sweepIrohDirs(context.Background(), root, time.Now()); n != 1 {
+		t.Fatalf("removed %d, want 1", n)
+	}
+}
+
+func TestStartIrohSweepsAndRegisters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper")
+	}
+	work, _ := filepath.EvalSymlinks(t.TempDir())
+	stale := mkIrohDir(t, work, "iroh-stale", time.Hour)
+	helper := fakeHelper(t, "exec sleep 30")
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work+string(filepath.Separator), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(stale) {
+		t.Error("stale folder was kept")
+	}
+	var dirs []string
+	irohActive.Range(func(k, _ any) bool {
+		if strings.HasPrefix(k.(string), work) {
+			dirs = append(dirs, k.(string))
+		}
+		return true
+	})
+	if len(dirs) != 1 || !exists(dirs[0]) {
+		t.Fatalf("active folders %v", dirs)
+	}
+	ageDir(dirs[0], time.Hour)
+	if n := sweepIrohDirs(context.Background(), work, time.Now()); n != 0 || !exists(dirs[0]) {
+		t.Error("a running helper's folder was swept")
+	}
+	cleanup()
+	if _, ok := irohActive.Load(dirs[0]); ok || exists(dirs[0]) {
+		t.Error("folder not released")
+	}
+}
+
+func TestStartIrohCancelled(t *testing.T) {
+	work := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := startIroh(ctx, links.Route{}, os.Args[0], work, nil); err == nil {
+		t.Fatal("started on a cancelled context")
+	}
+	if e, _ := os.ReadDir(work); len(e) != 0 {
+		t.Errorf("left %d entries", len(e))
 	}
 }

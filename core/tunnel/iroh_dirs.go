@@ -1,11 +1,15 @@
 package tunnel
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -15,7 +19,40 @@ import (
 var (
 	irohDeadAge     = time.Minute
 	irohNoSocketAge = 5 * time.Minute
+	// irohSweepBudget bounds one sweep: it runs while a helper is starting.
+	irohSweepBudget = 5 * time.Second
 )
+
+// irohSocketDead dials a helper's socket. Only a refusal or a missing socket
+// proves nobody listens; any other error (timeout, permission, descriptor
+// limit, full queue) proves nothing and the folder stays.
+var irohSocketDead = func(ctx context.Context, sock string) (alive, dead bool) {
+	d := net.Dialer{Timeout: time.Second}
+	conn, err := d.DialContext(ctx, "unix", sock)
+	if err == nil {
+		conn.Close()
+		return true, false
+	}
+	return false, irohDialDead(err)
+}
+
+func irohDialDead(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)
+}
+
+// irohDirInUse reports whether another process holds files or the working
+// directory of dir. Windows refuses to rename such a folder; TCP-mode helpers
+// there have no socket to probe, so this is the liveness check.
+var irohDirInUse = func(dir string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	moved := dir + ".sweep"
+	if err := os.Rename(dir, moved); err != nil {
+		return true
+	}
+	return os.Rename(moved, dir) != nil
+}
 
 // irohActive holds the folders of helpers this process runs.
 var irohActive sync.Map
@@ -23,10 +60,13 @@ var irohActive sync.Map
 // sweepIrohDirs removes iroh-* folders under privateDir that nothing uses:
 // not ours, no live socket, old enough. It never follows symlinks and
 // touches nothing outside privateDir. It returns how many it removed.
-func sweepIrohDirs(privateDir string, now time.Time) int {
+func sweepIrohDirs(ctx context.Context, privateDir string, now time.Time) int {
 	if privateDir == "" || !filepath.IsAbs(privateDir) {
 		return 0
 	}
+	privateDir = filepath.Clean(privateDir)
+	ctx, cancel := context.WithTimeout(ctx, irohSweepBudget)
+	defer cancel()
 	if fi, err := os.Lstat(privateDir); err != nil || !fi.IsDir() {
 		return 0
 	}
@@ -36,6 +76,9 @@ func sweepIrohDirs(privateDir string, now time.Time) int {
 	}
 	removed := 0
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			break
+		}
 		name := e.Name()
 		if !strings.HasPrefix(name, "iroh-") || strings.ContainsAny(name, `/\`) {
 			continue
@@ -51,14 +94,14 @@ func sweepIrohDirs(privateDir string, now time.Time) int {
 		age := now.Sub(fi.ModTime())
 		sock := filepath.Join(dir, "proxy.sock")
 		if si, err := os.Lstat(sock); err == nil && si.Mode()&os.ModeSocket != 0 {
-			if conn, err := net.DialTimeout("unix", sock, time.Second); err == nil {
-				conn.Close()
-				continue
-			}
-			if age < irohDeadAge {
+			alive, dead := irohSocketDead(ctx, sock)
+			if alive || !dead || age < irohDeadAge {
 				continue
 			}
 		} else if age < irohNoSocketAge {
+			continue
+		}
+		if irohDirInUse(dir) {
 			continue
 		}
 		if os.RemoveAll(dir) == nil {
