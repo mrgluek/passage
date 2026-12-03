@@ -1,0 +1,4 @@
+// Defaults for every build. Put local overrides in Local.xcconfig (ignored by git).
+PASSAGE_BUNDLE_ID = info.gluek.passage.dev
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"
