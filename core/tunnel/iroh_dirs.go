@@ -92,10 +92,12 @@ func sweepIrohDirs(ctx context.Context, privateDir string, now time.Time) int {
 			continue
 		}
 		age := now.Sub(fi.ModTime())
+		if age < irohDeadAge {
+			continue
+		}
 		sock := filepath.Join(dir, "proxy.sock")
 		if si, err := os.Lstat(sock); err == nil && si.Mode()&os.ModeSocket != 0 {
-			alive, dead := irohSocketDead(ctx, sock)
-			if alive || !dead || age < irohDeadAge {
+			if alive, dead := irohSocketDead(ctx, sock); alive || !dead {
 				continue
 			}
 		} else if age < irohNoSocketAge {
