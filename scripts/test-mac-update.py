@@ -74,6 +74,8 @@ def main():
             ini = settings / "passage.ini"
             ini.write_text("[proxy]\nrunning=false\nauth=true\nport=24567\nuser=keep\npass=keep\nauto_update=false\n")
             result = work / "result"
+            # The key stays in portable.bin: a test run must never touch the login Keychain.
+            env["PASSAGE_KEY_STORE"] = "portable"
             process = subprocess.Popen([str(old / "Passage.app/Contents/MacOS/passage"), "-dir", str(settings)], env=env, start_new_session=True)
             try:
                 deadline = time.monotonic() + 180
@@ -94,6 +96,7 @@ def main():
                 # The password moved into the encrypted store: not in passage.ini any more.
                 assert "pass" not in config["proxy"], "password left in passage.ini"
                 assert (settings / "secrets.bin").exists(), "password not sealed"
+                assert (settings / "portable.bin").exists(), "test run did not use the key file"
                 run("codesign", "--verify", "--deep", "--strict", str(old / "Passage.app"))
                 print(f"Production macOS archive: {archive.stat().st_size / 1048576:.1f} MiB")
                 print(f"macOS update passed: signed check, {int((dist / name).stat().st_size / 1048576)} MiB download, install, restart, settings and lock release")
@@ -103,10 +106,6 @@ def main():
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=10)
-                # The app keeps its key in the login Keychain; do not leave an item for a deleted folder.
-                import hashlib
-                account = "key-" + hashlib.sha256(str(settings).encode()).hexdigest()[:16]
-                subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", "info.gluek.passage.vault", "-a", account], capture_output=True)
         finally:
             server.shutdown()
             server.server_close()

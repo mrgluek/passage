@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -34,7 +35,13 @@ const (
 // The item is not synced (no iCloud Keychain) and does not leave this Mac.
 // The key is hex text in the item. It reaches the tool on standard input
 // only, never as an argument.
-type Keychain struct{ Account string }
+//
+// File names a keychain file other than the login keychain. Only tests set
+// it (a throwaway keychain); the app never does.
+type Keychain struct {
+	Account string
+	File    string
+}
 
 // KeychainFor names the item of a data folder.
 func KeychainFor(dir string) Keychain {
@@ -44,14 +51,63 @@ func KeychainFor(dir string) Keychain {
 
 func (Keychain) Kind() string { return "keychain" }
 
-func (k Keychain) Load() ([]byte, error) {
-	out, err := exec.Command(securityTool, "find-generic-password", "-s", keychainService, "-a", k.Account, "-w").Output()
+// run is the only place a process is started: always /usr/bin/security.
+// Tests replace it to look at the arguments without touching any keychain.
+var run = func(stdin string, args ...string) ([]byte, error) {
+	cmd := exec.Command(securityTool, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		// The key is read from stdout only; the tool's complaint goes to the error.
+		return stdout.Bytes(), fmt.Errorf("%w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return stdout.Bytes(), nil
+}
+
+// withFile appends the keychain file, when there is one, to the arguments.
+func (k Keychain) withFile(args []string) []string {
+	if k.File != "" {
+		args = append(args, k.File)
+	}
+	return args
+}
+
+func (k Keychain) findArgs() []string {
+	return k.withFile([]string{"find-generic-password", "-s", keychainService, "-a", k.Account, "-w"})
+}
+
+func (k Keychain) deleteArgs() []string {
+	return k.withFile([]string{"delete-generic-password", "-s", keychainService, "-a", k.Account})
+}
+
+// addScript is the command for `security -i`. -T names the only application
+// that may read the item without a prompt: the tool itself.
+func (k Keychain) addScript(key []byte) string {
+	line := fmt.Sprintf("add-generic-password -T %s -s %s -a %s -w %s", securityTool, keychainService, k.Account, hex.EncodeToString(key))
+	if k.File != "" {
+		line += " " + strconv.Quote(k.File)
+	}
+	return line + "\n"
+}
+
+func exitCode(err error) (int, bool) {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		if exit.ExitCode() == errNotFound {
+		return exit.ExitCode(), true
+	}
+	return 0, false
+}
+
+func (k Keychain) Load() ([]byte, error) {
+	out, err := run("", k.findArgs()...)
+	if code, ok := exitCode(err); ok {
+		if code == errNotFound {
 			return nil, ErrNoKey
 		}
-		return nil, fmt.Errorf("keychain: security exit %d", exit.ExitCode())
+		return nil, fmt.Errorf("keychain: security exit %d", code)
 	}
 	if err != nil {
 		return nil, err
@@ -65,16 +121,12 @@ func (k Keychain) Load() ([]byte, error) {
 
 func (k Keychain) Save(key []byte) error {
 	// Updating an item in place (-U) asks for approval; deleting and adding
-	// does not. -T names the only application that may read the item without
-	// a prompt: the tool itself.
+	// does not.
 	if err := k.Remove(); err != nil {
 		return fmt.Errorf("keychain: %w", err)
 	}
-	script := fmt.Sprintf("add-generic-password -T %s -s %s -a %s -w %s\n", securityTool, keychainService, k.Account, hex.EncodeToString(key))
-	cmd := exec.Command(securityTool, "-i")
-	cmd.Stdin = strings.NewReader(script)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("keychain: %v: %s", err, bytes.TrimSpace(out))
+	if _, err := run(k.addScript(key), "-i"); err != nil {
+		return fmt.Errorf("keychain: %w", err)
 	}
 	// Interactive mode exits 0 on a failed command: read the item back.
 	back, err := k.Load()
@@ -88,9 +140,8 @@ func (k Keychain) Save(key []byte) error {
 }
 
 func (k Keychain) Remove() error {
-	err := exec.Command(securityTool, "delete-generic-password", "-s", keychainService, "-a", k.Account).Run()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == errNotFound {
+	_, err := run("", k.deleteArgs()...)
+	if code, ok := exitCode(err); ok && code == errNotFound {
 		return nil
 	}
 	return err
