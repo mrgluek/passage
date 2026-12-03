@@ -40,7 +40,13 @@ import sys
 
 folder = Path(sys.argv[2])
 env = dict(os.environ, PASSAGE_SMOKE_TERMINATE=sys.argv[3])
-subprocess.run([sys.argv[1], "-dir", str(folder)], env=env, check=True, timeout=30)
+try:
+    subprocess.run([sys.argv[1], "-dir", str(folder)], env=env, check=True, timeout=30)
+finally:
+    # The app keeps its key in the login Keychain; do not leave an item for a deleted folder.
+    import hashlib
+    account = "key-" + hashlib.sha256(str(folder).encode()).hexdigest()[:16]
+    subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", "info.gluek.passage.vault", "-a", account], capture_output=True)
 config = configparser.ConfigParser()
 config.read(folder / "passage.ini")
 with socket.socket() as sock:

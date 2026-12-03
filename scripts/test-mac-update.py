@@ -89,8 +89,11 @@ def main():
                 assert log.read_text().count("app quit") == 2, "new process did not quit"
                 config = configparser.ConfigParser()
                 config.read(ini)
-                for key, value in {"port":"24567", "user":"keep", "pass":"keep", "auth":"true", "running":"false", "auto_update":"false"}.items():
+                for key, value in {"port":"24567", "user":"keep", "auth":"true", "running":"false", "auto_update":"false"}.items():
                     assert config["proxy"][key] == value, f"changed {key}"
+                # The password moved into the encrypted store: not in passage.ini any more.
+                assert "pass" not in config["proxy"], "password left in passage.ini"
+                assert (settings / "secrets.bin").exists(), "password not sealed"
                 run("codesign", "--verify", "--deep", "--strict", str(old / "Passage.app"))
                 print(f"Production macOS archive: {archive.stat().st_size / 1048576:.1f} MiB")
                 print(f"macOS update passed: signed check, {int((dist / name).stat().st_size / 1048576)} MiB download, install, restart, settings and lock release")
@@ -100,6 +103,10 @@ def main():
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=10)
+                # The app keeps its key in the login Keychain; do not leave an item for a deleted folder.
+                import hashlib
+                account = "key-" + hashlib.sha256(str(settings).encode()).hexdigest()[:16]
+                subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", "info.gluek.passage.vault", "-a", account], capture_output=True)
         finally:
             server.shutdown()
             server.server_close()
