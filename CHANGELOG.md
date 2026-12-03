@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Desktop, Android and `passage-cli`: leftover `iroh-*` folders (a per-run
+  node key and socket) from runs that ended without a clean stop are now
+  removed at the next start, unless a helper still uses them.
+
 ## 0.9.16
 
 - Desktop and `passage-cli`: the subscription (routes, keys and the invite that
