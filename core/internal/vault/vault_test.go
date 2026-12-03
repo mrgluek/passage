@@ -1,0 +1,207 @@
+package vault
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func newTest(t *testing.T) (*Vault, string) {
+	dir := t.TempDir()
+	return New(dir, PortableIn(dir)), dir
+}
+
+func TestWriteReadRoundTrip(t *testing.T) {
+	v, dir := newTest(t)
+	secret := []byte(`{"read_key":"example-secret"}`)
+	if err := v.Write("subscription.bin", secret); err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.Read("subscription.bin")
+	if err != nil || !bytes.Equal(got, secret) {
+		t.Fatalf("read %q, %v", got, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "subscription.bin"))
+	if bytes.Contains(raw, []byte("example-secret")) || bytes.Contains(raw, []byte("read_key")) {
+		t.Fatal("sealed file shows its content")
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(filepath.Join(dir, PortableName))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("portable.bin mode %v, %v", fi, err)
+		}
+	}
+	// A new process over the same folder reads it.
+	if got, err = New(dir, PortableIn(dir)).Read("subscription.bin"); err != nil || !bytes.Equal(got, secret) {
+		t.Fatalf("second vault read %q, %v", got, err)
+	}
+}
+
+func TestMissingFile(t *testing.T) {
+	v, _ := newTest(t)
+	if _, err := v.Read("subscription.bin"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSwappedFileDoesNotOpen(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("a.bin", []byte("one"))
+	v.Write("b.bin", []byte("two"))
+	raw, _ := os.ReadFile(filepath.Join(dir, "a.bin"))
+	os.WriteFile(filepath.Join(dir, "b.bin"), raw, 0o600)
+	if _, err := v.Read("b.bin"); !errors.Is(err, ErrKeyLost) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLostKeyIsReportedAndNothingIsReplaced(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("subscription.bin", []byte("data"))
+	before, _ := os.ReadFile(filepath.Join(dir, "subscription.bin"))
+	os.Remove(filepath.Join(dir, PortableName))
+
+	fresh := New(dir, PortableIn(dir))
+	if _, err := fresh.Read("subscription.bin"); !errors.Is(err, ErrKeyLost) {
+		t.Fatalf("read: %v", err)
+	}
+	// Writing must not make a new key beside sealed files nobody can open.
+	if err := fresh.Write("subscription.bin", []byte("new")); !errors.Is(err, ErrKeyLost) {
+		t.Fatalf("write: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "subscription.bin"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("sealed file changed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, PortableName)); err == nil {
+		t.Fatal("a new key was made")
+	}
+}
+
+func TestWrongKeyIsLost(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("subscription.bin", []byte("data"))
+	other := bytes.Repeat([]byte{7}, keySize)
+	PortableIn(dir).Save(other)
+	if _, err := New(dir, PortableIn(dir)).Read("subscription.bin"); !errors.Is(err, ErrKeyLost) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestResetKeepsLostFiles(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("subscription.bin", []byte("data"))
+	os.Remove(filepath.Join(dir, PortableName))
+	fresh := New(dir, PortableIn(dir))
+	if err := fresh.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "subscription.bin.lost")); err != nil {
+		t.Fatalf("lost copy: %v", err)
+	}
+	if err := fresh.Write("subscription.bin", []byte("again")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := fresh.Read("subscription.bin"); string(got) != "again" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAdoptKeepsOldUntilNextStart(t *testing.T) {
+	v, dir := newTest(t)
+	plain := filepath.Join(dir, "subscriptions.json")
+	os.WriteFile(plain, []byte(`{"read_key":"abc"}`), 0o644)
+	moved, err := v.Adopt(plain, "subscription.bin")
+	if err != nil || !moved {
+		t.Fatalf("adopt: %v %v", moved, err)
+	}
+	if _, err := os.Stat(plain); err == nil {
+		t.Fatal("plain file still in place")
+	}
+	if b, err := os.ReadFile(plain + ".migrated"); err != nil || !strings.Contains(string(b), "abc") {
+		t.Fatalf("no rollback copy: %v", err)
+	}
+	if got, _ := v.Read("subscription.bin"); string(got) != `{"read_key":"abc"}` {
+		t.Fatalf("got %q", got)
+	}
+	// The next start finds the sealed copy readable and drops the old one.
+	if moved, err = v.Adopt(plain, "subscription.bin"); moved || err != nil {
+		t.Fatalf("second adopt: %v %v", moved, err)
+	}
+	if _, err := os.Stat(plain + ".migrated"); err == nil {
+		t.Fatal(".migrated kept")
+	}
+}
+
+func TestAdoptKeepsRollbackWhenSealedUnreadable(t *testing.T) {
+	v, dir := newTest(t)
+	plain := filepath.Join(dir, "subscriptions.json")
+	os.WriteFile(plain, []byte("x"), 0o644)
+	v.Adopt(plain, "subscription.bin")
+	os.Remove(filepath.Join(dir, PortableName))
+	if _, err := New(dir, PortableIn(dir)).Adopt(plain, "subscription.bin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(plain + ".migrated"); err != nil {
+		t.Fatal("the only readable copy was deleted")
+	}
+}
+
+func TestAdoptPlainWinsOverSealed(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("subscription.bin", []byte("old"))
+	plain := filepath.Join(dir, "subscriptions.json")
+	os.WriteFile(plain, []byte("newer"), 0o600)
+	v.Adopt(plain, "subscription.bin")
+	if got, _ := v.Read("subscription.bin"); string(got) != "newer" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+type failingStore struct{ Portable }
+
+func (failingStore) Load() ([]byte, error) { return nil, errors.New("cannot decrypt") }
+
+func TestUnreadableStoreIsLostNotNew(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("subscription.bin", []byte("data"))
+	bad := New(dir, failingStore{PortableIn(dir)})
+	if _, err := bad.Read("subscription.bin"); !errors.Is(err, ErrKeyLost) {
+		t.Fatalf("read: %v", err)
+	}
+	if err := bad.Write("subscription.bin", []byte("x")); !errors.Is(err, ErrKeyLost) {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+func TestMoveKey(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	from, to := PortableIn(a), PortableIn(b)
+	if moved, err := MoveKey(from, to); moved || err != nil {
+		t.Fatalf("empty: %v %v", moved, err)
+	}
+	key := bytes.Repeat([]byte{3}, keySize)
+	from.Save(key)
+	if moved, err := MoveKey(from, to); !moved || err != nil {
+		t.Fatalf("move: %v %v", moved, err)
+	}
+	if got, err := to.Load(); err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("to: %v", err)
+	}
+	if _, err := from.Load(); !errors.Is(err, ErrNoKey) {
+		t.Fatal("old key not removed")
+	}
+}
+
+func TestPortableFileIsNotText(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("x.bin", []byte("x"))
+	b, _ := os.ReadFile(filepath.Join(dir, PortableName))
+	if len(b) != 5+keySize {
+		t.Fatalf("size %d", len(b))
+	}
+}
