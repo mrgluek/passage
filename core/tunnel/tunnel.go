@@ -1485,11 +1485,16 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 			trial = nil
 		}
 		if errors.Is(err, errNoIPv6Route) {
-			// Every route answered no IPv6: no route is at fault.
+			// Every route of this kind answered no IPv6: nothing is at fault,
+			// so no failure, probe or refresh; another route may still carry it.
 			if trial != nil {
 				trial.released.Store(true)
 			}
-			return nil, r, err
+			if next == r {
+				return nil, r, err
+			}
+			r = next
+			continue
 		}
 		if !observed && !trialFailed {
 			waited := time.Since(dialStart)

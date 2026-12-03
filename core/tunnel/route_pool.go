@@ -242,7 +242,8 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	if background {
 		order = slices.DeleteFunc(order, p.reserveRoute)
 	}
-	if len(order) == 0 && isIPv6Address(address) && p.anyIPv6Off() {
+	// No route can carry an IPv6 destination: not a failure of the pool.
+	if len(order) == 0 && isIPv6Address(address) && len(p.clients) > 0 {
 		return nil, errIPv6Off
 	}
 	available := slices.Clone(order)

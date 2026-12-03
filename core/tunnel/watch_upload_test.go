@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -243,6 +244,11 @@ func TestUnsentBytesUnwrapsConnections(t *testing.T) {
 			t.Errorf("%s: queue not readable", name)
 		}
 	}
+}
+
+// A Unix socket with a full send queue reads as non-empty where the system
+// can tell, and as unknown where it cannot; never as a readable empty queue.
+func TestUnsentBytesOnUnixSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("", "unsent")
 	if err != nil {
 		t.Fatal(err)
@@ -253,20 +259,28 @@ func TestUnsentBytesUnwrapsConnections(t *testing.T) {
 		t.Skip(err)
 	}
 	defer ul.Close()
-	go func() {
-		c, _ := ul.Accept()
-		if c != nil {
-			defer c.Close()
-			io.Copy(io.Discard, c)
-		}
-	}()
+	peers := make(chan net.Conn, 1)
+	go func() { c, _ := ul.Accept(); peers <- c }()
 	uc, err := net.Dial("unix", ul.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer uc.Close()
-	if _, ok := unsentBytes(&irohStream{Conn: uc}); !ok {
-		t.Error("unix socket queue not readable")
+	peer := <-peers
+	defer peer.Close()
+	uc.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+	buf := make([]byte, 64<<10)
+	for {
+		if _, err := uc.Write(buf); err != nil {
+			break
+		}
+	}
+	n, ok := unsentBytes(&irohStream{Conn: uc})
+	if ok && n <= 0 {
+		t.Fatalf("a full Unix socket reads as an empty queue (%d)", n)
+	}
+	if runtime.GOOS == "linux" && !ok {
+		t.Fatal("Linux can read the queue of a Unix socket")
 	}
 }
 

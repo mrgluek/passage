@@ -181,9 +181,48 @@ func TestBackgroundProbeSkipsReserveForIPv6(t *testing.T) {
 	}
 }
 
-// A destination no route can carry over IPv6 is answered "network
-// unreachable" at once: no failure, no probe, no further route.
+// A destination no tunnel route can carry over IPv6 is no failure of the
+// tunnel: nothing is counted, no probe or refresh, and a usable direct route
+// still carries it.
 func TestNoIPv6RouteIsNotATunnelFailure(t *testing.T) {
+	shortRace(t)
+	for _, c := range []struct {
+		name  string
+		setup func(tt *Tunnel, g *group, now time.Time)
+	}{
+		{"direct on hold", func(tt *Tunnel, g *group, now time.Time) {
+			g.route = RouteTunnel
+			g.stalls[RouteDirect] = &hold{state: Held, until: now.Add(time.Minute)}
+		}},
+		{"slow direct period", func(tt *Tunnel, g *group, now time.Time) {
+			g.route = RouteDirect
+			g.slow.until = now.Add(time.Minute)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := time.Unix(1000, 0)
+			var direct atomic.Int32
+			tt, g := slowTunnel(&now, pipeDialer(0, nil, &direct, nil), pipeDialer(0, errIPv6Off, nil, nil))
+			tt.cfg.TunnelIPv6 = true
+			tt.ipv6Route = func() bool { return true }
+			tt.kick = make(chan struct{}, 1)
+			c.setup(tt, g, now)
+			conn, route, err := tt.dial(g, "[2001:db8::2]:443")
+			if conn != nil {
+				conn.Close()
+			}
+			if err != nil || route != RouteDirect || direct.Load() != 1 {
+				t.Fatalf("route %v err %v direct calls %d, want the direct route to carry it", route, err, direct.Load())
+			}
+			if g.lastConnResult.Outcome != "" || tt.stats[RouteTunnel].Fails != 0 || len(tt.kick) != 0 {
+				t.Fatalf("counted as a failure: %+v fails %d kicks %d", g.lastConnResult, tt.stats[RouteTunnel].Fails, len(tt.kick))
+			}
+		})
+	}
+}
+
+// With no other route the answer is "no IPv6 route", still without a failure.
+func TestNoIPv6RouteAloneIsNotAFailure(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var direct atomic.Int32
 	tt, g := slowTunnel(&now, pipeDialer(0, nil, &direct, nil), pipeDialer(0, errIPv6Off, nil, nil))
@@ -191,14 +230,24 @@ func TestNoIPv6RouteIsNotATunnelFailure(t *testing.T) {
 	tt.ipv6Route = func() bool { return true }
 	tt.kick = make(chan struct{}, 1)
 	g.route = RouteTunnel
-	c, _, err := tt.dial(g, "[2001:db8::2]:443")
-	if c != nil {
-		c.Close()
+	if c, _, err := tt.dial(g, "[2001:db8::2]:443"); !errors.Is(err, errNoIPv6Route) || c != nil || direct.Load() != 0 {
+		t.Fatalf("err %v direct %d", err, direct.Load())
 	}
-	if !errors.Is(err, errNoIPv6Route) || direct.Load() != 0 {
-		t.Fatalf("err %v, direct calls %d", err, direct.Load())
+	if g.lastConnResult.Outcome != "" || len(tt.kick) != 0 {
+		t.Fatalf("counted as a failure: %+v", g.lastConnResult)
 	}
-	if g.lastConnResult.Outcome != "" || tt.stats[RouteTunnel].Fails != 0 || len(tt.kick) != 0 {
-		t.Fatalf("counted as a failure: %+v fails %d kicks %d", g.lastConnResult, tt.stats[RouteTunnel].Fails, len(tt.kick))
+}
+
+// A routes' IPv6 settings that never allow the address are no failure of the
+// pool either, with or without a learned "no IPv6" answer.
+func TestPoolWithoutIPv6IsNotMarkedFailed(t *testing.T) {
+	f := newV6Pool()
+	f.pool.ipv6 = []bool{false, false}
+	failed := 0
+	f.pool.onFailure = func() { failed++ }
+	f.pool.established.Store(true)
+	err := f.dial(v6Target)
+	if !errors.Is(err, errNoIPv6Route) || failed != 0 || !f.pool.established.Load() || f.asked != [2]int{} {
+		t.Fatalf("err %v failures %d established %v asked %v", err, failed, f.pool.established.Load(), f.asked)
 	}
 }
