@@ -531,7 +531,9 @@ class SettingsActivity : ThemedActivity() {
 
     private fun shareSubscription(id: String, sub: org.json.JSONObject) {
         if (!Subscriptions.canShare(sub)) {
-            AlertDialog.Builder(this).setMessage(R.string.sub_share_relink).setPositiveButton(android.R.string.ok, null).showStyled()
+            shareDialog?.dismiss()
+            shareDialog = AlertDialog.Builder(this).setMessage(R.string.sub_share_relink).setPositiveButton(android.R.string.ok, null)
+                .showStyled().also { it.setOnDismissListener { _ -> if (shareDialog === it) shareDialog = null } }
             return
         }
         if (preparingShare) return

@@ -332,15 +332,17 @@ function toast(text) {
 }
 const fail = e => toast(e.message || String(e));
 
+function hideModal() { $("modal").classList.add("hidden"); $("modalExtra").textContent = ""; }
 function modal(title, body, ok, cancel) {
   return new Promise(resolve => {
+    $("modalExtra").textContent = "";
     $("modalTitle").textContent = title;
     $("modalBody").textContent = body;
     $("modalOk").textContent = ok;
     $("modalCancel").textContent = cancel || "";
     $("modalCancel").classList.toggle("hidden", !cancel);
     $("modal").classList.remove("hidden");
-    const done = v => { $("modal").classList.add("hidden"); $("modalExtra").textContent = ""; $("modalOk").onclick = $("modalCancel").onclick = null; resolve(v); };
+    const done = v => { hideModal(); $("modalOk").onclick = $("modalCancel").onclick = null; resolve(v); };
     $("modalOk").onclick = () => done(true);
     $("modalCancel").onclick = () => done(false);
   });
@@ -963,19 +965,19 @@ $("saveReport").onclick = () => {
   reporting = true;
   if (last && last.running) modal(t("send_report"), t("testing_network"), t("close"));
   call("saveReport").then(r => {
-    $("modal").classList.add("hidden");
+    hideModal();
     if (r.revealed) toast(t("report_saved"));
     else modal(t("report_saved"), r.path, t("close"));
-  }, e => { $("modal").classList.add("hidden"); fail(e); }).finally(() => { reporting = false; refresh(); });
+  }, e => { hideModal(); fail(e); }).finally(() => { reporting = false; refresh(); });
 };
 $("report").onclick = () => {
   if (reporting) return;
   reporting = true;
   if (last && last.running) modal(t("send_report"), t("testing_network"), t("close"));
   call("report").then(() => {
-    $("modal").classList.add("hidden");
+    hideModal();
     toast(t("report_copied"));
-  }, e => { $("modal").classList.add("hidden"); fail(e); }).finally(() => { reporting = false; refresh(); });
+  }, e => { hideModal(); fail(e); }).finally(() => { reporting = false; refresh(); });
 };
 
 $("changeLink").onclick = () => showLink(true).then(() => $("linkText").focus());
