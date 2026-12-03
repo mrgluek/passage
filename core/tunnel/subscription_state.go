@@ -11,8 +11,47 @@ import (
 	links "github.com/mrgluek/passage-link/link"
 )
 
+// StateFile is where the subscription state is kept. Read returns
+// os.ErrNotExist when there is no state yet.
+type StateFile interface {
+	Read() ([]byte, error)
+	Write([]byte) error
+}
+
+// PlainState is a state kept as plain JSON in a file (tests and old code).
+type PlainState string
+
+func (p PlainState) Read() ([]byte, error) { return os.ReadFile(string(p)) }
+
+func (p PlainState) Write(raw []byte) error {
+	path := string(p)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".subscriptions-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
 // SaveSubscriptionState writes private subscription routes and metadata atomically.
 func SaveSubscriptionState(path string, cfg Config) error {
+	return SaveSubscriptionStateTo(PlainState(path), cfg)
+}
+
+// SaveSubscriptionStateTo writes the state to file.
+func SaveSubscriptionStateTo(file StateFile, cfg Config) error {
 	state := Config{Subscriptions: slices.Clone(cfg.Subscriptions), UpdateSources: cfg.UpdateSources}
 	for i := range state.Subscriptions {
 		state.Subscriptions[i].SourceStats = state.Subscriptions[i].retainedSourceStats()
@@ -45,29 +84,17 @@ func SaveSubscriptionState(path string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".subscriptions-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(raw); err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return file.Write(raw)
 }
 
 // RestoreSubscriptionState restores only subscriptions still authorized by an invite.
 func RestoreSubscriptionState(cfg Config, path string) (Config, error) {
-	raw, err := os.ReadFile(path)
+	return RestoreSubscriptionStateFrom(cfg, PlainState(path))
+}
+
+// RestoreSubscriptionStateFrom restores from file; a missing file changes nothing.
+func RestoreSubscriptionStateFrom(cfg Config, file StateFile) (Config, error) {
+	raw, err := file.Read()
 	if os.IsNotExist(err) {
 		return cfg, nil
 	}

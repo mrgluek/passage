@@ -66,6 +66,13 @@ type Settings struct {
 	SysPending bool
 	// Edits are local changes to the link's routes, by route ID.
 	Edits map[string]tunnel.RouteEdit
+	// StoreLost: the sealed private files could not be opened (key lost);
+	// the window asks for the link again until it is imported.
+	StoreLost bool
+	// legacyPass: passage.ini still held the password (older versions).
+	legacyPass bool
+	// plainPass keeps pass= in passage.ini because sealing it failed.
+	plainPass bool
 }
 
 func defaultSettings() Settings {
@@ -177,7 +184,9 @@ func loadSettings(path string) (Settings, bool, error) {
 		case "user":
 			s.User = v
 		case "pass":
-			s.Pass = v
+			s.Pass, s.legacyPass = v, v != ""
+		case "store_lost":
+			s.StoreLost = v == "true" || v == "1"
 		case "whatsapp":
 			s.WhatsApp = v == "true" || v == "1"
 		case "whatsapp_chat_port":
@@ -242,8 +251,13 @@ func loadSettings(path string) (Settings, bool, error) {
 	if s.Port == 0 {
 		s.Port = fresh.Port
 	}
-	if s.User == "" || s.Pass == "" {
-		s.User, s.Pass = fresh.User, fresh.Pass
+	// The password is not in passage.ini any more (see openStore): a missing
+	// one keeps the user name and is replaced from the sealed file.
+	if s.User == "" {
+		s.User = fresh.User
+	}
+	if s.Pass == "" {
+		s.Pass = fresh.Pass
 	}
 	s.SysBackup.Active = s.SysBackup.Ours != ""
 	if s.SysBackup.Active && s.SysBackup.Services == nil {
@@ -299,7 +313,6 @@ func (s Settings) save(path string) error {
 [proxy]
 port=%d
 user=%s
-pass=%s
 auth=%t
 whatsapp=%t
 whatsapp_chat_port=%d
@@ -317,7 +330,13 @@ lang=%s
 browser_port=%d
 system_pac=%t
 browser_confirmed=%t
-`, s.Port, s.User, s.Pass, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed)
+`, s.Port, s.User, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed)
+	if s.StoreLost {
+		text += "store_lost=true\n"
+	}
+	if s.plainPass {
+		text += "pass=" + s.Pass + "\n"
+	}
 	if s.SysPending {
 		text += "sys_pending=true\n"
 	}

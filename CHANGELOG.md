@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.16
+
+- Desktop and `passage-cli`: the subscription (routes, keys and the invite that
+  Share shows), the saved link text and the local proxy password are no longer
+  stored as plain text. They are kept in encrypted files (`subscription.bin`,
+  `link.bin`, `secrets.bin`; the CLI keeps `subscription.bin`), and
+  `passage.ini` no longer has the password. The key is `portable.bin`, made on
+  first start in the same folder (permissions 0600 on Linux and macOS); a Scoop
+  install keeps it in `key.dpapi` in the persist folder, protected for your
+  Windows account (DPAPI); the macOS app keeps it in the login Keychain, on
+  this Mac only.
+- What this protects, and what not. Encrypted files copied without their key
+  are unreadable: a Scoop install (the key is tied to your Windows account) and
+  the macOS app (the key is in the login Keychain) keep it that way for a copy or
+  backup of the data folder. A zip or Linux folder keeps `portable.bin` beside
+  the data, so a copy or backup of the whole folder, or another local user who
+  can read it (on Windows the folder's own permissions apply), can read
+  everything. In every mode the link is hidden from programs that scan files for
+  text keys, and reports never include these files. Nothing here stops a
+  program that runs as you: it can use the same key.
+- First start of this version moves the old files in: `subscriptions.json`,
+  `link.txt` and the password line of `passage.ini` are checked after
+  encryption and kept as `.migrated` for one more start, then deleted. An older
+  version cannot read the new files; to go back, restore the `.migrated`
+  copies. `link.txt` still works as an inbox: a valid file is read, stored
+  encrypted and deleted (the one found at start is kept as `.migrated` until
+  the next start); an invalid one stays so it can be fixed.
+- If the key is missing or no longer works (a restored backup, the folder moved
+  to another computer or Windows user), Passage says so: the saved link must be
+  imported again and the proxy password is new. The unreadable files are kept as
+  `.lost`. If the Keychain does not answer (locked or denied), nothing is
+  changed and the message asks to unlock it and restart.
+- Moving a folder between a zip and a Scoop install moves the key as well.
+- Bug reports on Android and on desktop also hide bare `invite` fields, not only
+  invite links.
+
 ## 0.9.15
 
 - Uploads are no longer closed as stalled while their send queue is still

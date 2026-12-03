@@ -39,7 +39,8 @@ import subprocess
 import sys
 
 folder = Path(sys.argv[2])
-env = dict(os.environ, PASSAGE_SMOKE_TERMINATE=sys.argv[3])
+# The key stays in portable.bin: a test run must never touch the login Keychain.
+env = dict(os.environ, PASSAGE_SMOKE_TERMINATE=sys.argv[3], PASSAGE_KEY_STORE="portable")
 subprocess.run([sys.argv[1], "-dir", str(folder)], env=env, check=True, timeout=30)
 config = configparser.ConfigParser()
 config.read(folder / "passage.ini")

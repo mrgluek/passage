@@ -32,4 +32,9 @@ class ReportPrivacyTest {
             assertEquals("""{"token":[redacted],"status":"ok"}""", Diagnostics.redactSecrets(text))
         }
     }
+
+    @Test fun bareInviteFieldsAreRedacted() {
+        assertEquals("invite=[redacted]", Diagnostics.redactSecrets("invite=v2.examplepayload0123456789"))
+        assertEquals("""{"invite":[redacted]}""", Diagnostics.redactSecrets("""{"invite":"v2.examplepayload0123456789"}"""))
+    }
 }

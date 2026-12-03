@@ -74,6 +74,8 @@ def main():
             ini = settings / "passage.ini"
             ini.write_text("[proxy]\nrunning=false\nauth=true\nport=24567\nuser=keep\npass=keep\nauto_update=false\n")
             result = work / "result"
+            # The key stays in portable.bin: a test run must never touch the login Keychain.
+            env["PASSAGE_KEY_STORE"] = "portable"
             process = subprocess.Popen([str(old / "Passage.app/Contents/MacOS/passage"), "-dir", str(settings)], env=env, start_new_session=True)
             try:
                 deadline = time.monotonic() + 180
@@ -89,8 +91,12 @@ def main():
                 assert log.read_text().count("app quit") == 2, "new process did not quit"
                 config = configparser.ConfigParser()
                 config.read(ini)
-                for key, value in {"port":"24567", "user":"keep", "pass":"keep", "auth":"true", "running":"false", "auto_update":"false"}.items():
+                for key, value in {"port":"24567", "user":"keep", "auth":"true", "running":"false", "auto_update":"false"}.items():
                     assert config["proxy"][key] == value, f"changed {key}"
+                # The password moved into the encrypted store: not in passage.ini any more.
+                assert "pass" not in config["proxy"], "password left in passage.ini"
+                assert (settings / "secrets.bin").exists(), "password not sealed"
+                assert (settings / "portable.bin").exists(), "test run did not use the key file"
                 run("codesign", "--verify", "--deep", "--strict", str(old / "Passage.app"))
                 print(f"Production macOS archive: {archive.stat().st_size / 1048576:.1f} MiB")
                 print(f"macOS update passed: signed check, {int((dist / name).stat().st_size / 1048576)} MiB download, install, restart, settings and lock release")

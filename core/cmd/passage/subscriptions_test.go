@@ -246,10 +246,10 @@ func TestDesktopSubscriptionNoSeedAndSaveFailure(t *testing.T) {
 	}
 	sub := a.linkCfg.Subscriptions[0]
 	// A directory at the state path makes the atomic replacement fail.
-	if err = os.Remove(a.path("subscriptions.json")); err != nil {
+	if err = os.Remove(a.path(subStateName)); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Mkdir(a.path("subscriptions.json"), 0700); err != nil {
+	if err = os.Mkdir(a.path(subStateName), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err = a.removeSubscription(sub.ID); err == nil {

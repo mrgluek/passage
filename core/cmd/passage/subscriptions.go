@@ -11,14 +11,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
 // The private sidecar is authoritative once it exists, including an empty list.
 func (a *App) restoreSubscriptions() error {
-	raw, err := os.ReadFile(a.path("subscriptions.json"))
+	if a.vault == nil {
+		return nil
+	}
+	raw, err := a.stateFile().Read()
 	if os.IsNotExist(err) {
 		return nil
+	}
+	if errors.Is(err, vault.ErrKeyLost) || errors.Is(err, vault.ErrKeyUnavailable) {
+		a.storeFailed(err)
 	}
 	if err != nil {
 		return err
@@ -38,7 +45,7 @@ func (a *App) restoreSubscriptions() error {
 	for i := range cfg.Subscriptions {
 		cfg.Subscriptions[i].RouteIDs = nil
 	}
-	cfg, err = tunnel.RestoreSubscriptionState(cfg, a.path("subscriptions.json"))
+	cfg, err = tunnel.RestoreSubscriptionStateFrom(cfg, memState(raw))
 	if err == nil {
 		a.linkCfg = cfg
 	}
@@ -92,11 +99,12 @@ func (a *App) subscribe(text string, replace bool) error {
 	if err := a.applySubscriptionsLocked(r.Config, true); err != nil {
 		return err
 	}
+	a.clearStoreLost()
 	return a.refreshSubscriptionsLocked(r.SubscriptionID, true)
 }
 
 func (a *App) applySubscriptionsLocked(cfg tunnel.Config, restart bool) error {
-	if err := tunnel.SaveSubscriptionState(a.path("subscriptions.json"), cfg); err != nil {
+	if err := tunnel.SaveSubscriptionStateTo(a.stateFile(), cfg); err != nil {
 		return errors.New(a.t.f("sub_save_failed"))
 	}
 	a.linkCfg = cfg

@@ -17,6 +17,7 @@ import (
 
 	"github.com/mrgluek/passage/core/internal/about"
 	"github.com/mrgluek/passage/core/internal/sysdns"
+	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
@@ -44,11 +45,20 @@ type platform interface {
 // App runs the proxy from passage.ini and link.txt in dir, and
 // answers the window's calls.
 type App struct {
-	dir     string
-	version string
-	iroh    string
-	t       tr
-	lang    string
+	dir   string
+	vault *vault.Vault // sealed files; nil in tests that do not need it
+	// storeLost: sealed files could not be opened, the link must be imported again.
+	storeLost bool
+	// storeBusy: the key store did not answer (locked Keychain); files untouched.
+	storeBusy bool
+	// started is set once newApp has finished: a link.txt that arrives later
+	// is deleted after it is sealed, the one found at start is kept as .migrated.
+	started    bool
+	secretPass string // the password as last sealed
+	version    string
+	iroh       string
+	t          tr
+	lang       string
 	// systemLang is the language the system asked for; lang may differ by choice.
 	systemLang string
 	os         platform
@@ -95,7 +105,12 @@ func newApp(dir, version, iroh, lang string, os platform) *App {
 	a := &App{dir: dir, version: version, iroh: iroh, lang: lang, systemLang: lang, t: table(lang), os: os, changed: func() {},
 		sysProxy: newSystemProxy(), portFree: localPortBindable, wslFn: wslInstalled,
 		downloads: downloadsDir, reveal: runReveal}
+	vlt, keyNote := newVault(dir)
+	a.vault = vlt
 	a.log = openLog(a.path(logName), version)
+	if keyNote != "" {
+		a.log.add("%s", keyNote)
+	}
 	a.stall = &stallGuard{limit: stallLimit, path: a.path(stallName), note: a.log.add}
 	a.event("app start")
 	go tunnel.ReadHelper(iroh) // asks the helper for its version once
@@ -110,12 +125,14 @@ func newApp(dir, version, iroh, lang string, os platform) *App {
 	if !existed {
 		a.saveSettings()
 	}
+	a.openStore(s.legacyPass)
 	if strings.Count(a.settings.RoutesNotice, ",") == 1 {
 		// an old notice without a time can never expire
 		a.settings.RoutesNotice = ""
 		a.saveSettings()
 	}
 	a.loadLink()
+	a.started = true
 	return a
 }
 
@@ -151,25 +168,40 @@ func (a *App) path(name string) string { return filepath.Join(a.dir, name) }
 func (a *App) event(format string, args ...any) { a.log.add(format, args...) }
 
 func (a *App) saveSettings() {
+	if err := a.writeSecrets(); err != nil && !errors.Is(err, vault.ErrKeyUnavailable) {
+		a.event("proxy password not saved: %v", err)
+	}
+	// A password that could not be sealed stays in passage.ini rather than be lost.
+	a.settings.plainPass = a.settings.legacyPass && a.vault != nil && !a.vault.Exists(secretsName)
 	if err := a.settings.save(a.path(iniName)); err != nil {
 		a.event("settings not saved: %v", err)
 	}
 }
 
-// loadLink reads link.txt; a bad line leaves the proxy without
-// a tunnel until the file is fixed.
+// loadLink reads the sealed link text; a bad line leaves the proxy without
+// a tunnel until it is fixed. A link.txt (written by an older version or put
+// there by hand) is read first, and once it imports it is sealed and taken
+// out of the folder. A bad link.txt stays where it is, to be fixed.
 func (a *App) loadLink() {
 	a.subscriptionEpoch++
-	path := linkFile(a.dir)
-	a.linkStamp = stampOf(path)
+	a.linkStamp = stampOf(linkFile(a.dir))
 	a.linkCfg, a.results, a.linkErr = tunnel.Config{}, nil, ""
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		err = nil
-		b = nil
+	text, fromFile := a.readLinkTxt()
+	if !fromFile {
+		text = a.linkText()
 	}
-	if err == nil {
-		a.linkCfg, a.results, err = importLinks(string(b))
+	var err error
+	a.linkCfg, a.results, err = importLinks(text)
+	if err == nil && fromFile {
+		if e := a.consumeLinkTxt(text); e != nil {
+			a.event("link.txt not moved into the private store: %v", e)
+		} else {
+			a.linkStamp = stampOf(linkFile(a.dir))
+			a.event("link.txt moved into the private store")
+			if a.hasLink() {
+				a.clearStoreLost()
+			}
+		}
 	}
 	if err == nil {
 		if e := a.restoreSubscriptions(); e != nil {
@@ -598,6 +630,16 @@ func (a *App) viewLocked() (view, bool) {
 	v := view{Running: s.Running, HasLink: a.hasLink(), Mode: a.mode(), Routes: a.routes(),
 		My: s.My != "", Auth: s.Auth, Host: host, Port: s.Port, ProxyLink: s.socksURL(), TgLink: s.proxyLink("tg://socks"), VeltaLink: s.veltaLink(),
 		AppSeen: s.AppSeen, Lang: s.Lang, Error: a.lastErr}
+	if v.Error == "" {
+		// The home screen is the first thing seen: say why the link is gone,
+		// or why nothing can be saved (a link.txt may be loaded meanwhile).
+		switch {
+		case a.storeBusy:
+			v.Error = a.t.f("store_busy")
+		case a.storeLost && !v.HasLink:
+			v.Error = a.t.f("store_lost")
+		}
+	}
 	v.WhatsApp, v.WhatsAppChatPort, v.WhatsAppMediaPort = s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort
 	v.WhatsAppError = a.whatsappError
 	if s.Auth {
@@ -709,9 +751,14 @@ func (a *App) linkView(withText bool) linkView {
 	default:
 		v.Info = a.t.f("link_empty")
 	}
+	if a.storeLost && a.linkErr == "" && !v.Has {
+		v.Error = a.t.f("store_lost")
+	}
+	if a.storeBusy && a.linkErr == "" {
+		v.Error = a.t.f("store_busy")
+	}
 	if withText || a.linkErr != "" {
-		b, _ := os.ReadFile(linkFile(a.dir))
-		v.Text = string(b)
+		v.Text = a.linkText()
 	}
 	return v
 }
@@ -721,9 +768,9 @@ func (a *App) linkView(withText bool) linkView {
 // unreadable file counts as empty, so pasting a link repairs it.
 func (a *App) combineLink(incoming string) (text string, replaced bool, err error) {
 	var lines []string
-	if b, rerr := os.ReadFile(linkFile(a.dir)); rerr == nil {
-		if _, _, perr := importLinks(string(b)); perr == nil {
-			for _, l := range strings.Split(string(b), "\n") {
+	if b := a.linkText(); b != "" {
+		if _, _, perr := importLinks(b); perr == nil {
+			for _, l := range strings.Split(b, "\n") {
 				if l = strings.TrimSpace(strings.TrimPrefix(l, "\ufeff")); l != "" {
 					lines = append(lines, l)
 				}
@@ -792,11 +839,13 @@ func (a *App) importPreview(text string) (string, error) {
 // saveLink adds the pasted links to link.txt; empty text removes the file.
 func (a *App) saveLink(text string) error {
 	incoming := text
+	// One lock for the whole call: combineLink reads the sealed link and may
+	// set aside unreadable files, which touches the app's state.
 	a.mu.Lock()
-	checkErr := a.checkRouteLinks(text)
-	a.mu.Unlock()
-	if checkErr != nil {
-		return checkErr
+	defer a.changedAfter()
+	defer a.mu.Unlock()
+	if err := a.checkRouteLinks(text); err != nil {
+		return err
 	}
 	replaced := strings.TrimSpace(text) == ""
 	if !replaced {
@@ -807,9 +856,6 @@ func (a *App) saveLink(text string) error {
 		text, replaced = combined, r
 	}
 	text = strings.TrimSpace(text)
-	a.mu.Lock()
-	defer a.changedAfter()
-	defer a.mu.Unlock()
 	pending := a.linkCfg
 	for _, line := range strings.Split(incoming, "\n") {
 		line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
@@ -825,32 +871,28 @@ func (a *App) saveLink(text string) error {
 	if strings.TrimSpace(incoming) == "" {
 		pending = tunnel.Config{}
 	}
-	persistSubscriptions := len(a.linkCfg.Subscriptions) > 0
-	if _, err := os.Stat(a.path("subscriptions.json")); err == nil {
-		persistSubscriptions = true
-	}
+	persistSubscriptions := len(a.linkCfg.Subscriptions) > 0 || a.vault.Exists(subStateName)
 	path := a.path(linkName)
-	// Saved here, it replaces a link.txt.txt for good.
-	if err := os.Remove(path + ".txt"); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	var err error
 	if text == "" {
-		err = os.Remove(path)
-		if os.IsNotExist(err) {
-			err = nil
-		}
+		text = ""
 	} else {
-		err = writeFile(path, []byte(text+"\n"))
+		text += "\n"
 	}
-	if err != nil {
-		return err
+	if err := a.writeLinkText(text); err != nil {
+		return errors.New(a.t.f("sub_save_failed"))
+	}
+	// Sealed now: a link.txt or link.txt.txt must not shadow it.
+	for _, p := range []string{path, path + ".txt"} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	if persistSubscriptions {
-		if err := tunnel.SaveSubscriptionState(a.path("subscriptions.json"), pending); err != nil {
+		if err := tunnel.SaveSubscriptionStateTo(a.stateFile(), pending); err != nil {
 			return errors.New(a.t.f("sub_save_failed"))
 		}
 	}
+	a.clearStoreLost()
 	if replaced && a.settings.Edits != nil {
 		a.settings.Edits = nil
 		a.saveSettings()
