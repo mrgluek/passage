@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.17
 
 - Desktop, Android and `passage-cli`: leftover `iroh-*` folders (a per-run
   node key and socket) from runs that ended without a clean stop are now
