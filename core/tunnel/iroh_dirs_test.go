@@ -146,6 +146,9 @@ func TestIrohDialDead(t *testing.T) {
 }
 
 func TestSweepIrohDirsKeepsOnUnclearProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
 	root := t.TempDir()
 	d := mkIrohDir(t, root, "iroh-a", time.Hour)
 	sock := filepath.Join(d, "proxy.sock")
