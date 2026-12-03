@@ -127,3 +127,33 @@ func TestCLIStateIsSealedMigratedAndLossIsReported(t *testing.T) {
 		t.Fatal("sealed state removed")
 	}
 }
+
+func TestCLIAdoptsRestoredPlainStateAfterKeyLoss(t *testing.T) {
+	dir := t.TempDir()
+	sub, err := tunnel.SubscribeLink(tunnel.Config{}, cliInvite(t, 1), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := openState(dir)
+	if err = tunnel.SaveSubscriptionStateTo(state, sub.Config); err != nil {
+		t.Fatal(err)
+	}
+	// The key is lost, and the plain file comes back from a .migrated copy.
+	if err = os.Remove(filepath.Join(dir, "portable.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err = tunnel.SaveSubscriptionState(filepath.Join(dir, "subscriptions.json"), sub.Config); err != nil {
+		t.Fatal(err)
+	}
+	var warn bytes.Buffer
+	_, cfg, exists, err := loadState(dir, &warn)
+	if err != nil || !exists || len(cfg.Subscriptions) != 1 {
+		t.Fatalf("restored state not used in the same run: %v %v %d\n%s", err, exists, len(cfg.Subscriptions), warn.String())
+	}
+	if _, err = os.Stat(filepath.Join(dir, "subscription.bin.lost")); err != nil {
+		t.Fatal("unreadable file not kept as .lost")
+	}
+	if _, err = os.Stat(filepath.Join(dir, "subscriptions.json")); err == nil {
+		t.Fatal("plain file not moved in")
+	}
+}

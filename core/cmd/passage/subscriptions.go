@@ -24,7 +24,7 @@ func (a *App) restoreSubscriptions() error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if errors.Is(err, vault.ErrKeyLost) {
+	if errors.Is(err, vault.ErrKeyLost) || errors.Is(err, vault.ErrKeyUnavailable) {
 		a.storeFailed(err)
 	}
 	if err != nil {
@@ -96,10 +96,10 @@ func (a *App) subscribe(text string, replace bool) error {
 	if r.Collision && !replace {
 		return errors.New(a.t.f("sub_collision"))
 	}
-	a.clearStoreLost()
 	if err := a.applySubscriptionsLocked(r.Config, true); err != nil {
 		return err
 	}
+	a.clearStoreLost()
 	return a.refreshSubscriptionsLocked(r.SubscriptionID, true)
 }
 

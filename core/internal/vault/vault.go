@@ -60,6 +60,11 @@ type Vault struct {
 
 	mu  sync.Mutex
 	key []byte
+	// blocked is set when the key store did not answer. Until the app is
+	// restarted no file is read, written or set aside, even if the store
+	// recovers: the app holds placeholder values (a throwaway password, an
+	// empty link) that must never replace sealed data.
+	blocked bool
 }
 
 // New returns a vault over dir. Nothing is created until the first Write.
@@ -150,6 +155,13 @@ func (v *Vault) anySealed() bool {
 func (v *Vault) loadKey(create bool) ([]byte, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.loadKeyLocked(create)
+}
+
+func (v *Vault) loadKeyLocked(create bool) ([]byte, error) {
+	if v.blocked {
+		return nil, ErrKeyUnavailable
+	}
 	if v.key != nil {
 		return v.key, nil
 	}
@@ -167,7 +179,7 @@ func (v *Vault) loadKey(create bool) ([]byte, error) {
 	if !errors.Is(err, ErrNoKey) {
 		// The store did not answer: the sealed data stays where it is,
 		// nothing is replaced and no new key is made.
-		return nil, fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
+		return nil, v.block(err)
 	}
 	if !create {
 		return nil, ErrNoKey
@@ -183,15 +195,24 @@ func (v *Vault) loadKey(create bool) ([]byte, error) {
 		return nil, err
 	}
 	if err = v.keys.Save(key); err != nil {
-		return nil, err
+		return nil, v.block(err)
 	}
 	// The key must come back before anything is sealed with it.
 	back, err := v.keys.Load()
 	if err != nil || !bytes.Equal(back, key) {
-		return nil, fmt.Errorf("vault: key not kept by the %s store", v.keys.Kind())
+		if err == nil {
+			err = fmt.Errorf("vault: key not kept by the %s store", v.keys.Kind())
+		}
+		return nil, v.block(err)
 	}
 	v.key = key
 	return key, nil
+}
+
+// block records that the store failed. Callers hold v.mu.
+func (v *Vault) block(cause error) error {
+	v.blocked = true
+	return fmt.Errorf("%w: %v", ErrKeyUnavailable, cause)
 }
 
 // Exists reports whether the sealed file is present.
@@ -236,6 +257,12 @@ func (v *Vault) Write(name string, data []byte) error {
 
 // Remove deletes a sealed file.
 func (v *Vault) Remove(name string) error {
+	v.mu.Lock()
+	blocked := v.blocked
+	v.mu.Unlock()
+	if blocked {
+		return ErrKeyUnavailable
+	}
 	err := os.Remove(v.path(name))
 	if os.IsNotExist(err) {
 		return nil
@@ -247,6 +274,11 @@ func (v *Vault) Remove(name string) error {
 // kept as .lost (a later restored key may still open them), and the key is
 // dropped so the next Write starts clean.
 func (v *Vault) Reset() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.blocked {
+		return ErrKeyUnavailable
+	}
 	entries, _ := os.ReadDir(v.dir)
 	for _, e := range entries {
 		name := e.Name()
@@ -259,9 +291,7 @@ func (v *Vault) Reset() error {
 			}
 		}
 	}
-	v.mu.Lock()
 	v.key = nil
-	v.mu.Unlock()
 	return v.keys.Remove()
 }
 
@@ -335,7 +365,7 @@ func MoveKey(from, to KeyStore) (bool, error) {
 	back, err := to.Load()
 	if err != nil || !bytes.Equal(back, key) {
 		to.Remove()
-		return false, fmt.Errorf("vault: key not kept by the %s store", to.Kind())
+		return false, fmt.Errorf("vault: key not kept by the %s store: %v", to.Kind(), err)
 	}
 	return true, from.Remove()
 }

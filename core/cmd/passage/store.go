@@ -43,7 +43,12 @@ func (a *App) openStore(legacyPass bool) {
 	a.storeLost = a.settings.StoreLost
 	if _, err := a.vault.Adopt(a.path("subscriptions.json"), subStateName); err != nil {
 		a.storeFailed(err)
-		a.vault.Adopt(a.path("subscriptions.json"), subStateName)
+		if errors.Is(err, vault.ErrKeyLost) {
+			// Reset set the unreadable files aside: adopt the plain copy now.
+			if _, err = a.vault.Adopt(a.path("subscriptions.json"), subStateName); err != nil {
+				a.storeFailed(err)
+			}
+		}
 	}
 	if _, ok := a.readLinkTxt(); !ok {
 		if _, err := os.Stat(a.path(linkName + ".migrated")); err == nil {
@@ -81,7 +86,10 @@ func (a *App) openStore(legacyPass bool) {
 		a.secretPass = a.settings.Pass
 		os.Remove(a.path(iniName) + ".migrated")
 	case os.IsNotExist(err):
-		a.writeSecrets() // a new password from loadSettings
+		// A new password from loadSettings.
+		if e := a.writeSecrets(); e != nil {
+			a.storeFailed(e)
+		}
 	default:
 		a.storeFailed(err)
 	}
@@ -106,13 +114,23 @@ func (a *App) storeFailed(err error) {
 	}
 	a.storeLost = true
 	a.settings.StoreLost = true
-	a.writeSecrets() // the proxy password was sealed too: a new one
+	if e := a.writeSecrets(); e != nil { // the proxy password was sealed too: a new one
+		a.storeFailed(e)
+	}
 	a.saveSettings()
 }
 
 // writeSecrets seals the proxy password when it changed.
 func (a *App) writeSecrets() error {
-	if a.vault == nil || a.settings.Pass == a.secretPass && a.vault.Exists(secretsName) {
+	// While the key store does not answer the password in memory is a
+	// throwaway; the sealed one must not be replaced by it.
+	if a.vault == nil {
+		return nil
+	}
+	if a.storeBusy {
+		return vault.ErrKeyUnavailable
+	}
+	if a.settings.Pass == a.secretPass && a.vault.Exists(secretsName) {
 		return nil
 	}
 	raw, _ := json.Marshal(secretsFile{a.settings.Pass})
@@ -145,7 +163,7 @@ func (a *App) linkText() string {
 	}
 	b, err := a.vault.Read(linkBinName)
 	if err != nil {
-		if errors.Is(err, vault.ErrKeyLost) {
+		if errors.Is(err, vault.ErrKeyLost) || errors.Is(err, vault.ErrKeyUnavailable) {
 			a.storeFailed(err)
 		}
 		return ""
@@ -172,14 +190,25 @@ func (a *App) writeLinkText(text string) error {
 	return err
 }
 
-// consumeLinkTxt seals link.txt and takes it out of the folder. It stays
-// as link.txt.migrated until the next start, as a rollback copy.
+// consumeLinkTxt seals link.txt, checks that the sealed copy reads back, and
+// takes the file out of the folder. The link.txt found at start (written by
+// an older version) stays as link.txt.migrated until the next start, as a
+// rollback copy; one dropped in while the app runs is deleted at once.
 func (a *App) consumeLinkTxt(text string) error {
 	if err := a.writeLinkText(text); err != nil {
 		return err
 	}
+	if strings.TrimSpace(text) != "" {
+		if back, err := a.vault.Read(linkBinName); err != nil || string(back) != text {
+			return errors.New("sealed link does not match")
+		}
+	}
 	path := linkFile(a.dir)
-	if err := os.Rename(path, a.path(linkName+".migrated")); err != nil {
+	if a.started {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	} else if err := os.Rename(path, a.path(linkName+".migrated")); err != nil {
 		return err
 	}
 	if path == a.path(linkName) {

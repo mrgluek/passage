@@ -68,7 +68,7 @@ func (k Keychain) Save(key []byte) error {
 	// does not. -T names the only application that may read the item without
 	// a prompt: the tool itself.
 	if err := k.Remove(); err != nil {
-		return err
+		return fmt.Errorf("keychain: %w", err)
 	}
 	script := fmt.Sprintf("add-generic-password -T %s -s %s -a %s -w %s\n", securityTool, keychainService, k.Account, hex.EncodeToString(key))
 	cmd := exec.Command(securityTool, "-i")
@@ -78,7 +78,10 @@ func (k Keychain) Save(key []byte) error {
 	}
 	// Interactive mode exits 0 on a failed command: read the item back.
 	back, err := k.Load()
-	if err != nil || !bytes.Equal(back, key) {
+	if err != nil {
+		return fmt.Errorf("keychain: the item was not stored: %w", err)
+	}
+	if !bytes.Equal(back, key) {
 		return errors.New("keychain: the item was not stored")
 	}
 	return nil

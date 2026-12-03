@@ -246,3 +246,62 @@ func TestMigrateMovesOrCleans(t *testing.T) {
 		t.Fatal("the current key was replaced")
 	}
 }
+
+// flaky answers "locked" until it is unlocked, then works like a file store.
+type flaky struct {
+	Portable
+	locked bool
+}
+
+func (f *flaky) Load() ([]byte, error) {
+	if f.locked {
+		return nil, errors.New("locked")
+	}
+	return f.Portable.Load()
+}
+
+func TestRecoveredStoreDoesNotOverwriteSealedData(t *testing.T) {
+	v, dir := newTest(t)
+	v.Write("secrets.bin", []byte("real"))
+	before, _ := os.ReadFile(filepath.Join(dir, "secrets.bin"))
+	store := &flaky{Portable: PortableIn(dir), locked: true}
+	fresh := New(dir, store)
+	if _, err := fresh.Read("secrets.bin"); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("read: %v", err)
+	}
+	// The store is unlocked while the app still holds placeholder values.
+	store.locked = false
+	if err := fresh.Write("secrets.bin", []byte("throwaway")); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("write after recovery: %v", err)
+	}
+	if err := fresh.Remove("secrets.bin"); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("remove after recovery: %v", err)
+	}
+	if err := fresh.Reset(); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("reset after recovery: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "secrets.bin"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("sealed file overwritten after the store recovered")
+	}
+	// A restart (new vault) reads it.
+	if got, err := New(dir, PortableIn(dir)).Read("secrets.bin"); err != nil || string(got) != "real" {
+		t.Fatalf("after restart: %q %v", got, err)
+	}
+}
+
+type noSave struct{ Portable }
+
+func (noSave) Save([]byte) error { return errors.New("denied") }
+
+func TestFailedKeySaveIsUnavailableNotAFatalError(t *testing.T) {
+	dir := t.TempDir()
+	v := New(dir, noSave{PortableIn(dir)})
+	err := v.Write("subscription.bin", []byte("x"))
+	if !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("cause dropped: %v", err)
+	}
+}

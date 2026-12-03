@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -79,18 +80,10 @@ func main() {
 		}
 		*link = strings.TrimSpace(string(b))
 	}
-	var cfg tunnel.Config // no link: direct and smart routes only
-	state := openState(privateDir())
-	cfg, stateExists, stateErr := loadSubscriptions(state)
-	if errors.Is(stateErr, vault.ErrKeyLost) {
-		fmt.Fprintln(os.Stderr, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
-		if err := state.V.Reset(); err != nil {
-			fmt.Fprintln(os.Stderr, "passage-cli:", err)
-			os.Exit(1)
-		}
-		stateExists = false
-	} else if stateErr != nil {
-		fmt.Fprintln(os.Stderr, "passage-cli: subscription state not loaded")
+	state, cfg, stateExists, fatal := loadState(privateDir(), os.Stderr)
+	if fatal != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
+		os.Exit(1)
 	}
 	var err error
 	if *link != "" {
@@ -282,6 +275,34 @@ func openState(dir string) vault.File {
 		fmt.Fprintln(os.Stderr, "passage-cli: old subscription state not moved:", err)
 	}
 	return vault.File{V: v, Name: stateName}
+}
+
+// loadState opens the sealed state in dir and reads it. A key that does not
+// open it sets the file aside and starts empty, after adopting a plain
+// subscriptions.json that was skipped meanwhile. A key store that does not
+// answer is fatal: nothing is changed.
+func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, error) {
+	state := openState(dir)
+	cfg, exists, err := loadSubscriptions(state)
+	switch {
+	case errors.Is(err, vault.ErrKeyLost):
+		fmt.Fprintln(warn, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
+		if e := state.V.Reset(); e != nil {
+			return state, tunnel.Config{}, false, e
+		}
+		if _, e := state.V.Adopt(filepath.Join(dir, "subscriptions.json"), stateName); e != nil {
+			fmt.Fprintln(warn, "passage-cli: old subscription state not moved:", e)
+		}
+		cfg, exists, err = loadSubscriptions(state)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
+		}
+	case errors.Is(err, vault.ErrKeyUnavailable):
+		return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
+	case err != nil:
+		fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
+	}
+	return state, cfg, exists, nil
 }
 
 func loadSubscriptions(file tunnel.StateFile) (tunnel.Config, bool, error) {

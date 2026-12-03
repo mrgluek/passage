@@ -16,8 +16,9 @@ func TestKeychainRoundTrip(t *testing.T) {
 		t.Skipf("keychain not usable here: %v", err)
 	}
 	key := bytes.Repeat([]byte{0xab}, keySize)
+	// The keychain answered a read, so a failing Save is a bug, not a skip.
 	if err := k.Save(key); err != nil {
-		t.Skipf("keychain not usable here: %v", err)
+		t.Fatalf("save: %v", err)
 	}
 	if got, err := k.Load(); err != nil || !bytes.Equal(got, key) {
 		t.Fatalf("load: %v", err)
@@ -49,9 +50,12 @@ func TestVaultOverKeychainAndPortableMove(t *testing.T) {
 	if err := zip.Write("subscription.bin", []byte("data")); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := k.Load(); !errors.Is(err, ErrNoKey) {
+		t.Skipf("keychain not usable here: %v", err)
+	}
 	from, err := Migrate(k, PortableIn(dir))
 	if err != nil {
-		t.Skipf("keychain not usable here: %v", err)
+		t.Fatalf("migrate: %v", err)
 	}
 	if from != "portable" {
 		t.Fatalf("from %q", from)

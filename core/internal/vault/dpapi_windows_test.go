@@ -28,7 +28,9 @@ func TestDPAPIRoundTrip(t *testing.T) {
 	}
 	// A damaged file is an error, not "no key".
 	os.WriteFile(d.Path, []byte("garbage"), 0o600)
-	if _, err = d.Load(); err == nil || errors.Is(err, ErrNoKey) {
+	// It cannot come back (another user, a moved profile): a lost key,
+	// not a store that is merely busy.
+	if _, err = d.Load(); !errors.Is(err, ErrKeyLost) {
 		t.Fatalf("garbage: %v", err)
 	}
 }

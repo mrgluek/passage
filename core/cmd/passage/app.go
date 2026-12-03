@@ -50,7 +50,10 @@ type App struct {
 	// storeLost: sealed files could not be opened, the link must be imported again.
 	storeLost bool
 	// storeBusy: the key store did not answer (locked Keychain); files untouched.
-	storeBusy  bool
+	storeBusy bool
+	// started is set once newApp has finished: a link.txt that arrives later
+	// is deleted after it is sealed, the one found at start is kept as .migrated.
+	started    bool
 	secretPass string // the password as last sealed
 	version    string
 	iroh       string
@@ -129,6 +132,7 @@ func newApp(dir, version, iroh, lang string, os platform) *App {
 		a.saveSettings()
 	}
 	a.loadLink()
+	a.started = true
 	return a
 }
 
@@ -164,7 +168,7 @@ func (a *App) path(name string) string { return filepath.Join(a.dir, name) }
 func (a *App) event(format string, args ...any) { a.log.add(format, args...) }
 
 func (a *App) saveSettings() {
-	if err := a.writeSecrets(); err != nil {
+	if err := a.writeSecrets(); err != nil && !errors.Is(err, vault.ErrKeyUnavailable) {
 		a.event("proxy password not saved: %v", err)
 	}
 	// A password that could not be sealed stays in passage.ini rather than be lost.
@@ -194,6 +198,9 @@ func (a *App) loadLink() {
 		} else {
 			a.linkStamp = stampOf(linkFile(a.dir))
 			a.event("link.txt moved into the private store")
+			if a.hasLink() {
+				a.clearStoreLost()
+			}
 		}
 	}
 	if err == nil {
@@ -623,6 +630,15 @@ func (a *App) viewLocked() (view, bool) {
 	v := view{Running: s.Running, HasLink: a.hasLink(), Mode: a.mode(), Routes: a.routes(),
 		My: s.My != "", Auth: s.Auth, Host: host, Port: s.Port, ProxyLink: s.socksURL(), TgLink: s.proxyLink("tg://socks"), VeltaLink: s.veltaLink(),
 		AppSeen: s.AppSeen, Lang: s.Lang, Error: a.lastErr}
+	if v.Error == "" && !v.HasLink {
+		// The home screen is the first thing seen: say why the link is gone.
+		switch {
+		case a.storeBusy:
+			v.Error = a.t.f("store_busy")
+		case a.storeLost:
+			v.Error = a.t.f("store_lost")
+		}
+	}
 	v.WhatsApp, v.WhatsAppChatPort, v.WhatsAppMediaPort = s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort
 	v.WhatsAppError = a.whatsappError
 	if s.Auth {
@@ -822,11 +838,13 @@ func (a *App) importPreview(text string) (string, error) {
 // saveLink adds the pasted links to link.txt; empty text removes the file.
 func (a *App) saveLink(text string) error {
 	incoming := text
+	// One lock for the whole call: combineLink reads the sealed link and may
+	// set aside unreadable files, which touches the app's state.
 	a.mu.Lock()
-	checkErr := a.checkRouteLinks(text)
-	a.mu.Unlock()
-	if checkErr != nil {
-		return checkErr
+	defer a.changedAfter()
+	defer a.mu.Unlock()
+	if err := a.checkRouteLinks(text); err != nil {
+		return err
 	}
 	replaced := strings.TrimSpace(text) == ""
 	if !replaced {
@@ -837,9 +855,6 @@ func (a *App) saveLink(text string) error {
 		text, replaced = combined, r
 	}
 	text = strings.TrimSpace(text)
-	a.mu.Lock()
-	defer a.changedAfter()
-	defer a.mu.Unlock()
 	pending := a.linkCfg
 	for _, line := range strings.Split(incoming, "\n") {
 		line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))

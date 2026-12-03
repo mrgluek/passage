@@ -131,6 +131,89 @@ func TestStoreLinkTxtInboxIsSealedWhenValidKeptWhenNot(t *testing.T) {
 	if a.linkText() != "not a link\n" {
 		t.Fatal("bad file not shown for fixing")
 	}
+	// A valid file dropped in while the app runs is sealed and deleted at
+	// once: no plain copy is left behind until the next start.
+	good := testLink("t.example.org") + "\n"
+	os.WriteFile(a.path(linkName), []byte(good), 0600)
+	a.mu.Lock()
+	a.loadLink()
+	a.mu.Unlock()
+	if a.linkErr != "" || !a.hasLink() {
+		t.Fatalf("valid link.txt not imported: %q", a.linkErr)
+	}
+	for _, name := range []string{linkName, linkName + ".migrated"} {
+		if _, err := os.Stat(a.path(name)); err == nil {
+			t.Errorf("%s left in the folder", name)
+		}
+	}
+	if b, err := a.vault.Read(linkBinName); err != nil || string(b) != good {
+		t.Fatalf("link.bin: %q %v", b, err)
+	}
+	if hits := plainHits(t, a.dir, "t.example.org"); len(hits) != 0 {
+		t.Fatalf("link in plain files: %v", hits)
+	}
+}
+
+func TestStoreLinkTxtFoundAtStartKeepsRollbackCopy(t *testing.T) {
+	dir := t.TempDir()
+	good := testLink("t.example.org") + "\n"
+	os.WriteFile(filepath.Join(dir, linkName), []byte(good), 0600)
+	a := newApp(dir, "dev", "", "en", &fakePlatform{})
+	if !a.hasLink() {
+		t.Fatal("link not imported")
+	}
+	if _, err := os.Stat(filepath.Join(dir, linkName+".migrated")); err != nil {
+		t.Fatal("no rollback copy for the file found at start")
+	}
+	newApp(dir, "dev", "", "en", &fakePlatform{})
+	if _, err := os.Stat(filepath.Join(dir, linkName+".migrated")); err == nil {
+		t.Fatal("rollback copy kept after a good second start")
+	}
+}
+
+func TestStoreLostNoticeClearedByLinkTxtImport(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(desktopInvite(t, key, true), false); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(a.path(vault.PortableName))
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if !b.storeLost {
+		t.Fatal("not lost")
+	}
+	os.WriteFile(b.path(linkName), []byte(testLink("t.example.org")+"\n"), 0600)
+	b.mu.Lock()
+	b.loadLink()
+	b.mu.Unlock()
+	if b.storeLost || b.settings.StoreLost {
+		t.Fatal("lost-key notice stays after the link was imported")
+	}
+	if c := newApp(a.dir, "dev", "", "en", &fakePlatform{}); c.storeLost {
+		t.Fatal("notice back after restart")
+	}
+}
+
+func TestStoreLostNoticeKeptWhenSubscribeCannotSave(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	invite := desktopInvite(t, key, true)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(invite, false); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(a.path(vault.PortableName))
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	b.subscriptionRefreshing = true
+	// A directory in the way makes saving the state fail.
+	if err := os.Mkdir(b.path(subStateName), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.subscribe(invite, false); err == nil {
+		t.Fatal("save failure ignored")
+	}
+	if !b.storeLost || !b.settings.StoreLost {
+		t.Fatal("lost-key notice dropped although nothing was saved")
+	}
 }
 
 func TestStoreLostKeyIsSaidPlainlyAndNothingIsDeleted(t *testing.T) {
@@ -286,4 +369,147 @@ func TestStoreUnavailableDuringMigrationKeepsPasswordInIni(t *testing.T) {
 	if ini, _ = os.ReadFile(filepath.Join(dir, iniName)); strings.Contains(string(ini), "keepme1234") {
 		t.Fatal("password stays in passage.ini after the store works")
 	}
+}
+
+// toggle is a key store that can be locked and unlocked while the app runs.
+type toggle struct {
+	vault.Portable
+	locked, noSave bool
+}
+
+func (b *toggle) Load() ([]byte, error) {
+	if b.locked {
+		return nil, errors.New("locked")
+	}
+	return b.Portable.Load()
+}
+
+func (b *toggle) Save(k []byte) error {
+	if b.noSave {
+		return errors.New("denied")
+	}
+	return b.Portable.Save(k)
+}
+
+func withKeys(t *testing.T, k func(dir string) vault.KeyStore) {
+	t.Helper()
+	old := keyStoresFor
+	keyStoresFor = func(dir string) (vault.KeyStore, []vault.KeyStore) { return k(dir), nil }
+	t.Cleanup(func() { keyStoresFor = old })
+}
+
+func TestStoreRecoveredKeychainDoesNotOverwriteSealedPassword(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(desktopInvite(t, key, true), false); err != nil {
+		t.Fatal(err)
+	}
+	pass := a.settings.Pass
+	secrets, _ := os.ReadFile(a.path(secretsName))
+	state, _ := os.ReadFile(a.path(subStateName))
+	store := &toggle{locked: true}
+	withKeys(t, func(dir string) vault.KeyStore { store.Portable = vault.PortableIn(dir); return store })
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if !b.storeBusy {
+		t.Fatal("busy not noticed")
+	}
+	// The user unlocks the keychain; the running app saves its settings,
+	// changes the link and so on, all with placeholder values.
+	store.locked = false
+	b.mu.Lock()
+	b.saveSettings()
+	b.mu.Unlock()
+	b.saveLink(testLink("t.example.org"))
+	if got, _ := os.ReadFile(a.path(secretsName)); string(got) != string(secrets) {
+		t.Fatal("secrets.bin overwritten with the throwaway password")
+	}
+	if got, _ := os.ReadFile(a.path(subStateName)); string(got) != string(state) {
+		t.Fatal("subscription.bin overwritten")
+	}
+	// After a restart everything is back.
+	keyStoresFor = func(dir string) (vault.KeyStore, []vault.KeyStore) { return vault.PortableIn(dir), nil }
+	c := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if c.settings.Pass != pass || len(c.linkCfg.Subscriptions) != 1 {
+		t.Fatal("data lost")
+	}
+}
+
+func TestStoreFirstStartWithKeychainDenyingNewKeyLosesNothing(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	src := newSubscriptionTestApp(t, "en")
+	if err := src.subscribe(desktopInvite(t, key, true), false); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := src.stateFile().Read()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "subscriptions.json"), state, 0600)
+	os.WriteFile(filepath.Join(dir, iniName), []byte("[proxy]\nport=23456\nuser=u\npass=keepme1234\nrunning=false\n"), 0600)
+	// No key yet and the store refuses to take one (locked or denied).
+	store := &toggle{noSave: true}
+	withKeys(t, func(d string) vault.KeyStore { store.Portable = vault.PortableIn(d); return store })
+	a := newApp(dir, "dev", "", "en", &fakePlatform{})
+	if !a.storeBusy {
+		t.Fatal("a store that refuses a new key is not reported as busy")
+	}
+	if v := a.linkView(false); !strings.Contains(v.Error, "did not answer") {
+		t.Fatalf("message %q", v.Error)
+	}
+	if v := a.view(); !strings.Contains(v.Error, "did not answer") {
+		t.Fatalf("home shows %q", v.Error)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "subscriptions.json")); err != nil {
+		t.Fatal("subscriptions.json taken away")
+	}
+	if ini, _ := os.ReadFile(filepath.Join(dir, iniName)); !strings.Contains(string(ini), "pass=keepme1234") {
+		t.Fatalf("password dropped from passage.ini: %s", ini)
+	}
+	// The store works at the next start: nothing was lost.
+	keyStoresFor = func(d string) (vault.KeyStore, []vault.KeyStore) { return vault.PortableIn(d), nil }
+	b := newApp(dir, "dev", "", "en", &fakePlatform{})
+	if b.settings.Pass != "keepme1234" || len(b.linkCfg.Subscriptions) != 1 {
+		t.Fatal("data lost after a denied first start")
+	}
+}
+
+func TestStoreLostShownOnHome(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(desktopInvite(t, key, true), false); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(a.path(vault.PortableName))
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if v := b.view(); !strings.Contains(v.Error, "Import the link again") {
+		t.Fatalf("home shows %q", v.Error)
+	}
+}
+
+// Run with -race: saveLink used to touch the app state outside the lock
+// (through the lost-key handling in combineLink) while other calls held it.
+func TestStoreSaveLinkRacesWithViews(t *testing.T) {
+	a := newSubscriptionTestApp(t, "en")
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				a.view()
+				a.linkView(true)
+			}
+		}
+	}()
+	for i := 0; i < 150; i++ {
+		a.mu.Lock()
+		a.vault.Write(linkBinName, []byte(testLink("t.example.org")+"\n"))
+		// The key goes missing behind the running app's back.
+		os.Remove(a.path(vault.PortableName))
+		a.vault = vault.New(a.dir, vault.PortableIn(a.dir))
+		a.mu.Unlock()
+		a.saveLink(testLink("v.example.org"))
+	}
+	close(stop)
+	<-done
 }

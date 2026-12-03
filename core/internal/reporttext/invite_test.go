@@ -40,3 +40,17 @@ func TestRedactRemovesInvite(t *testing.T) {
 		}
 	}
 }
+
+// Not every invite is a link: a bare field in a log line or JSON must go too.
+func TestRedactRemovesBareInviteFields(t *testing.T) {
+	for _, line := range []string{
+		"invite=v2.examplepayload0123456789",
+		`{"invite":"v2.examplepayload0123456789"}`,
+		"invite: v2.examplepayload0123456789",
+	} {
+		got := Redact(line)
+		if strings.Contains(got, "examplepayload") || !strings.Contains(got, "[redacted]") {
+			t.Errorf("%q -> %q", line, got)
+		}
+	}
+}
