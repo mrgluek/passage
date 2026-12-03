@@ -168,11 +168,14 @@ the app history in `passage.log`, and the link, subscriptions and proxy
 password encrypted in `link.bin`, `subscription.bin` and `secrets.bin`, with
 their key in `portable.bin` (made on first start; never send these files to
 anyone). Put a new `link.txt` there to update the link (one link per line);
-Passage reads it within a few seconds, stores it encrypted and removes the
-file. The encryption keeps the link out of backups, file scanners and reports
-and away from other users of the computer; it does not stop a program that runs
-as you, and a copied folder carries its key. A Scoop install keeps the key under
-your Windows account instead, and the macOS app in the Keychain. The window uses the Microsoft Edge WebView2
+Passage reads it within a few seconds, stores it encrypted and deletes the
+file. Because `portable.bin` sits beside the data, a copy or backup of the
+whole folder, or another Windows user who can read the folder, can read
+everything; the encryption hides the link from programs that scan files for
+text keys and from reports, and it does not stop a program that runs as you.
+A Scoop install keeps the key in `key.dpapi`, protected for your Windows
+account, so a copy of the data without it is unreadable; the macOS app keeps
+the key in the login Keychain. The window uses the Microsoft Edge WebView2
 Runtime that comes with Windows; on a system without it, Passage offers the
 download and the proxy keeps working. SmartScreen may warn about an unsigned
 program first. When a route that needs the helper `passage-iroh` is used for

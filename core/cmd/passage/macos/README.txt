@@ -28,7 +28,7 @@ Settings, the encrypted link and logs are in:
   ~/Library/Application Support/Passage
 The key for the encrypted files is in your login Keychain (item
 "info.gluek.passage.vault"), on this Mac only. A link.txt put in that folder is
-read, stored encrypted and removed.
+read, stored encrypted and deleted.
 
 If macOS asks for approval to launch at login, allow Passage in
 System Settings > General > Login Items, then enable it in Passage again.
