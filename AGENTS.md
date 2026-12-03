@@ -9,7 +9,9 @@ other apps on the phone. It has two parts:
   standalone on Linux, macOS or Windows. `cmd/passage` is the Windows app
   (`passage.exe`): a tray icon (`fyne.io/systray`) and a WebView2 window
   (`jchv/go-webview2`) showing `ui/index.html`, with settings in
-  `passage.ini` and the link in `link.txt` next to the program. Its strings
+  `passage.ini` next to the program; the link, subscriptions and proxy
+  password are sealed files (`core/internal/vault`) with the key in
+  `portable.bin`, DPAPI (Scoop) or the macOS Keychain; `link.txt` is an inbox. Its strings
   are in `strings.go` (English and Russian). On macOS with cgo enabled it
   runs a menu bar app with a WKWebView window; settings live in
   `~/Library/Application Support/Passage`. Other platforms, and macOS

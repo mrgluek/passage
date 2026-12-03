@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.9.16
+
+- Desktop and `passage-cli`: the subscription (routes, keys and the invite that
+  Share shows), the saved link text and the local proxy password are no longer
+  stored as plain text. They are kept in encrypted files (`subscription.bin`,
+  `link.bin`, `secrets.bin`; the CLI keeps `subscription.bin`), and
+  `passage.ini` no longer has the password. The key is `portable.bin`, made on
+  first start in the same folder (permissions 0600 on Linux and macOS); a Scoop
+  install keeps it under your Windows account (DPAPI) in the persist folder;
+  the macOS app keeps it in the login Keychain, on this Mac only.
+- This protects against other users of the computer, backups and cloud copies
+  of the folder (for the Scoop and macOS key, which is not in the folder),
+  programs that scan files for keys, and a folder zipped into a report. It does
+  not protect against a program that runs as you: it can read the same key. A
+  portable (zip, Linux) folder carries its own key, so whoever has the whole
+  folder can read it. Reports never include these files.
+- First start of this version moves the old files in: `subscriptions.json`,
+  `link.txt` and the password line of `passage.ini` are checked after
+  encryption and kept as `.migrated` for one more start, then deleted. An older
+  version cannot read the new files; to go back, restore the `.migrated`
+  copies. `link.txt` still works as an inbox: a valid file is read, stored
+  encrypted and removed; an invalid one stays so it can be fixed.
+- If the key is missing or no longer works (a restored backup, the folder moved
+  to another computer or Windows user), Passage says so: the saved link must be
+  imported again and the proxy password is new. The unreadable files are kept as
+  `.lost`. If the Keychain does not answer (locked or denied), nothing is
+  changed and the message asks to unlock it and restart.
+- Moving a folder between a zip and a Scoop install moves the key as well.
+
 ## 0.9.15
 
 - Uploads are no longer closed as stalled while their send queue is still

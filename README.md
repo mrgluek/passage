@@ -164,9 +164,15 @@ On Windows 10 or later, unpack `passage-<version>-windows-amd64.zip` and run
 `passage.exe`; there is nothing else to install. It shows a window like the
 phone app's and keeps running in the notification area when the window is
 closed. Everything stays in the unpacked folder: settings in `passage.ini`,
-the link in `link.txt` (one link per line) and the app history in
-`passage.log`. Put a new `link.txt` there to update the link; Passage reads
-it again within a few seconds. The window uses the Microsoft Edge WebView2
+the app history in `passage.log`, and the link, subscriptions and proxy
+password encrypted in `link.bin`, `subscription.bin` and `secrets.bin`, with
+their key in `portable.bin` (made on first start; never send these files to
+anyone). Put a new `link.txt` there to update the link (one link per line);
+Passage reads it within a few seconds, stores it encrypted and removes the
+file. The encryption keeps the link out of backups, file scanners and reports
+and away from other users of the computer; it does not stop a program that runs
+as you, and a copied folder carries its key. A Scoop install keeps the key under
+your Windows account instead, and the macOS app in the Keychain. The window uses the Microsoft Edge WebView2
 Runtime that comes with Windows; on a system without it, Passage offers the
 download and the proxy keeps working. SmartScreen may warn about an unsigned
 program first. When a route that needs the helper `passage-iroh` is used for
@@ -192,7 +198,7 @@ update command instead of replacing its own files.
 
 Settings → **Updates** checks for a new version and installs it: Passage
 replaces its program files in the same folder and starts again, keeping
-`passage.ini`, `link.txt` and the app history. If the new version does not
+`passage.ini`, the encrypted files and the app history. If the new version does not
 start, the previous one comes back.
 
 On macOS 13 or later, unpack `passage-<version>-darwin-arm64.zip` for Apple
@@ -271,7 +277,7 @@ Use `amd64` as the script's third argument on Intel Macs and in the archive
 name. The bundle includes the iroh helper and uses the same window as the
 Windows app. Closing the window keeps Passage running in the menu bar;
 choose Open Passage to show it again, or Quit to stop it. Settings and
-`link.txt` live in `~/Library/Application Support/Passage`. The executable
+the encrypted link live in `~/Library/Application Support/Passage`; the key is in the login Keychain. The executable
 also accepts `-dir <folder>` for a separate test configuration.
 
 Builds use an ad hoc signature, without an Apple Developer ID or notarization.
