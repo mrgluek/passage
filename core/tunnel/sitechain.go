@@ -368,6 +368,7 @@ func (r *siteRelay) replay(c net.Conn, w siteWay, upEnded bool) bool {
 // Until the site's first byte it may move to the next way (see siteSwitchWait).
 func (t *Tunnel) connectSite(c bufferedConn, entry *siteEntry, host, addr string) {
 	started := t.timeNow()
+	entry = entry.forHost(host, started) // memory per host, not per listed entry
 	remote, route, strat, tried, err := t.dialSiteWay(entry, addr)
 	if err != nil {
 		t.siteFailed(entry, host, siteFailStage(err), tried, t.timeNow().Sub(started))

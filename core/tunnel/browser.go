@@ -224,6 +224,50 @@ func (t *Tunnel) dialSite(entry *siteEntry, addr string) (net.Conn, Route, []Rou
 
 // dialSiteWay is dialSite that also names the smart strategy it used.
 func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
+	c, r, name, tried, err := t.dialSiteRoutes(entry, addr)
+	if err == nil || !entry.tunnel || entry.only || !errors.Is(err, errDestinationRefused) {
+		return c, r, name, tried, err
+	}
+	// The exit refused the destination (it may allow only the listed host): not
+	// a failure of the tunnel. Try direct and smart for this connection; the
+	// host does not turn tunnel-only.
+	t.mu.Lock()
+	if t.mode == ModeAlways {
+		t.mu.Unlock()
+		return c, r, name, tried, err
+	}
+	ways := t.ways
+	strategies := t.siteStrategiesLocked()
+	t.mu.Unlock()
+	now := t.timeNow()
+	strat, _ := t.pickSiteStrategy(entry, strategies, now)
+	ways[RouteSmart] = way{}
+	if strat.dial != nil {
+		ways[RouteSmart] = way{strat.dial, directDialTimeout}
+	}
+	for _, r2 := range []Route{RouteDirect, RouteSmart} {
+		if ways[r2].dial == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(t.ctx, ways[r2].timeout)
+		c2, err2 := t.siteDial(entry, r2, ways, "")(ctx, "tcp", addr)
+		cancel()
+		if !slices.Contains(tried, r2) {
+			tried = append(tried, r2)
+		}
+		if err2 == nil {
+			name := ""
+			if r2 == RouteSmart {
+				name = strat.name
+			}
+			return c2, r2, name, tried, nil
+		}
+		t.siteDialFailed(entry, r2, err2, now)
+	}
+	return c, r, name, tried, err
+}
+
+func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
 	t.mu.Lock()
 	ways := t.ways
 	strategies := t.siteStrategiesLocked()

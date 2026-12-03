@@ -11,6 +11,8 @@
   without a clean stop are removed, if nothing uses them and they are at least
   a minute old (five minutes if they have no socket). On Windows a folder that
   another program holds open is kept.
+- Sites: subdomains of a site set to the tunnel no longer fail when the main
+  site is blocked. A site refused by an exit is now tried directly.
 
 ## 0.9.16
 
