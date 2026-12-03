@@ -269,12 +269,10 @@ const stateName = "subscription.bin"
 // openState opens the sealed subscription state in dir. The state of an
 // older version (subscriptions.json, plain text) moves into it first; the
 // old file stays as .migrated until the next start.
-func openState(dir string) vault.File {
+func openState(dir string) (vault.File, error) {
 	v := vault.New(dir, vault.PortableIn(dir))
-	if _, err := v.Adopt(filepath.Join(dir, "subscriptions.json"), stateName); err != nil && !errors.Is(err, vault.ErrKeyLost) {
-		fmt.Fprintln(os.Stderr, "passage-cli: old subscription state not moved:", err)
-	}
-	return vault.File{V: v, Name: stateName}
+	_, err := v.Adopt(filepath.Join(dir, "subscriptions.json"), stateName)
+	return vault.File{V: v, Name: stateName}, err
 }
 
 // loadState opens the sealed state in dir and reads it. A key that does not
@@ -282,8 +280,16 @@ func openState(dir string) vault.File {
 // subscriptions.json that was skipped meanwhile. A key store that does not
 // answer is fatal: nothing is changed.
 func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, error) {
-	state := openState(dir)
-	cfg, exists, err := loadSubscriptions(state)
+	state, err := openState(dir)
+	if err != nil && !errors.Is(err, vault.ErrKeyLost) && !errors.Is(err, vault.ErrKeyUnavailable) {
+		fmt.Fprintln(warn, "passage-cli: old subscription state not moved:", err)
+		err = nil // the sealed state may still be readable
+	}
+	var cfg tunnel.Config
+	exists := false
+	if err == nil {
+		cfg, exists, err = loadSubscriptions(state)
+	}
 	switch {
 	case errors.Is(err, vault.ErrKeyLost):
 		fmt.Fprintln(warn, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
@@ -291,9 +297,15 @@ func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, err
 			return state, tunnel.Config{}, false, e
 		}
 		if _, e := state.V.Adopt(filepath.Join(dir, "subscriptions.json"), stateName); e != nil {
+			if errors.Is(e, vault.ErrKeyUnavailable) {
+				return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
+			}
 			fmt.Fprintln(warn, "passage-cli: old subscription state not moved:", e)
 		}
 		cfg, exists, err = loadSubscriptions(state)
+		if errors.Is(err, vault.ErrKeyUnavailable) {
+			return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
+		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
 		}

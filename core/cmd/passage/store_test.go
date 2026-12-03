@@ -513,3 +513,63 @@ func TestStoreSaveLinkRacesWithViews(t *testing.T) {
 	close(stop)
 	<-done
 }
+
+func TestStoreFailedKeyMigrationBlocksInsteadOfLosingKey(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(desktopInvite(t, key, true), false); err != nil {
+		t.Fatal(err)
+	}
+	pass := a.settings.Pass
+	// The key is still in portable.bin; the system store in use refuses it.
+	denied := &toggle{noSave: true}
+	old := keyStoresFor
+	keyStoresFor = func(dir string) (vault.KeyStore, []vault.KeyStore) {
+		denied.Portable = vault.PortableIn(filepath.Join(dir, "elsewhere"))
+		return denied, []vault.KeyStore{vault.PortableIn(dir)}
+	}
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	keyStoresFor = old
+	if !b.storeBusy || b.storeLost {
+		t.Fatalf("busy=%v lost=%v", b.storeBusy, b.storeLost)
+	}
+	for _, name := range []string{subStateName, secretsName, vault.PortableName} {
+		if _, err := os.Stat(a.path(name)); err != nil {
+			t.Errorf("%s gone: %v", name, err)
+		}
+		if _, err := os.Stat(a.path(name + ".lost")); err == nil {
+			t.Errorf("%s set aside as lost on a failed key move", name)
+		}
+	}
+	if b.settings.StoreLost {
+		t.Fatal("store_lost written to passage.ini")
+	}
+	// The next start, with a working store, has everything.
+	c := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if c.settings.Pass != pass || len(c.linkCfg.Subscriptions) != 1 {
+		t.Fatal("data lost after a key move that failed")
+	}
+}
+
+func TestStoreBusyShownEvenWhenLinkTxtIsLoaded(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, linkName), []byte(testLink("t.example.org")+"\n"), 0600)
+	store := &toggle{noSave: true}
+	withKeys(t, func(d string) vault.KeyStore { store.Portable = vault.PortableIn(d); return store })
+	a := newApp(dir, "dev", "", "en", &fakePlatform{})
+	if !a.hasLink() {
+		t.Fatal("link.txt not loaded")
+	}
+	if !a.storeBusy {
+		t.Fatal("not busy")
+	}
+	if v := a.view(); !strings.Contains(v.Error, "did not answer") {
+		t.Fatalf("home shows %q", v.Error)
+	}
+	if v := a.linkView(false); !strings.Contains(v.Error, "did not answer") {
+		t.Fatalf("settings shows %q", v.Error)
+	}
+	if _, err := os.Stat(filepath.Join(dir, linkName)); err != nil {
+		t.Fatal("link.txt taken away although it was not sealed")
+	}
+}

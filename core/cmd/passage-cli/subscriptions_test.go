@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	links "github.com/mrgluek/passage-link/link"
@@ -101,7 +103,7 @@ func TestCLIStateIsSealedMigratedAndLossIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An older version left plain state: it moves into the sealed file.
-	state := openState(dir)
+	state, _ := openState(dir)
 	if _, err = os.Stat(old); err == nil {
 		t.Fatal("plain state still in place")
 	}
@@ -120,7 +122,7 @@ func TestCLIStateIsSealedMigratedAndLossIsReported(t *testing.T) {
 	if err = os.Remove(filepath.Join(dir, "portable.bin")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = loadSubscriptions(openState(dir)); !errors.Is(err, vault.ErrKeyLost) {
+	if _, _, err = loadSubscriptions(mustState(t, dir)); !errors.Is(err, vault.ErrKeyLost) {
 		t.Fatalf("got %v", err)
 	}
 	if _, err = os.Stat(filepath.Join(dir, stateName)); err != nil {
@@ -134,7 +136,7 @@ func TestCLIAdoptsRestoredPlainStateAfterKeyLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := openState(dir)
+	state, _ := openState(dir)
 	if err = tunnel.SaveSubscriptionStateTo(state, sub.Config); err != nil {
 		t.Fatal(err)
 	}
@@ -155,5 +157,64 @@ func TestCLIAdoptsRestoredPlainStateAfterKeyLoss(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(dir, "subscriptions.json")); err == nil {
 		t.Fatal("plain file not moved in")
+	}
+}
+
+func mustState(t *testing.T, dir string) vault.File {
+	t.Helper()
+	state, err := openState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestCLIKeyStoreThatCannotSaveIsFatalAndChangesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder that cannot be written")
+	}
+	dir := t.TempDir()
+	sub, err := tunnel.SubscribeLink(tunnel.Config{}, cliInvite(t, 1), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "subscriptions.json")
+	if err = tunnel.SaveSubscriptionState(plain, sub.Config); err != nil {
+		t.Fatal(err)
+	}
+	// No key yet and none can be written: not a start with no subscriptions.
+	if err = os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	var warn bytes.Buffer
+	if _, _, _, err = loadState(dir, &warn); err == nil {
+		t.Fatal("a key store that cannot save started with no subscriptions")
+	}
+	if _, e := os.Stat(plain); e != nil {
+		t.Fatal("subscriptions.json taken away")
+	}
+}
+
+func TestCLIDamagedKeyFileIsResetAndPlainStateAdopted(t *testing.T) {
+	dir := t.TempDir()
+	sub, err := tunnel.SubscribeLink(tunnel.Config{}, cliInvite(t, 1), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tunnel.SaveSubscriptionState(filepath.Join(dir, "subscriptions.json"), sub.Config); err != nil {
+		t.Fatal(err)
+	}
+	// No subscription.bin yet and a damaged key file: said, reset, adopted.
+	if err = os.WriteFile(filepath.Join(dir, "portable.bin"), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warn bytes.Buffer
+	_, cfg, exists, err := loadState(dir, &warn)
+	if err != nil || !exists || len(cfg.Subscriptions) != 1 {
+		t.Fatalf("%v %v %d\n%s", err, exists, len(cfg.Subscriptions), warn.String())
+	}
+	if !strings.Contains(warn.String(), "import the link again") {
+		t.Fatalf("no plain message: %q", warn.String())
 	}
 }

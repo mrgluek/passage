@@ -630,12 +630,13 @@ func (a *App) viewLocked() (view, bool) {
 	v := view{Running: s.Running, HasLink: a.hasLink(), Mode: a.mode(), Routes: a.routes(),
 		My: s.My != "", Auth: s.Auth, Host: host, Port: s.Port, ProxyLink: s.socksURL(), TgLink: s.proxyLink("tg://socks"), VeltaLink: s.veltaLink(),
 		AppSeen: s.AppSeen, Lang: s.Lang, Error: a.lastErr}
-	if v.Error == "" && !v.HasLink {
-		// The home screen is the first thing seen: say why the link is gone.
+	if v.Error == "" {
+		// The home screen is the first thing seen: say why the link is gone,
+		// or why nothing can be saved (a link.txt may be loaded meanwhile).
 		switch {
 		case a.storeBusy:
 			v.Error = a.t.f("store_busy")
-		case a.storeLost:
+		case a.storeLost && !v.HasLink:
 			v.Error = a.t.f("store_lost")
 		}
 	}
@@ -753,7 +754,7 @@ func (a *App) linkView(withText bool) linkView {
 	if a.storeLost && a.linkErr == "" && !v.Has {
 		v.Error = a.t.f("store_lost")
 	}
-	if a.storeBusy && a.linkErr == "" && !v.Has {
+	if a.storeBusy && a.linkErr == "" {
 		v.Error = a.t.f("store_busy")
 	}
 	if withText || a.linkErr != "" {

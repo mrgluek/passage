@@ -5,8 +5,23 @@ package vault
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
+
+// failOrSkip skips when the keychain refuses a write because it is locked or
+// the session has no GUI (an SSH or sandboxed run): reading a missing item
+// works there, adding one does not. Any other failure is a bug.
+func failOrSkip(t *testing.T, what string, err error) {
+	t.Helper()
+	msg := err.Error()
+	for _, marker := range []string{"authorization", "-60008", "-25308", "-25293", "User interaction is not allowed", "exit status 152"} {
+		if strings.Contains(msg, marker) {
+			t.Skipf("keychain not writable here (%s): %v", what, err)
+		}
+	}
+	t.Fatalf("%s: %v", what, err)
+}
 
 // Uses the real login keychain with a throwaway item that is removed at the end.
 func TestKeychainRoundTrip(t *testing.T) {
@@ -16,9 +31,8 @@ func TestKeychainRoundTrip(t *testing.T) {
 		t.Skipf("keychain not usable here: %v", err)
 	}
 	key := bytes.Repeat([]byte{0xab}, keySize)
-	// The keychain answered a read, so a failing Save is a bug, not a skip.
 	if err := k.Save(key); err != nil {
-		t.Fatalf("save: %v", err)
+		failOrSkip(t, "save", err)
 	}
 	if got, err := k.Load(); err != nil || !bytes.Equal(got, key) {
 		t.Fatalf("load: %v", err)
@@ -55,7 +69,7 @@ func TestVaultOverKeychainAndPortableMove(t *testing.T) {
 	}
 	from, err := Migrate(k, PortableIn(dir))
 	if err != nil {
-		t.Fatalf("migrate: %v", err)
+		failOrSkip(t, "migrate", err)
 	}
 	if from != "portable" {
 		t.Fatalf("from %q", from)

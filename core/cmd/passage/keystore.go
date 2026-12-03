@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/mrgluek/passage/core/internal/vault"
@@ -15,10 +16,17 @@ var keyStoresFor = keyStores
 func newVault(dir string) (*vault.Vault, string) {
 	use, from := keyStoresFor(dir)
 	note := ""
+	v := vault.New(dir, use)
 	if moved, err := vault.Migrate(use, from...); err != nil {
 		note = fmt.Sprintf("key not moved into the %s store: %v", use.Kind(), err)
+		// The old key is still where it was, but the store in use has none:
+		// without this the sealed files would look like a lost key and be
+		// set aside. Nothing is touched until the next start.
+		if _, e := use.Load(); e != nil && !errors.Is(e, vault.ErrKeyLost) {
+			v.Block()
+		}
 	} else if moved != "" {
 		note = fmt.Sprintf("key moved from the %s store to the %s store", moved, use.Kind())
 	}
-	return vault.New(dir, use), note
+	return v, note
 }

@@ -99,7 +99,9 @@ func (a *App) openStore(legacyPass bool) {
 func (a *App) storeFailed(err error) {
 	if errors.Is(err, vault.ErrKeyUnavailable) {
 		// A locked or denied key store: the files are fine, nothing is moved.
-		a.event("private files not opened: key store not available")
+		if !a.storeBusy {
+			a.event("private files not opened: key store not available")
+		}
 		a.storeBusy = true
 		return
 	}

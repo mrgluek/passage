@@ -33,6 +33,8 @@
   `.lost`. If the Keychain does not answer (locked or denied), nothing is
   changed and the message asks to unlock it and restart.
 - Moving a folder between a zip and a Scoop install moves the key as well.
+- Bug reports on Android and on desktop also hide bare `invite` fields, not only
+  invite links.
 
 ## 0.9.15
 

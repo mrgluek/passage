@@ -215,6 +215,15 @@ func (v *Vault) block(cause error) error {
 	return fmt.Errorf("%w: %v", ErrKeyUnavailable, cause)
 }
 
+// Block marks the vault unavailable until restart, for a failure the vault
+// did not see itself (a key that could not be moved into the system store).
+// No file is read, written or set aside afterwards.
+func (v *Vault) Block() {
+	v.mu.Lock()
+	v.blocked = true
+	v.mu.Unlock()
+}
+
 // Exists reports whether the sealed file is present.
 func (v *Vault) Exists(name string) bool {
 	_, err := os.Stat(v.path(name))
@@ -224,6 +233,14 @@ func (v *Vault) Exists(name string) bool {
 // Read returns the content of a sealed file. os.ErrNotExist means there is
 // none. ErrKeyLost means the file exists and cannot be opened.
 func (v *Vault) Read(name string) ([]byte, error) {
+	// A blocked vault knows nothing about its files: a missing one is no
+	// proof that there is none.
+	v.mu.Lock()
+	blocked := v.blocked
+	v.mu.Unlock()
+	if blocked {
+		return nil, ErrKeyUnavailable
+	}
 	blob, err := os.ReadFile(v.path(name))
 	if err != nil {
 		return nil, err

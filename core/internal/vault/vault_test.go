@@ -305,3 +305,18 @@ func TestFailedKeySaveIsUnavailableNotAFatalError(t *testing.T) {
 		t.Fatalf("cause dropped: %v", err)
 	}
 }
+
+func TestBlockedVaultDoesNotAnswerForMissingFiles(t *testing.T) {
+	v, dir := newTest(t)
+	v.Block()
+	// A missing file proves nothing while the key store is unknown.
+	if _, err := v.Read("subscription.bin"); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("read: %v", err)
+	}
+	if err := v.Write("subscription.bin", []byte("x")); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, PortableName)); err == nil {
+		t.Fatal("a key was made")
+	}
+}
