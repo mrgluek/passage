@@ -18,6 +18,7 @@ require (
 
 require (
 	github.com/mrgluek/passage-link v0.0.0
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.getoutline.org/sdk v0.0.23
 	golang.org/x/crypto v0.55.0
 	golang.org/x/sys v0.47.0

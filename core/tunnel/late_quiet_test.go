@@ -106,7 +106,7 @@ func TestEarlyFreezeIsYoungAndSmall(t *testing.T) {
 		{time.Minute + time.Second, 100, false},
 		{110 * time.Second, 266, false},
 	} {
-		if got := earlyFreeze(c.age, c.received); got != c.want {
+		if got := earlyFreeze(c.age, c.received, 0); got != c.want {
 			t.Errorf("age %v, received %d: early freeze = %v, want %v", c.age, c.received, got, c.want)
 		}
 	}

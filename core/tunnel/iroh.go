@@ -28,6 +28,14 @@ var ErrDestinationRefused = errDestinationRefused
 // not connect, as opposed to a destination it does not allow.
 var errDestinationUnreachable = fmt.Errorf("%w: unreachable", errDestinationRefused)
 
+// errNetworkUnreachable is SOCKS reply 3: the exit has no path to the
+// destination's network, as for IPv6 on an exit without it.
+var errNetworkUnreachable = fmt.Errorf("%w: network", errDestinationUnreachable)
+
+// errIPv6Off is returned for an IPv6 destination when every route that
+// carries IPv6 has answered that it cannot reach IPv6 lately.
+var errIPv6Off = fmt.Errorf("%w: routes answered no IPv6", errNoIPv6Route)
+
 // irohConnSilence (seconds) ends a forwarded connection that stayed silent, so
 // a peer that vanished does not keep its buffers. Long enough for a chat
 // connection waiting in IMAP IDLE, which is renewed within 29 minutes.
@@ -298,7 +306,10 @@ func socksRequest(conn net.Conn, target string) error {
 	if head[1] == 2 {
 		return errDestinationRefused
 	}
-	if head[1] >= 3 && head[1] <= 6 {
+	if head[1] == 3 {
+		return errNetworkUnreachable
+	}
+	if head[1] >= 4 && head[1] <= 6 {
 		return errDestinationUnreachable
 	}
 	if head[1] != 0 {

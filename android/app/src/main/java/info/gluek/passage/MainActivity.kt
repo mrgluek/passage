@@ -39,6 +39,7 @@ class MainActivity : ThemedActivity() {
     private lateinit var primary: Button
     private lateinit var secondary: Button
     private lateinit var manualBox: LinearLayout
+    private lateinit var subscriptionHint: TextView
     private lateinit var setup: LinearLayout
     private lateinit var batteryCard: LinearLayout
     private lateinit var backgroundCard: LinearLayout
@@ -217,6 +218,10 @@ class MainActivity : ThemedActivity() {
             })
         }
         status.addView(manualBox)
+        subscriptionHint = Ui.hint(this, getString(R.string.home_sub_none)).apply {
+            setPadding(0, 0, 0, Ui.dp(this@MainActivity, 10))
+        }
+        status.addView(subscriptionHint)
         primary = Ui.primaryButton(this, "") { if (!settings.hasLink) addLink() else onStartClicked() }
         secondary = Ui.textButton(this, "") { onStartStop() }.apply {
             minHeight = Ui.dp(this@MainActivity, 40)
@@ -552,6 +557,7 @@ class MainActivity : ThemedActivity() {
         primary.setText(if (!hasLink) R.string.home_add_link else if (error) R.string.home_try_again else R.string.home_turn_on)
         secondary.visibility = if (active || !hasLink) View.VISIBLE else View.GONE
         secondary.setText(if (active) R.string.home_turn_off else R.string.home_turn_on)
+        subscriptionHint.visibility = if (HomeSetup.subscriptionHintVisible(settings.subscriptions.size)) View.VISIBLE else View.GONE
         manualBox.visibility = if (settings.mode == "auto") View.GONE else View.VISIBLE
         val notice = Subscriptions.decodeNotice(settings.routesNotice)?.takeUnless { it.stale(System.currentTimeMillis()) }
         routesNoticeBox.visibility = if (notice == null) View.GONE else View.VISIBLE

@@ -48,7 +48,7 @@ func (t *Tunnel) recordFailedDial(g *group, route string, err error, waited time
 	if g.kind == kindTelegram && route == RouteDirect.String() && errors.Is(err, context.Canceled) {
 		return
 	}
-	if routeGone(err) || errors.Is(err, errDestinationRefused) {
+	if routeGone(err) || errors.Is(err, errDestinationRefused) || errors.Is(err, errNoIPv6Route) {
 		// a vanished route or an exit's policy answer says nothing about the group
 		return
 	}

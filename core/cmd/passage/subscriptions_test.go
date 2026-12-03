@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -556,5 +557,46 @@ func TestSubscriptionRowShowsSharedRoutesAfterSuccess(t *testing.T) {
 	a.mu.Unlock()
 	if !strings.Contains(rows[1].Detail, "provided by another subscription") || strings.Contains(rows[0].Detail, "provided by another") {
 		t.Fatalf("%q / %q", rows[0].Detail, rows[1].Detail)
+	}
+}
+
+func TestDesktopShareKeepsInviteAndHidesItFromView(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	invite := desktopInvite(t, key, true)
+	old := tunnel.AuthorKey
+	tunnel.AuthorKey = base64.RawURLEncoding.EncodeToString(pub)
+	t.Cleanup(func() { tunnel.AuthorKey = old })
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(invite, false); err != nil {
+		t.Fatal(err)
+	}
+	id := a.linkCfg.Subscriptions[0].ID
+	share, err := a.shareSubscription(id)
+	if err != nil || share.Invite != invite || len(share.QR) == 0 {
+		t.Fatalf("share %v", err)
+	}
+	if rows := a.subscriptionRowsLocked(); len(rows) != 1 || !rows[0].CanShare {
+		t.Fatal(rows)
+	}
+	// The window state and the status text never carry the invite.
+	raw, _ := json.Marshal(a.view())
+	if strings.Contains(string(raw), invite) || strings.Contains(string(raw), "v2.") {
+		t.Fatal("invite in view")
+	}
+	// It survives a restart from the sidecar.
+	b := newApp(a.dir, "dev", "", "en", &fakePlatform{})
+	if got, err := b.shareSubscription(id); err != nil || got.Invite != invite {
+		t.Fatal("not kept after restart", err)
+	}
+	// A subscription stored without it asks for the link again.
+	for _, lang := range []string{"en", "ru"} {
+		c := newSubscriptionTestApp(t, lang)
+		c.linkCfg.Subscriptions = []tunnel.Subscription{{ID: id, Name: "Example", Signer: pub}}
+		if rows := c.subscriptionRowsLocked(); rows[0].CanShare {
+			t.Fatal("legacy row can share")
+		}
+		if _, err := c.shareSubscription(id); err == nil || err.Error() != c.t.f("sub_share_relink") {
+			t.Fatal(lang, err)
+		}
 	}
 }

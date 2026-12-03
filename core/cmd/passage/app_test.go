@@ -448,7 +448,7 @@ func TestSettingsEmptySections(t *testing.T) {
 			if got := a.linkView(false); len(got.Routes) != 0 || got.RoutesEmpty != a.t.f("saved_routes_empty") {
 				t.Fatalf("empty routes: %+v", got)
 			}
-			if got := a.view(); len(got.Subscriptions) != 0 || got.SubscriptionsEmpty != a.t.f("subscriptions_empty") {
+			if got := a.view(); len(got.Subscriptions) != 0 || got.SubscriptionsEmpty != a.t.f("subscriptions_empty") || got.SubscriptionHint != a.t.f("sub_none_hint") || got.SubscriptionHint == "" {
 				t.Fatalf("empty subscriptions: %+v", got)
 			}
 			a.linkCfg.Routes = []links.Route{{ID: "example", Type: "wss", Priority: 10}}
@@ -457,7 +457,7 @@ func TestSettingsEmptySections(t *testing.T) {
 			}
 			for _, closed := range []bool{false, true} {
 				a.linkCfg.Subscriptions = []tunnel.Subscription{{ID: "example", Name: "Example", Closed: closed}}
-				if got := a.view(); len(got.Subscriptions) != 1 || got.SubscriptionsEmpty != "" || got.Subscriptions[0].Closed != closed {
+				if got := a.view(); len(got.Subscriptions) != 1 || got.SubscriptionsEmpty != "" || got.SubscriptionHint != "" || got.Subscriptions[0].Closed != closed {
 					t.Fatalf("subscription closed=%v: %+v", closed, got)
 				}
 			}

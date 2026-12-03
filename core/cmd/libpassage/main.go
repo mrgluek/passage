@@ -109,6 +109,27 @@ func Java_info_gluek_passage_Native_importLink(env *C.JNIEnv, cls C.jclass, requ
 	return result(env, out)
 }
 
+// shareSubscription returns the kept invite and its QR rows; nothing is logged.
+//
+//export Java_info_gluek_passage_Native_shareSubscription
+func Java_info_gluek_passage_Native_shareSubscription(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
+	var in struct {
+		Existing tunnel.Config `json:"existing"`
+		ID       string        `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(goString(env, request)), &in); err != nil {
+		return fail(env, errors.New("invalid share request"))
+	}
+	share, err := tunnel.ShareSubscription(in.Existing, in.ID)
+	if errors.Is(err, tunnel.ErrNoInvite) {
+		return result(env, map[string]string{"error": "no_invite"})
+	}
+	if err != nil {
+		return fail(env, err)
+	}
+	return result(env, share)
+}
+
 //export Java_info_gluek_passage_Native_removeSubscription
 func Java_info_gluek_passage_Native_removeSubscription(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
 	var in struct {

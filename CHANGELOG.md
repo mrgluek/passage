@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.15
+
+- Uploads are no longer closed as stalled while their send queue is still
+  draining, and an upload over 128 KB is not closed as an early freeze. A
+  queue that stays full and stops shrinking, or silence after it empties, is
+  still a stall. The stall log line shows the send queue size
+  where it can be read: TCP routes on Linux, Android and macOS, and the local
+  helper's socket on Linux and Android. On Windows, and for the helper on
+  macOS, it cannot be read: the queue rules do not apply there (only the
+  128 KB rule does) and the line leaves the queue out.
+- Routes that answer "network unreachable" for IPv6 are not sent IPv6
+  destinations for 30 minutes; IPv4 and the other routes are not affected.
+- The report shows the number of subscriptions (`subscription_count`).
+- The main screen shows a hint when no subscription is set.
+- Share subscription: in Settings, a subscription added from 0.9.15 on can be
+  shared as a QR code and a link: copied to the clipboard on desktop, sent
+  through the system share sheet on Android. For older subscriptions the app
+  asks you to paste the link once.
+
 ## 0.9.14
 
 - Desktop: a change of only the address on the same interface and gateway no

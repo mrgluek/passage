@@ -949,6 +949,9 @@ func (t *Tunnel) Recheck() {
 // tunnel anyway.
 func (t *Tunnel) NetworkChanged() {
 	t.sites.resetMemory()
+	if p, ok := t.client.(*routePool); ok {
+		p.resetIPv6()
+	}
 	t.dropVerdict()
 	t.kickProbe()
 }
@@ -1213,7 +1216,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			c.Close()
 		}, func() bool {
 			age, got := time.Since(start), down.Load()
-			if earlyFreeze(age, got) {
+			if earlyFreeze(age, got, up.Load()) {
 				return false
 			}
 			if kept.CompareAndSwap(false, true) {
@@ -1225,6 +1228,9 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			return true
 		})
 		watcher, _ = remote.(*responseWatch)
+		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
+			t.log.add("%s", stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet))
+		}
 		watcher.watchFreeze(func(kb int64) {
 			t.noteFreeze(freezeGroupName(g), route.String(), kb, raw, route == RouteTunnel)
 			c.Close()
@@ -1477,6 +1483,18 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 				trial.released.Store(true)
 			}
 			trial = nil
+		}
+		if errors.Is(err, errNoIPv6Route) {
+			// Every route of this kind answered no IPv6: nothing is at fault,
+			// so no failure, probe or refresh; another route may still carry it.
+			if trial != nil {
+				trial.released.Store(true)
+			}
+			if next == r {
+				return nil, r, err
+			}
+			r = next
+			continue
 		}
 		if !observed && !trialFailed {
 			waited := time.Since(dialStart)
@@ -2566,28 +2584,30 @@ type Status struct {
 	ConfigChanged bool                 `json:"config_changed,omitempty"`
 	// NetworkLimited: canaries answer, no reference does; from the cached
 	// verdict, in auto mode only.
-	NetworkLimited bool                  `json:"network_limited"`
-	RouteCount     int                   `json:"route_count"`
-	Zone           string                `json:"zone"`
-	TunnelIPv6     bool                  `json:"tunnel_ipv6"`
-	Mode           string                `json:"mode"`
-	Route          string                `json:"route"`
-	Via            string                `json:"via,omitempty"`      // route type under "tunnel": iroh, soar
-	Strategy       string                `json:"strategy,omitempty"` // the smart route's, when it works
-	Routes         []string              `json:"routes"`             // set-up routes, in fallback order
-	RouteSince     time.Time             `json:"route_since"`
-	State          string                `json:"state"`
-	Resolvers      int                   `json:"resolvers"`
-	Network        []string              `json:"network_resolvers"`
-	Operator       string                `json:"operator"`
-	Relays         []string              `json:"relays"`
-	LastProbe      time.Time             `json:"last_probe"`
-	LastResult     probeResult           `json:"last_result"`
-	Active         map[string]int        `json:"active"`
-	Stats          map[string]routeStats `json:"stats"`
-	Soar           string                `json:"soar"`
-	Helper         *HelperInfo           `json:"helper,omitempty"`
-	Memory         MemoryStatus          `json:"memory"`
+	NetworkLimited bool `json:"network_limited"`
+	RouteCount     int  `json:"route_count"`
+	// SubscriptionCount is always reported: 0 means fixed routes that never update.
+	SubscriptionCount int                   `json:"subscription_count"`
+	Zone              string                `json:"zone"`
+	TunnelIPv6        bool                  `json:"tunnel_ipv6"`
+	Mode              string                `json:"mode"`
+	Route             string                `json:"route"`
+	Via               string                `json:"via,omitempty"`      // route type under "tunnel": iroh, soar
+	Strategy          string                `json:"strategy,omitempty"` // the smart route's, when it works
+	Routes            []string              `json:"routes"`             // set-up routes, in fallback order
+	RouteSince        time.Time             `json:"route_since"`
+	State             string                `json:"state"`
+	Resolvers         int                   `json:"resolvers"`
+	Network           []string              `json:"network_resolvers"`
+	Operator          string                `json:"operator"`
+	Relays            []string              `json:"relays"`
+	LastProbe         time.Time             `json:"last_probe"`
+	LastResult        probeResult           `json:"last_result"`
+	Active            map[string]int        `json:"active"`
+	Stats             map[string]routeStats `json:"stats"`
+	Soar              string                `json:"soar"`
+	Helper            *HelperInfo           `json:"helper,omitempty"`
+	Memory            MemoryStatus          `json:"memory"`
 	// Tunnels has one row per configured tunnel route, in priority order.
 	Tunnels []RouteState `json:"tunnels"`
 	// Session is whether the soar session with the server is up; Paths is
@@ -2674,7 +2694,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		t.subs.mu.Unlock()
 	}
 	s := Status{
-		Subscriptions: subscriptions, ConfigChanged: changed,
+		Subscriptions: subscriptions, ConfigChanged: changed, SubscriptionCount: len(subscriptions),
 		Zone:           t.cfg.Zone,
 		RouteCount:     len(t.cfg.Routes),
 		TunnelIPv6:     t.cfg.HasTunnel() && t.cfg.TunnelIPv6,

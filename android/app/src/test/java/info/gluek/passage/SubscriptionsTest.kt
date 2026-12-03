@@ -107,3 +107,33 @@ class SubscriptionsFreshFailureTest {
         org.junit.Assert.assertFalse(Subscriptions.freshNetworkFailure("unchanged", now - 3600, now))
     }
 }
+
+class SubscriptionsShareTest {
+    @org.junit.Test fun shareNeedsAKeptInviteAndAnOpenSubscription() {
+        val kept = org.json.JSONObject().put("id", "a").put("invite", "passage://add#v2.AAAA")
+        org.junit.Assert.assertTrue(Subscriptions.canShare(kept))
+        org.junit.Assert.assertFalse(Subscriptions.canShare(org.json.JSONObject().put("id", "a")))
+        org.junit.Assert.assertFalse(Subscriptions.canShare(org.json.JSONObject(kept.toString()).put("closed", true)))
+    }
+
+    @org.junit.Test fun routerAnswerBecomesAShareOrNothing() {
+        val ok = Subscriptions.parseShare(org.json.JSONObject("""{"invite":"passage://add#v2.AAAA","qr":["101","010","101"]}"""))!!
+        org.junit.Assert.assertEquals("passage://add#v2.AAAA", ok.invite)
+        org.junit.Assert.assertEquals(3, ok.qr.size)
+        org.junit.Assert.assertTrue(Subscriptions.parseShare(org.json.JSONObject("""{"invite":"x"}"""))!!.qr.isEmpty())
+        org.junit.Assert.assertNull(Subscriptions.parseShare(org.json.JSONObject("""{"error":"no_invite"}""")))
+        org.junit.Assert.assertNull(Subscriptions.parseShare(org.json.JSONObject("{}")))
+    }
+
+    @org.junit.Test fun qrPixelsHaveAQuietZoneAndScaledModules() {
+        val (size, px) = Subscriptions.qrPixels(listOf("10", "01"), 2)
+        org.junit.Assert.assertEquals((2 + 8) * 2, size)
+        org.junit.Assert.assertEquals(size * size, px.size)
+        val black = 0xFF000000.toInt()
+        org.junit.Assert.assertEquals(-1, px[0])
+        // Module (0,0) is dark: four quiet modules of scale 2 in, two pixels wide and high.
+        for (dy in 0..1) for (dx in 0..1) org.junit.Assert.assertEquals(black, px[(8 + dy) * size + 8 + dx])
+        org.junit.Assert.assertEquals(-1, px[8 * size + 10])
+        org.junit.Assert.assertEquals(black, px[10 * size + 10])
+    }
+}

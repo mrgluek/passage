@@ -38,9 +38,12 @@ type Subscription struct {
 	// Sites come from the trusted author's file and are replaced on every apply.
 	Sites []links.SiteGroup `json:"sites,omitempty"`
 	// Apps come from the trusted author's file too, replaced on every apply.
-	Apps     []links.AppGroup `json:"apps,omitempty"`
-	ReadKey  []byte           `json:"read_key"`
-	Revision uint64           `json:"revision"`
+	Apps    []links.AppGroup `json:"apps,omitempty"`
+	ReadKey []byte           `json:"read_key"`
+	// Invite is the original signed invite, kept so it can be shared. It is
+	// never logged or put into reports.
+	Invite   string `json:"invite,omitempty"`
+	Revision uint64 `json:"revision"`
 	// Schema is the state format that applied this copy. A lower value means an
 	// older app stored it, so the next refresh applies the same revision again
 	// and picks up fields that app did not know.
@@ -316,7 +319,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 		return ImportResult{}, err
 	}
 	i := decoded.Invite
-	sub := Subscription{ID: hex.EncodeToString(i.ID), Name: i.Name, Signer: slices.Clone(i.Signer), Sources: slices.Clone(i.Sources), InviteSources: slices.Clone(i.Sources), ReadKey: slices.Clone(i.ReadKey)}
+	sub := Subscription{ID: hex.EncodeToString(i.ID), Name: i.Name, Signer: slices.Clone(i.Signer), Sources: slices.Clone(i.Sources), InviteSources: slices.Clone(i.Sources), ReadKey: slices.Clone(i.ReadKey), Invite: storedInvite(text, hex.EncodeToString(i.ID), i.Signer)}
 	out := ImportResult{SubscriptionID: hex.EncodeToString(i.ID), Config: cfg, Signature: decoded.Signature, Mode: "subscribe", Subscription: &SubscriptionDescription{sub.DisplayName(), len(i.Sources), i.Seed != nil}}
 	at := slices.IndexFunc(cfg.Subscriptions, func(s Subscription) bool { return s.ID == sub.ID })
 	cfg.Subscriptions = slices.Clone(cfg.Subscriptions)
@@ -336,6 +339,9 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 			sub.Revision, sub.RouteIDs, sub.Schema = old.Revision, slices.Clone(old.RouteIDs), old.Schema
 			sub.LastOK, sub.LastTry, sub.LastError = old.LastOK, old.LastTry, old.LastError
 			sub.SourceStats = old.SourceStats
+			if sub.Invite == "" {
+				sub.Invite = old.Invite
+			}
 			if decoded.Signature == "trusted_author" {
 				sub.BundleSources = slices.Clone(old.BundleSources)
 				sub.Canaries = slices.Clone(old.Canaries)

@@ -520,7 +520,9 @@ func healthTitleKey(health tunnel.Health) string {
 
 // view is the home screen's state.
 type view struct {
-	SubscriptionsEmpty string            `json:"subscriptions_empty"`
+	SubscriptionsEmpty string `json:"subscriptions_empty"`
+	// SubscriptionHint shows on the home screen until a subscription exists.
+	SubscriptionHint   string            `json:"subscription_hint"`
 	Subscriptions      []subscriptionRow `json:"subscriptions"`
 	SubscriptionNotice string            `json:"subscription_notice"`
 	Update             updateView        `json:"update"`
@@ -656,6 +658,7 @@ func (a *App) viewLocked() (view, bool) {
 	v.Subscriptions = a.subscriptionRowsLocked()
 	if len(v.Subscriptions) == 0 {
 		v.SubscriptionsEmpty = a.t.f("subscriptions_empty")
+		v.SubscriptionHint = a.t.f("sub_none_hint")
 	}
 	v.SubscriptionNotice = noticeText(a.t, a.settings.RoutesNotice, time.Now())
 	if a.subscriptionNotice != "" {
@@ -1071,6 +1074,8 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return nil, nil
 	case "refreshSubscriptions":
 		return nil, a.refreshSubscriptions(str())
+	case "shareSubscription":
+		return a.shareSubscription(str())
 	case "removeSubscription":
 		return nil, a.removeSubscription(str())
 	case "saveRoutes":
