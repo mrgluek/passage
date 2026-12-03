@@ -573,3 +573,96 @@ func TestStoreBusyShownEvenWhenLinkTxtIsLoaded(t *testing.T) {
 		t.Fatal("link.txt taken away although it was not sealed")
 	}
 }
+
+// memKeys is a key store in memory that counts its calls.
+type memKeys struct {
+	kind  string
+	key   []byte
+	loads int
+	err   error // returned by Load when set
+}
+
+func (m *memKeys) Kind() string { return m.kind }
+func (m *memKeys) Load() ([]byte, error) {
+	m.loads++
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.key == nil {
+		return nil, vault.ErrNoKey
+	}
+	return m.key, nil
+}
+func (m *memKeys) Save(k []byte) error { m.key = k; return nil }
+func (m *memKeys) Remove() error       { m.key = nil; return nil }
+
+// sealedFolder returns a data folder with sealed files made by a normal app.
+func sealedFolder(t *testing.T) (dir, pass string) {
+	t.Helper()
+	_, key, _ := ed25519.GenerateKey(nil)
+	a := newSubscriptionTestApp(t, "en")
+	if err := a.subscribe(desktopInvite(t, key, true), false); err != nil {
+		t.Fatal(err)
+	}
+	return a.dir, a.settings.Pass
+}
+
+func TestStoreOldKeyThatCannotBeOpenedIsALostKeyNotABusyStore(t *testing.T) {
+	cases := map[string]func(dir string) (*memKeys, vault.KeyStore){
+		// A Scoop folder moved to another user, opened by a zip build.
+		"dpapi lost into portable": func(dir string) (*memKeys, vault.KeyStore) {
+			return &memKeys{kind: "portable"}, &memKeys{kind: "dpapi", err: errors.Join(vault.ErrKeyLost, errors.New("The data is invalid"))}
+		},
+		// A damaged portable.bin when the key store in use is empty.
+		"damaged portable.bin": func(dir string) (*memKeys, vault.KeyStore) {
+			os.WriteFile(filepath.Join(dir, vault.PortableName), []byte("damaged"), 0600)
+			return &memKeys{kind: "keychain"}, vault.PortableIn(dir)
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := sealedFolder(t)
+			os.Remove(filepath.Join(dir, vault.PortableName))
+			use, from := setup(dir)
+			old := keyStoresFor
+			keyStoresFor = func(string) (vault.KeyStore, []vault.KeyStore) { return use, []vault.KeyStore{from} }
+			b := newApp(dir, "dev", "", "en", &fakePlatform{})
+			keyStoresFor = old
+			if b.storeBusy {
+				t.Fatal("a lost key was taken for a store that did not answer: the loss would repeat at every start")
+			}
+			if !b.storeLost || !b.settings.StoreLost {
+				t.Fatal("lost key not reported")
+			}
+			if v := b.linkView(false); !strings.Contains(v.Error, "Import the link again") {
+				t.Fatalf("message %q", v.Error)
+			}
+			if _, err := os.Stat(filepath.Join(dir, subStateName+".lost")); err != nil {
+				t.Fatal("sealed state not kept as .lost")
+			}
+			// The next start is not stuck: a link can be imported again.
+			if err := b.saveLink(testLink("t.example.org")); err != nil {
+				t.Fatalf("cannot import again: %v", err)
+			}
+		})
+	}
+}
+
+func TestStoreFailedKeyMoveAsksTheStoreInUseOnce(t *testing.T) {
+	use := &memKeys{kind: "keychain", err: errors.New("denied")}
+	old := keyStoresFor
+	keyStoresFor = func(string) (vault.KeyStore, []vault.KeyStore) {
+		return use, []vault.KeyStore{vault.PortableIn(t.TempDir())}
+	}
+	defer func() { keyStoresFor = old }()
+	v, note := newVault(t.TempDir())
+	if use.loads > 1 {
+		t.Fatalf("the key store in use was asked %d times: the user would see a second prompt", use.loads)
+	}
+	if note == "" {
+		t.Fatal("no note")
+	}
+	if _, err := v.Read("subscription.bin"); !errors.Is(err, vault.ErrKeyUnavailable) {
+		t.Fatalf("vault not blocked after an unavailable store: %v", err)
+	}
+}

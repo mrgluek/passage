@@ -39,6 +39,10 @@ var (
 	// or denied Keychain). Nothing is wrong with the files: they are left as
 	// they are and a later start may work.
 	ErrKeyUnavailable = errors.New("vault: key store not available")
+	// ErrLeftover is returned by Migrate when the key moved or was already in
+	// place but a copy could not be removed from the old store. The store in
+	// use works; the caller may go on.
+	ErrLeftover = errors.New("vault: old key copy not removed")
 )
 
 // KeyStore holds the one key of a folder.
@@ -384,7 +388,10 @@ func MoveKey(from, to KeyStore) (bool, error) {
 		to.Remove()
 		return false, fmt.Errorf("vault: key not kept by the %s store: %v", to.Kind(), err)
 	}
-	return true, from.Remove()
+	if err = from.Remove(); err != nil {
+		return true, fmt.Errorf("%w: %v", ErrLeftover, err)
+	}
+	return true, nil
 }
 
 // File is one sealed file as a plain reader and writer.
@@ -410,6 +417,9 @@ func Migrate(use KeyStore, from ...KeyStore) (string, error) {
 	for _, old := range from {
 		if errors.Is(err, ErrNoKey) {
 			moved, e := MoveKey(old, use)
+			if errors.Is(e, ErrLeftover) {
+				return old.Kind(), e
+			}
 			if e != nil {
 				return "", e
 			}
@@ -420,7 +430,7 @@ func Migrate(use KeyStore, from ...KeyStore) (string, error) {
 		}
 		if k, e := old.Load(); e == nil && bytes.Equal(k, have) {
 			if e = old.Remove(); e != nil {
-				return "", e
+				return "", fmt.Errorf("%w: %v", ErrLeftover, e)
 			}
 		}
 	}

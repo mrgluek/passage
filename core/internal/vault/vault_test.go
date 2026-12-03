@@ -320,3 +320,21 @@ func TestBlockedVaultDoesNotAnswerForMissingFiles(t *testing.T) {
 		t.Fatal("a key was made")
 	}
 }
+
+type stuck struct{ Portable }
+
+func (stuck) Remove() error { return errors.New("read only") }
+
+func TestMigrateLeftoverCopyIsNotAFailure(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	old := stuck{PortableIn(a)}
+	key := bytes.Repeat([]byte{4}, keySize)
+	old.Save(key)
+	from, err := Migrate(PortableIn(b), old)
+	if !errors.Is(err, ErrLeftover) || from != "portable" {
+		t.Fatalf("%q %v", from, err)
+	}
+	if k, _ := PortableIn(b).Load(); !bytes.Equal(k, key) {
+		t.Fatal("key not in the store in use")
+	}
+}
