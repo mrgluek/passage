@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/mrgluek/passage/core/internal/about"
 	"github.com/mrgluek/passage/core/internal/sysdns"
+	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
@@ -78,9 +80,16 @@ func main() {
 		*link = strings.TrimSpace(string(b))
 	}
 	var cfg tunnel.Config // no link: direct and smart routes only
-	statePath := filepath.Join(privateDir(), "subscriptions.json")
-	cfg, stateExists, stateErr := loadSubscriptions(statePath)
-	if stateErr != nil {
+	state := openState(privateDir())
+	cfg, stateExists, stateErr := loadSubscriptions(state)
+	if errors.Is(stateErr, vault.ErrKeyLost) {
+		fmt.Fprintln(os.Stderr, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
+		if err := state.V.Reset(); err != nil {
+			fmt.Fprintln(os.Stderr, "passage-cli:", err)
+			os.Exit(1)
+		}
+		stateExists = false
+	} else if stateErr != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli: subscription state not loaded")
 	}
 	var err error
@@ -117,7 +126,7 @@ func main() {
 	if *remove != "" {
 		cfg, err = tunnel.RemoveSubscription(cfg, *remove)
 		if err == nil {
-			err = tunnel.SaveSubscriptionState(statePath, cfg)
+			err = tunnel.SaveSubscriptionStateTo(state, cfg)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "passage-cli:", err)
@@ -139,7 +148,7 @@ func main() {
 		os.Exit(2)
 	}
 	if len(cfg.Subscriptions) > 0 || stateExists {
-		if err := tunnel.SaveSubscriptionState(statePath, cfg); err != nil {
+		if err := tunnel.SaveSubscriptionStateTo(state, cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "passage-cli: subscription state not saved")
 			os.Exit(1)
 		}
@@ -194,7 +203,7 @@ func main() {
 			t.Close()
 			return
 		case update := <-t.SubscriptionUpdates():
-			if err := tunnel.SaveSubscriptionState(statePath, update.Config); err != nil {
+			if err := tunnel.SaveSubscriptionStateTo(state, update.Config); err != nil {
 				fmt.Fprintln(os.Stderr, "passage-cli: subscription state not saved")
 			}
 			if update.Changed {
@@ -262,9 +271,22 @@ func privateDir() string {
 	return filepath.Join(base, "passage")
 }
 
-func loadSubscriptions(path string) (tunnel.Config, bool, error) {
+const stateName = "subscription.bin"
+
+// openState opens the sealed subscription state in dir. The state of an
+// older version (subscriptions.json, plain text) moves into it first; the
+// old file stays as .migrated until the next start.
+func openState(dir string) vault.File {
+	v := vault.New(dir, vault.PortableIn(dir))
+	if _, err := v.Adopt(filepath.Join(dir, "subscriptions.json"), stateName); err != nil && !errors.Is(err, vault.ErrKeyLost) {
+		fmt.Fprintln(os.Stderr, "passage-cli: old subscription state not moved:", err)
+	}
+	return vault.File{V: v, Name: stateName}
+}
+
+func loadSubscriptions(file tunnel.StateFile) (tunnel.Config, bool, error) {
 	var cfg tunnel.Config
-	raw, err := os.ReadFile(path)
+	raw, err := file.Read()
 	if os.IsNotExist(err) {
 		return cfg, false, nil
 	}

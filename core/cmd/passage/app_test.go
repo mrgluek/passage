@@ -94,6 +94,11 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, existed, err := loadSettings(path)
+	// The password is not in passage.ini; loadSettings makes a new one.
+	if got.Pass == s.Pass {
+		t.Fatal("password written to passage.ini")
+	}
+	got.Pass = s.Pass
 	if err != nil || !existed || !reflect.DeepEqual(got, s) {
 		t.Fatalf("got %+v, want %+v (err %v)", got, s, err)
 	}

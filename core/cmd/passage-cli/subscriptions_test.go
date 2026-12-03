@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
@@ -30,7 +32,7 @@ func cliInvite(t *testing.T, n byte) string {
 
 func TestCLISubscriptionPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "subscriptions.json")
-	cfg, exists, err := loadSubscriptions(path)
+	cfg, exists, err := loadSubscriptions(tunnel.PlainState(path))
 	if err != nil || exists {
 		t.Fatal(exists, err)
 	}
@@ -41,7 +43,7 @@ func TestCLISubscriptionPersistence(t *testing.T) {
 	if err = tunnel.SaveSubscriptionState(path, first.Config); err != nil {
 		t.Fatal(err)
 	}
-	cfg, exists, err = loadSubscriptions(path)
+	cfg, exists, err = loadSubscriptions(tunnel.PlainState(path))
 	if err != nil || !exists || len(cfg.Subscriptions) != 1 {
 		t.Fatal(exists, err)
 	}
@@ -52,7 +54,7 @@ func TestCLISubscriptionPersistence(t *testing.T) {
 	if err = tunnel.SaveSubscriptionState(path, second.Config); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err = loadSubscriptions(path)
+	cfg, _, err = loadSubscriptions(tunnel.PlainState(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,7 @@ func TestCLISubscriptionPersistence(t *testing.T) {
 	if err = tunnel.SaveSubscriptionState(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err = loadSubscriptions(path)
+	cfg, _, err = loadSubscriptions(tunnel.PlainState(path))
 	if err != nil || len(cfg.Subscriptions) != 1 || cfg.Subscriptions[0].ID == first.Config.Subscriptions[0].ID {
 		t.Fatal("removal not saved", err)
 	}
@@ -74,15 +76,54 @@ func TestCLISubscriptionPersistence(t *testing.T) {
 	if err = tunnel.SaveSubscriptionState(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	cfg, exists, err = loadSubscriptions(path)
+	cfg, exists, err = loadSubscriptions(tunnel.PlainState(path))
 	if err != nil || !exists || len(cfg.Subscriptions) != 0 {
 		t.Fatal("empty state not restored", err)
 	}
 	if err = os.WriteFile(path, []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, exists, err = loadSubscriptions(path)
+	cfg, exists, err = loadSubscriptions(tunnel.PlainState(path))
 	if err == nil || !exists || len(cfg.Subscriptions) != 0 {
 		t.Fatal("invalid state accepted")
+	}
+}
+
+func TestCLIStateIsSealedMigratedAndLossIsReported(t *testing.T) {
+	dir := t.TempDir()
+	invite := cliInvite(t, 1)
+	sub, err := tunnel.SubscribeLink(tunnel.Config{}, invite, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, "subscriptions.json")
+	if err = tunnel.SaveSubscriptionState(old, sub.Config); err != nil {
+		t.Fatal(err)
+	}
+	// An older version left plain state: it moves into the sealed file.
+	state := openState(dir)
+	if _, err = os.Stat(old); err == nil {
+		t.Fatal("plain state still in place")
+	}
+	cfg, exists, err := loadSubscriptions(state)
+	if err != nil || !exists || len(cfg.Subscriptions) != 1 {
+		t.Fatal(exists, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, stateName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("read_key")) || bytes.Contains(raw, []byte(cfg.Subscriptions[0].ID)) || bytes.Contains(raw, []byte(invite)) {
+		t.Fatal("sealed state shows its content")
+	}
+	// Losing portable.bin is reported, and the sealed file is not replaced.
+	if err = os.Remove(filepath.Join(dir, "portable.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = loadSubscriptions(openState(dir)); !errors.Is(err, vault.ErrKeyLost) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(dir, stateName)); err != nil {
+		t.Fatal("sealed state removed")
 	}
 }

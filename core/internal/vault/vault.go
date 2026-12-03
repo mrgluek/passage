@@ -332,3 +332,12 @@ func MoveKey(from, to KeyStore) (bool, error) {
 	}
 	return true, from.Remove()
 }
+
+// File is one sealed file as a plain reader and writer.
+type File struct {
+	V    *Vault
+	Name string
+}
+
+func (f File) Read() ([]byte, error) { return f.V.Read(f.Name) }
+func (f File) Write(b []byte) error  { return f.V.Write(f.Name, b) }
