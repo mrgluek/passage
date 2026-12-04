@@ -42,8 +42,12 @@ var (
 
 	stoppedSubscriptionRefresher tunnel.SubscriptionRefresher
 
-	updateMu     sync.Mutex
-	offer        *update.Offer
+	updateMu  sync.Mutex
+	offer     *update.Offer
+	lastCheck struct {
+		version, target string
+		sources         []string
+	}
 	stopDownload context.CancelFunc
 	updateDone   atomic.Int64
 	updateTotal  atomic.Int64
@@ -361,6 +365,7 @@ func Java_info_gluek_passage_Native_updateCheck(env *C.JNIEnv, cls C.jclass, req
 	defer updateMu.Unlock()
 	if stopDownload == nil {
 		offer = found
+		lastCheck.version, lastCheck.target, lastCheck.sources = in.Version, in.Target, in.Sources
 	}
 	if found == nil {
 		return result(env, map[string]string{})
@@ -373,10 +378,6 @@ func Java_info_gluek_passage_Native_updateCheck(env *C.JNIEnv, cls C.jclass, req
 //
 //export Java_info_gluek_passage_Native_updateDownload
 func Java_info_gluek_passage_Native_updateDownload(env *C.JNIEnv, cls C.jclass, dest C.jbyteArray) C.jbyteArray {
-	client, err := updateClient(nil)
-	if err != nil {
-		return fail(env, err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updateMu.Lock()
@@ -384,7 +385,12 @@ func Java_info_gluek_passage_Native_updateDownload(env *C.JNIEnv, cls C.jclass, 
 		updateMu.Unlock()
 		return fail(env, errors.New("nothing to download"))
 	}
-	current := offer
+	current, check := offer, lastCheck
+	client, err := updateClient(check.sources)
+	if err != nil {
+		updateMu.Unlock()
+		return fail(env, err)
+	}
 	stopDownload = cancel
 	updateMu.Unlock()
 	defer func() {
@@ -395,10 +401,16 @@ func Java_info_gluek_passage_Native_updateDownload(env *C.JNIEnv, cls C.jclass, 
 	updateDone.Store(0)
 	updateTotal.Store(current.File.Size)
 	path := goString(env, dest)
-	if err := client.Download(ctx, current, path, func(done, _ int64) { updateDone.Store(done) }); err != nil {
+	got, err := client.DownloadFresh(ctx, current, check.version, check.target, func(update.File) string { return path }, func(done, total int64) { updateDone.Store(done); updateTotal.Store(total) })
+	if got != nil && (got.Version != current.Version || got.File != current.File) {
+		updateMu.Lock()
+		offer = got
+		updateMu.Unlock()
+	}
+	if err != nil {
 		return fail(env, err)
 	}
-	return result(env, map[string]string{"path": path})
+	return result(env, map[string]any{"path": path, "version": got.Version, "file": got.File})
 }
 
 // updateProgress returns {"done", "total"} in bytes.

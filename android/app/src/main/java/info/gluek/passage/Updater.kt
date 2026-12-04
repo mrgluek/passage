@@ -198,6 +198,18 @@ object Updater {
         dest.delete()
         val out = Native.json(Native.updateDownload(dest.path.toByteArray(Charsets.UTF_8)))
         out.optString("error").takeIf { it.isNotEmpty() }?.let { throw IllegalStateException(it) }
+        // A newer release came out since the check: the router downloaded that one.
+        val file = out.optJSONObject("file")
+        if (file != null && out.optString("version").isNotEmpty() && (out.getString("version") != offer.version || file.getString("sha256") != offer.sha256)) {
+            val fresh = Offer(out.getString("version"), file.getString("name"), file.getLong("size"), file.getString("sha256"))
+            val moved = File(dir, fresh.name)
+            moved.delete()
+            check(dest.renameTo(moved)) { "Invalid update file" }
+            this.offer = fresh
+            Settings(context).availableVersion = fresh.version
+            check(whileVerifying { verified(moved, fresh) }) { "Invalid update file" }
+            return moved
+        }
         check(whileVerifying { verified(dest, offer) }) { "Invalid update file" }
         return dest
     }

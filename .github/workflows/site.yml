@@ -44,6 +44,14 @@ jobs:
           tag=${TAG:-$(gh release view --json tagName -q .tagName)}
           gh release download "$tag" --pattern 'passage-*.apk' --pattern 'passage-*-windows-amd64.zip' --pattern 'passage-*-darwin-*.zip' --pattern update.json --dir dist
           echo "TAG=$tag" >> "$GITHUB_ENV"
+          # The desktop ZIPs of the three releases before it, for offers made
+          # earlier; a missing one is only a warning.
+          gh release list --limit 50 --exclude-drafts --json tagName,isPrerelease -q '.[] | select(.isPrerelease | not) | .tagName' \
+            | sort -V | awk -v t="$tag" '$0 == t { exit } { print }' | tail -n 3 \
+            | while read -r old; do
+                gh release download "$old" --pattern 'passage-*-windows-amd64.zip' --pattern 'passage-*-darwin-*.zip' --dir dist \
+                  || echo "::warning::no desktop ZIPs for $old"
+              done
 
       - name: Install fdroidserver
         run: |

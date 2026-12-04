@@ -37,6 +37,7 @@ func (p *updatePlatform) applyUpdate(archive, version string) error {
 
 type fakeUpdateTransport struct {
 	offer   *update.Offer
+	fresh   *update.Offer // what a download finds after a re-check
 	failure error
 	wait    bool
 }
@@ -48,16 +49,19 @@ func (f fakeUpdateTransport) Check(ctx context.Context, current, target string) 
 	}
 	return f.offer, f.failure
 }
-func (f fakeUpdateTransport) Download(ctx context.Context, offer *update.Offer, dest string, progress func(int64, int64)) error {
+func (f fakeUpdateTransport) DownloadFresh(ctx context.Context, offer *update.Offer, current, target string, dest func(update.File) string, progress func(int64, int64)) (*update.Offer, error) {
 	if f.wait {
 		<-ctx.Done()
-		return ctx.Err()
+		return offer, ctx.Err()
 	}
 	if f.failure != nil {
-		return f.failure
+		return offer, f.failure
+	}
+	if f.fresh != nil {
+		offer = f.fresh
 	}
 	progress(3, 3)
-	return os.WriteFile(dest, []byte("zip"), 0600)
+	return offer, os.WriteFile(dest(offer.File), []byte("zip"), 0600)
 }
 
 func waitUpdate(t *testing.T, a *App, state string) updateView {
@@ -450,5 +454,26 @@ func TestUpdateDetailKeepsSignatureError(t *testing.T) {
 	_, err = c.Check(context.Background(), "1.0.0", "x")
 	if err == nil || !strings.Contains(a.updateDetail(err), "signature") {
 		t.Fatalf("%v / %q", err, a.updateDetail(err))
+	}
+}
+
+func TestDownloadShowsNewVersionAfterRecheck(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	sum := sha256.Sum256([]byte("zip"))
+	old := &update.Offer{Version: "1.0.1", File: update.File{Name: "old.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])}}
+	fresh := &update.Offer{Version: "1.0.2", File: update.File{Name: "new.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])[:63] + "0"}}
+	a.updateTransport = fakeUpdateTransport{offer: old}
+	if err := a.checkUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "available")
+	a.updateTransport = fakeUpdateTransport{fresh: fresh}
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	v := waitUpdate(t, a, "ready")
+	t.Cleanup(func() { os.Remove(a.updater.archive) })
+	if v.Version != "1.0.2" || !strings.HasSuffix(a.updater.archive, fresh.File.SHA256+".zip") {
+		t.Fatalf("%+v %s", v, a.updater.archive)
 	}
 }

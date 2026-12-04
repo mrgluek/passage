@@ -19,7 +19,7 @@ import (
 
 type updateTransport interface {
 	Check(context.Context, string, string) (*update.Offer, error)
-	Download(context.Context, *update.Offer, string, func(int64, int64)) error
+	DownloadFresh(context.Context, *update.Offer, string, string, func(update.File) string, func(int64, int64)) (*update.Offer, error)
 }
 
 type desktopUpdate struct {
@@ -222,13 +222,13 @@ func (a *App) downloadUpdate() error {
 	if err = os.MkdirAll(cache, 0700); err != nil {
 		return err
 	}
-	offer, client := a.updater.offer, a.updateClientLocked()
-	dest := filepath.Join(cache, offer.File.SHA256+".zip")
+	offer, client, target := a.updater.offer, a.updateClientLocked(), a.os.updateTarget()
+	dest := func(f update.File) string { return filepath.Join(cache, f.SHA256+".zip") }
 	ctx, cancel := context.WithCancel(context.Background())
 	a.updater.state, a.updater.err, a.updater.detail, a.updater.cancel, a.updater.checkFailed = "downloading", "", "", cancel, false
 	a.updater.done, a.updater.total = 0, offer.File.Size
 	go func() {
-		err := client.Download(ctx, offer, dest, func(done, total int64) {
+		got, err := client.DownloadFresh(ctx, offer, a.version, target, dest, func(done, total int64) {
 			a.mu.Lock()
 			a.updater.done, a.updater.total = done, total
 			a.mu.Unlock()
@@ -236,6 +236,11 @@ func (a *App) downloadUpdate() error {
 		cancel()
 		a.mu.Lock()
 		a.updater.cancel = nil
+		if got != nil && (got.Version != offer.Version || got.File != offer.File) {
+			a.event("update offer changed: %s", got.Version)
+			a.updater.offer = got
+			a.updater.total = got.File.Size
+		}
 		switch {
 		case errors.Is(err, context.Canceled):
 			a.updater.state = "cancelled"
@@ -243,7 +248,7 @@ func (a *App) downloadUpdate() error {
 			a.event("update download failed: %v", err)
 			a.updater.state, a.updater.err, a.updater.detail = "error", a.t.f("update_download_failed"), a.updateDetail(err)
 		default:
-			a.updater.state, a.updater.archive = "ready", dest
+			a.updater.state, a.updater.archive = "ready", dest(got.File)
 		}
 		a.mu.Unlock()
 		a.changed()
