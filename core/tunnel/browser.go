@@ -240,21 +240,34 @@ func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, st
 	strategies := t.siteStrategiesLocked()
 	t.mu.Unlock()
 	now := t.timeNow()
-	strat, _ := t.pickSiteStrategy(entry, strategies, now)
+	strat, stratBad := t.pickSiteStrategy(entry, strategies, now)
 	ways[RouteSmart] = way{}
 	if strat.dial != nil {
 		ways[RouteSmart] = way{strat.dial, directDialTimeout}
 	}
+	// Only what this attempt has not tried; what is not marked bad first, the
+	// remembered route at the head.
+	var good, late []Route
 	for _, r2 := range []Route{RouteDirect, RouteSmart} {
-		if ways[r2].dial == nil {
-			continue
+		switch {
+		case ways[r2].dial == nil, slices.Contains(tried, r2):
+		case entry.badUntil(r2).After(now) || r2 == RouteSmart && stratBad:
+			late = append(late, r2)
+		default:
+			good = append(good, r2)
 		}
+	}
+	order := append(good, late...)
+	if win, ok := entry.winner(now); ok {
+		if i := slices.Index(order, win.route); i > 0 {
+			order = append([]Route{win.route}, slices.Delete(order, i, i+1)...)
+		}
+	}
+	for _, r2 := range order {
 		ctx, cancel := context.WithTimeout(t.ctx, ways[r2].timeout)
 		c2, err2 := t.siteDial(entry, r2, ways, "")(ctx, "tcp", addr)
 		cancel()
-		if !slices.Contains(tried, r2) {
-			tried = append(tried, r2)
-		}
+		tried = append(tried, r2)
 		if err2 == nil {
 			name := ""
 			if r2 == RouteSmart {

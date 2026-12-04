@@ -3,7 +3,9 @@ package tunnel
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,20 +37,98 @@ func TestSiteSubdomainKeepsItsOwnState(t *testing.T) {
 }
 
 // An exit that refuses the destination is not a failure of the tunnel: the
-// connection goes direct and the host does not turn tunnel-only.
+// connection goes direct and neither the host nor the listed site gets a mark.
 func TestTunnelSiteFallsBackWhenExitRefuses(t *testing.T) {
 	var d, tu atomic.Int32
 	tt := newBrowserTunnel(t, tunnelOnlySites, echoDialer("d:", &d), refuseDialer(&tu))
 	apex := tt.sites.match("example.net")
+	sub := apex.forHost("chat.example.net", time.Now())
 	apex.useTunnelOnly(time.Now())
-	for _, h := range []string{"example.net", "chat.example.net"} {
+	sub.useTunnelOnly(time.Now())
+	for i, h := range []string{"example.net", "chat.example.net"} {
 		c, rep := browserSocks(t, tt, h, nil)
 		if got := roundTrip(t, c); rep != 0 || got != "d:hi" {
 			t.Fatalf("%s: reply %d %q", h, rep, got)
 		}
+		if tu.Load() != int32(i+1) {
+			t.Fatalf("%s: the exit was dialed %d times", h, tu.Load())
+		}
 	}
-	if sub := apex.forHost("chat.example.net", time.Now()); sub.tunnelOnlyNow(time.Now()) || sub.badUntil(RouteTunnel).After(time.Now()) {
-		t.Fatal("subdomain marked")
+	now := time.Now()
+	for _, e := range []*siteEntry{apex, sub} {
+		if !e.tunnelOnlyNow(now) || e.badUntil(RouteTunnel).After(now) || e.badUntil(RouteDirect).After(now) {
+			t.Fatalf("%s: marks changed", e.name)
+		}
+	}
+}
+
+// The fallback does not dial again what the attempt has just tried.
+func TestRefusalFallbackSkipsTriedRoutes(t *testing.T) {
+	var d, tu atomic.Int32
+	tt := newBrowserTunnel(t, tunnelOnlySites, failDialer(&d), refuseDialer(&tu))
+	if _, rep := browserSocks(t, tt, "x.example.net", nil); rep != repHostUnreachable {
+		t.Fatalf("reply %d", rep)
+	}
+	if d.Load() != 1 || tu.Load() != 1 {
+		t.Fatalf("direct %d tunnel %d", d.Load(), tu.Load())
+	}
+}
+
+// The fallback leaves a route marked bad for the last place.
+func TestRefusalFallbackHonoursBadMarks(t *testing.T) {
+	var d, s, tu atomic.Int32
+	tt := newBrowserTunnel(t, tunnelOnlySites, failDialer(&d), refuseDialer(&tu))
+	tt.strategies = []strategy{{"smart", echoDialer("s:", &s)}}
+	sub := tt.sites.match("example.net").forHost("x.example.net", time.Now())
+	sub.useTunnelOnly(time.Now())
+	sub.markBad(RouteDirect, time.Now().Add(time.Hour))
+	c, rep := browserSocks(t, tt, "x.example.net", nil)
+	if got := roundTrip(t, c); rep != 0 || got != "s:hi" {
+		t.Fatalf("reply %d %q", rep, got)
+	}
+	if d.Load() != 0 {
+		t.Fatalf("direct, marked bad, was dialed %d times", d.Load())
+	}
+}
+
+// Subdomains that turn tunnel-only log it once a minute for the site, not
+// once each.
+func TestTunnelOnlyLineIsLimitedAcrossSubdomains(t *testing.T) {
+	stallWait(t, 50*time.Millisecond)
+	tt := newBrowserTunnel(t, testSites, failDialer(new(atomic.Int32)), echoDialer("t:", new(atomic.Int32)))
+	tt.strategies = []strategy{{"tlsfrag:1", answerN(20 << 10)}}
+	apex := tt.sites.match("example.net")
+	stall := func(h string) {
+		c, rep := browserSocks(t, tt, h, nil)
+		if rep != 0 {
+			t.Fatal(rep)
+		}
+		t.Cleanup(func() { c.Close() })
+		c.Write([]byte("GET / first"))
+		if _, err := io.ReadFull(c, make([]byte, 20<<10)); err != nil {
+			t.Fatal(err)
+		}
+		c.Write(make([]byte, 200))
+	}
+	for _, h := range []string{"a.example.net", "b.example.net", "c.example.net"} {
+		sub := apex.forHost(h, time.Now())
+		stall(h)
+		waitFor(t, func() bool { return sub.strategyBadUntil("tlsfrag:1").After(time.Now()) })
+		sub.mu.Lock()
+		sub.badStrategy = nil
+		sub.mu.Unlock()
+		stall(h)
+		waitFor(t, func() bool { return sub.tunnelOnlyNow(time.Now()) })
+	}
+	time.Sleep(200 * time.Millisecond)
+	n := 0
+	for _, e := range tt.log.last(100) {
+		if strings.Contains(e.Msg, "uses the tunnel for 24 h") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d lines", n)
 	}
 }
 

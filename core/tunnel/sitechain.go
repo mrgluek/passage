@@ -304,7 +304,7 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 		t.markWayBad(entry, w)
 		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB", entry.label(), w, kb)
 		if entry.tunnel && r.claimEarly() && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
-			t.log.add("%s uses the tunnel for 24 h after a freeze on %s", entry.label(), w)
+			t.siteNote(entry, "tunnel-only", "%s uses the tunnel for 24 h after a freeze on %s", entry.label(), w)
 		}
 	} else {
 		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB (not marked)", entry.label(), w, kb)
@@ -493,7 +493,7 @@ func (t *Tunnel) connectSite(c bufferedConn, entry *siteEntry, host, addr string
 		t.markWayBad(entry, w)
 		// No reply counts like an early stall for the tunnel-only rule.
 		if now := t.timeNow(); entry.tunnel && w.route != RouteTunnel && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
-			t.log.add("%s uses the tunnel for 24 h after no reply on %s", entry.label(), w)
+			t.siteNote(entry, "tunnel-only", "%s uses the tunnel for 24 h after no reply on %s", entry.label(), w)
 		}
 		r.dropRemote(cur)
 		var nc net.Conn
@@ -559,7 +559,7 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB", entry.label(), w, got/1024)
 				// One stall can be a slow reply; a second one soon after is not.
 				if entry.tunnel && r.claimEarly() && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
-					r.t.log.add("%s uses the tunnel for 24 h after a stall on %s", entry.label(), w)
+					r.t.siteNote(entry, "tunnel-only", "%s uses the tunnel for 24 h after a stall on %s", entry.label(), w)
 				}
 			} else {
 				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB (not marked)", entry.label(), w, got/1024)

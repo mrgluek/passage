@@ -245,7 +245,7 @@ func TestIdleSiteBurstChangesNoState(t *testing.T) {
 			t.Fatalf("group %s took a ban", g.name)
 		}
 	}
-	if tt.sites.match("example.org").badUntil(RouteDirect).After(time.Now()) {
+	if tt.sites.match("example.org").forHost("www.example.org", time.Now()).badUntil(RouteDirect).After(time.Now()) {
 		t.Fatal("idle sockets marked the route bad")
 	}
 }

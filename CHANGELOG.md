@@ -11,8 +11,11 @@
   without a clean stop are removed, if nothing uses them and they are at least
   a minute old (five minutes if they have no socket). On Windows a folder that
   another program holds open is kept.
-- Sites: subdomains of a site set to the tunnel no longer fail when the main
-  site is blocked. A site refused by an exit is now tried directly.
+- Sites: each subdomain of a listed site now keeps its own route memory, so
+  subdomains of a site set to the tunnel no longer fail when the main site is
+  blocked. When an exit refuses a site set to the tunnel, that connection is
+  tried directly (or with the smart route); this does not apply to tunnel-only
+  sites or when Always tunnel or a chosen route is set.
 
 ## 0.9.16
 
