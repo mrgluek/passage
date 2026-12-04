@@ -58,10 +58,24 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		return nil, nil, errors.New("provide an absolute dumbpipe path")
 	}
 	p, _ := links.Params[links.IrohParams](r)
+	if privateDir != "" {
+		privateDir = filepath.Clean(privateDir)
+	}
+	sweepIrohDirs(ctx, privateDir, time.Now())
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	dir, err := os.MkdirTemp(privateDir, "iroh-*")
 	if err != nil {
 		return nil, nil, err
 	}
+	irohActive.Store(dir, true)
+	started := false
+	defer func() {
+		if !started {
+			irohActive.Delete(dir)
+		}
+	}()
 	key := make([]byte, 32)
 	if _, err = rand.Read(key); err != nil {
 		os.RemoveAll(dir)
@@ -120,7 +134,8 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 			return nil, nil, errIrohExited
 		}
 	}
-	cleanup := func() { cancel(); <-done; os.RemoveAll(dir) }
+	started = true
+	cleanup := func() { cancel(); <-done; os.RemoveAll(dir); irohActive.Delete(dir) }
 	dial := func(ctx context.Context, _, target string) (net.Conn, error) {
 		for {
 			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)

@@ -171,6 +171,54 @@ type siteEntry struct {
 	// straight to the tunnel until then.
 	tunnelOnly time.Time
 	lastStall  time.Time // the last early stall on direct or smart
+
+	// Subdomains covered by this entry keep their own memory in child
+	// entries, so what failed for one host does not decide for the others.
+	hosts map[string]*siteEntry
+	used  time.Time // the last connection of a child, for eviction
+}
+
+const (
+	// siteHostsMax bounds the hosts remembered per entry; the least recently
+	// used one goes first.
+	siteHostsMax = 256
+	// siteHostIdle drops a host's memory after this long without a connection;
+	// it outlasts the longest mark (siteTunnelOnlyFor).
+	siteHostIdle = siteTunnelOnlyFor + time.Hour
+)
+
+// forHost returns the entry whose memory belongs to host: the entry itself
+// for the listed host, else a child with the same kind and group.
+func (e *siteEntry) forHost(host string, now time.Time) *siteEntry {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == e.name || host == "" {
+		return e
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if k := e.hosts[host]; k != nil && now.Sub(k.used) < siteHostIdle {
+		k.used = now
+		return k
+	}
+	if e.hosts == nil {
+		e.hosts = map[string]*siteEntry{}
+	}
+	if len(e.hosts) >= siteHostsMax {
+		oldest, at := "", time.Time{}
+		for h, k := range e.hosts {
+			if now.Sub(k.used) >= siteHostIdle {
+				delete(e.hosts, h)
+			} else if oldest == "" || k.used.Before(at) {
+				oldest, at = h, k.used
+			}
+		}
+		if len(e.hosts) >= siteHostsMax {
+			delete(e.hosts, oldest)
+		}
+	}
+	k := &siteEntry{name: e.name, num: e.num, group: e.group, tunnel: e.tunnel, only: e.only, used: now}
+	e.hosts[host] = k
+	return k
 }
 
 // noteEarlyStall records an early stall and reports whether another one
@@ -315,6 +363,7 @@ func (s *siteSet) resetMemory() {
 	for _, e := range s.entries {
 		e.mu.Lock()
 		e.win, e.bad, e.badStrategy, e.tunnelOnly, e.lastStall = siteWin{}, [numRoutes]time.Time{}, nil, time.Time{}, time.Time{}
+		e.hosts = nil
 		e.mu.Unlock()
 	}
 }

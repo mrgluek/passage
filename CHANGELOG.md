@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.17
+
+- Opening an invite whose built-in routes are older than the subscription
+  already stored (for example a QR invite opened after the full subscription
+  was fetched) now keeps the newer routes without an error. The invite's name
+  and sources still update.
+- Desktop, Android and `passage-cli`: when an iroh helper starts, leftover
+  `iroh-*` folders (a per-run node key and socket) from runs that ended
+  without a clean stop are removed, if nothing uses them and they are at least
+  a minute old (five minutes if they have no socket). On Windows a folder that
+  another program holds open is kept.
+- Sites: each subdomain of a listed site now keeps its own route memory, so
+  subdomains of a site set to the tunnel no longer fail when the main site is
+  blocked. When an exit refuses a site set to the tunnel, that connection is
+  tried directly (or with the smart route); this does not apply to tunnel-only
+  sites or when Always tunnel or a chosen route is set.
+
 ## 0.9.16
 
 - Desktop and `passage-cli`: the subscription (routes, keys and the invite that

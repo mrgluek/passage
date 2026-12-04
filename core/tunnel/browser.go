@@ -224,6 +224,63 @@ func (t *Tunnel) dialSite(entry *siteEntry, addr string) (net.Conn, Route, []Rou
 
 // dialSiteWay is dialSite that also names the smart strategy it used.
 func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
+	c, r, name, tried, err := t.dialSiteRoutes(entry, addr)
+	if err == nil || !entry.tunnel || entry.only || !errors.Is(err, errDestinationRefused) {
+		return c, r, name, tried, err
+	}
+	// The exit refused the destination (it may allow only the listed host): not
+	// a failure of the tunnel. Try direct and smart for this connection; the
+	// host does not turn tunnel-only.
+	t.mu.Lock()
+	if t.mode == ModeAlways {
+		t.mu.Unlock()
+		return c, r, name, tried, err
+	}
+	ways := t.ways
+	strategies := t.siteStrategiesLocked()
+	t.mu.Unlock()
+	now := t.timeNow()
+	strat, stratBad := t.pickSiteStrategy(entry, strategies, now)
+	ways[RouteSmart] = way{}
+	if strat.dial != nil {
+		ways[RouteSmart] = way{strat.dial, directDialTimeout}
+	}
+	// Only what this attempt has not tried; what is not marked bad first, the
+	// remembered route at the head.
+	var good, late []Route
+	for _, r2 := range []Route{RouteDirect, RouteSmart} {
+		switch {
+		case ways[r2].dial == nil, slices.Contains(tried, r2):
+		case entry.badUntil(r2).After(now) || r2 == RouteSmart && stratBad:
+			late = append(late, r2)
+		default:
+			good = append(good, r2)
+		}
+	}
+	order := append(good, late...)
+	if win, ok := entry.winner(now); ok {
+		if i := slices.Index(order, win.route); i > 0 {
+			order = append([]Route{win.route}, slices.Delete(order, i, i+1)...)
+		}
+	}
+	for _, r2 := range order {
+		ctx, cancel := context.WithTimeout(t.ctx, ways[r2].timeout)
+		c2, err2 := t.siteDial(entry, r2, ways, "")(ctx, "tcp", addr)
+		cancel()
+		tried = append(tried, r2)
+		if err2 == nil {
+			name := ""
+			if r2 == RouteSmart {
+				name = strat.name
+			}
+			return c2, r2, name, tried, nil
+		}
+		t.siteDialFailed(entry, r2, err2, now)
+	}
+	return c, r, name, tried, err
+}
+
+func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
 	t.mu.Lock()
 	ways := t.ways
 	strategies := t.siteStrategiesLocked()

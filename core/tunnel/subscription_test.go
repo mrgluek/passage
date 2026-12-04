@@ -353,3 +353,126 @@ func TestReplacementBundleFreesRoutesForOtherSubscriptions(t *testing.T) {
 		t.Fatalf("freed routes lost: %d routes, B %+v shared %d", len(cfg.Routes), cfg.Subscriptions[1].RouteIDs, SharedRoutes(cfg, b.ID))
 	}
 }
+
+func TestOlderSeedKeepsNewerSubscription(t *testing.T) {
+	s, key, b := subFixture(t)
+	seedAt := func(rev uint64, routes ...string) []byte {
+		t.Helper()
+		x := b
+		x.Revision, x.Routes = rev, nil
+		for _, id := range routes {
+			x.Routes = append(x.Routes, subRoute(id))
+		}
+		seed, err := links.SealSubFile(x, x.Sub, s.ReadKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seed
+	}
+	// The full subscription, revision 2, is already stored.
+	full, err := SubscribeLink(Config{}, subInvite(t, s, key, seedAt(2, "full-a", "full-b")), false)
+	if err != nil || full.Config.Subscriptions[0].Revision != 2 || len(full.Config.Routes) != 2 {
+		t.Fatal(full, err)
+	}
+	routeIDs := func(c Config) []string { return slices.Clone(c.Subscriptions[0].RouteIDs) }
+	want := routeIDs(full.Config)
+
+	// A boot invite (revision 1) with new sources and name: kept silently.
+	boot := s
+	boot.Name, boot.Sources = "Renamed", []string{"https://example.org/other"}
+	r, err := SubscribeLink(full.Config, subInvite(t, boot, key, seedAt(1, "boot")), false)
+	if err != nil {
+		t.Fatalf("older seed: %v", err)
+	}
+	got := r.Config.Subscriptions[0]
+	if got.Revision != 2 || !slices.Equal(routeIDs(r.Config), want) || len(r.Config.Routes) != 2 {
+		t.Fatalf("routes went back: revision %d routes %v", got.Revision, routeIDs(r.Config))
+	}
+	if r.Count != 2 || !slices.Equal(r.IDs, want) {
+		t.Fatalf("result routes %v", r.IDs)
+	}
+	if got.Name != "Renamed" || !slices.Equal(got.Sources, boot.Sources) || got.Invite == "" {
+		t.Fatalf("invite fields not updated: %q %v", got.Name, got.Sources)
+	}
+
+	// An equal seed is a no-op.
+	r, err = SubscribeLink(full.Config, subInvite(t, s, key, seedAt(2, "full-a", "full-b")), false)
+	if err != nil || r.Config.Subscriptions[0].Revision != 2 || !slices.Equal(routeIDs(r.Config), want) {
+		t.Fatalf("equal seed: %v", err)
+	}
+
+	// A newer seed is applied.
+	r, err = SubscribeLink(full.Config, subInvite(t, s, key, seedAt(3, "next")), false)
+	if err != nil || r.Config.Subscriptions[0].Revision != 3 || !slices.Equal(routeIDs(r.Config), []string{"next"}) {
+		t.Fatalf("newer seed: %v %v", err, r.Config.Subscriptions)
+	}
+}
+
+func TestOlderSeedDoesNotTouchOtherSubscription(t *testing.T) {
+	s, key, b := subFixture(t)
+	seedFor := func(sub Subscription, rev uint64, route string) []byte {
+		t.Helper()
+		x := b
+		x.Sub, x.Revision, x.Routes = mustHex(t, sub.ID), rev, []links.Route{subRoute(route)}
+		seed, err := links.SealSubFile(x, x.Sub, sub.ReadKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seed
+	}
+	other := s
+	other.ID = hex.EncodeToString(bytes.Repeat([]byte{9}, 16))
+	cfg, err := SubscribeLink(Config{}, subInvite(t, s, key, seedFor(s, 2, "a-full")), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = SubscribeLink(cfg.Config, subInvite(t, other, key, seedFor(other, 1, "b-one")), false)
+	if err != nil || len(cfg.Config.Subscriptions) != 2 {
+		t.Fatalf("other subscription: %v", err)
+	}
+	before := cfg.Config.Subscriptions[1]
+	r, err := SubscribeLink(cfg.Config, subInvite(t, s, key, seedFor(s, 1, "a-boot")), false)
+	if err != nil {
+		t.Fatalf("older seed for the first subscription: %v", err)
+	}
+	a, b2 := r.Config.Subscriptions[0], r.Config.Subscriptions[1]
+	if a.Revision != 2 || !slices.Equal(a.RouteIDs, []string{"a-full"}) || !slices.Equal(r.IDs, []string{"a-full"}) {
+		t.Fatalf("first subscription went back: revision %d routes %v", a.Revision, a.RouteIDs)
+	}
+	if !reflect.DeepEqual(b2, before) {
+		t.Fatalf("other subscription changed: %+v", b2)
+	}
+}
+
+func TestOlderSeedKeepsCollidedRoutes(t *testing.T) {
+	s, key, b := subFixture(t)
+	full := b
+	full.Revision = 2
+	seed, _ := links.SealSubFile(full, full.Sub, s.ReadKey, key)
+	cfg, err := SubscribeLink(Config{}, subInvite(t, s, key, seed), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Config.Subscriptions[0].Collided = []links.Route{subRoute("held")}
+	cfg.Config.Subscriptions[0].LastError = "collision"
+	old := b
+	old.Revision = 1
+	oldSeed, _ := links.SealSubFile(old, old.Sub, s.ReadKey, key)
+	r, err := SubscribeLink(cfg.Config, subInvite(t, s, key, oldSeed), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Config.Subscriptions[0]
+	if len(got.Collided) != 1 || got.Collided[0].ID != "held" || got.LastError != "collision" {
+		t.Fatalf("collided routes lost: %v %q", got.Collided, got.LastError)
+	}
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
