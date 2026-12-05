@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.18
+
+- Hosts without a site-list entry (mail relays and other names) now keep up to
+  32 routes at once instead of 8, so a burst of web names no longer pushes out
+  the mail relays. A route in use is never dropped. The checks stay bounded:
+  one round probes at most 8 of these hosts, groups with trouble first, then
+  groups in use, then the least recently probed, so there are at most 48 such
+  probes a minute, as before. When a route is dropped the report logs "relay
+  group evicted" at most once a minute with a count, and the status shows the
+  total.
+
 ## 0.9.17
 
 - Opening an invite whose built-in routes are older than the subscription
