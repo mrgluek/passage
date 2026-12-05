@@ -316,6 +316,7 @@ class PassageService : Service() {
             WhatsApp.configure(cfg, s.whatsappEnabled,
                 if (s.whatsappEnabled) s.whatsappChatPort else 0,
                 if (s.whatsappEnabled) s.whatsappMediaPort else 0)
+            BrowserPort.configure(cfg, s.browserEnabled, if (s.browserEnabled) s.browserPort else 0)
             cfg.put("mode", s.mode)
             if (s.myRoute.isNotEmpty()) cfg.put("my", s.myRoute) else cfg.remove("my")
             cfg.put("system_resolvers", JSONArray(net.dns))

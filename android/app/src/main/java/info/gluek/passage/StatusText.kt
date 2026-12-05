@@ -229,6 +229,10 @@ object StatusText {
         sb.append(c.getString(R.string.status_route, routeName(c, s.optString("route"), s.optString("via")).uppercase(),
             clock(s.optString("route_since")), s.optString("mode"))).append('\n')
         sb.append(c.getString(R.string.status_network, stateName(c, s.optString("state")))).append('\n')
+        BrowserPort.status(s.optJSONObject("browser"))?.let {
+            sb.append(c.getString(R.string.status_browser, it.port, it.hosts, it.total,
+                it.lastOk.ifEmpty { c.getString(R.string.status_browser_none) })).append('\n')
+        }
         val probe = s.optString("last_probe")
         if (!probe.startsWith("0001-")) {
             val r = s.optJSONObject("last_result") ?: JSONObject()
@@ -364,6 +368,7 @@ object StatusText {
             .put("version", version)
             .put("listen", settings.listen)
             .put("auth", settings.auth)
+            .put("browser_port_setting", settings.browserEnabled)
             .put("mode_setting", settings.mode)
             .put("last_error", PassageService.lastError?.let(Diagnostics::redact) ?: JSONObject.NULL)
         AboutInfo.addToReport(c, app, version)

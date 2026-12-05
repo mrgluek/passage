@@ -351,6 +351,15 @@
     <string name="whatsapp_ports_help">These two ports take no password, so any app on this phone can use them, but they only reach WhatsApp\'s servers.</string>
     <string name="whatsapp_ports_busy">No free port; try again later</string>
     <string name="whatsapp_no_ports">No local ports available. Try again.</string>
+    <string name="browser_heading">Site list port</string>
+    <string name="browser_switch">Port for apps that cannot send a password (site list)</string>
+    <string name="browser_help">The port reaches only the names in the site list, on ports 80 and 443, never IP addresses. It takes no password, so any app on this phone can use it.</string>
+    <string name="browser_address">Address</string>
+    <string name="browser_copy">Copy socks5://127.0.0.1 link</string>
+    <string name="browser_copied">Link copied</string>
+    <string name="browser_not_listening">The port is not open yet. Start the proxy and check the site list.</string>
+    <string name="status_browser">Site port 127.0.0.1:%1$d: sites in the list: %2$d, connections: %3$d, last reply: %4$s</string>
+    <string name="status_browser_none">none yet</string>
     <string name="channel_my">via my route</string>
     <string name="start_on_boot">Start after the phone restarts</string>
     <string name="start_on_boot_help">If the proxy was on, Passage turns it on again after the phone restarts and is unlocked. Some phones also need Autostart allowed for Passage.</string>

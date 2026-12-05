@@ -290,13 +290,53 @@ class Settings(context: Context) {
             }
             if (previous.first != 0 && previous.second != 0) return
             val socks = port
+            val browser = prefs.getInt("browser_port", 0)
             val chat = previous.first.takeIf { it != 0 }
-                ?: WhatsApp.choosePort(setOf(socks, previous.second))
+                ?: WhatsApp.choosePort(setOf(socks, previous.second, browser))
             val media = previous.second.takeIf { it != 0 }
-                ?: WhatsApp.choosePort(setOf(socks, chat))
+                ?: WhatsApp.choosePort(setOf(socks, chat, browser))
             synchronized(configLock) {
                 if (previous == (prefs.getInt("whatsapp_chat_port", 0) to prefs.getInt("whatsapp_media_port", 0)) && socks == port) {
                     prefs.edit().putInt("whatsapp_chat_port", chat).putInt("whatsapp_media_port", media).apply()
+                    return
+                }
+            }
+        }
+    }
+
+    var browserEnabled: Boolean
+        get() = prefs.getBoolean("browser_enabled", false)
+        private set(v) = prefs.edit().putBoolean("browser_enabled", v).apply()
+
+    fun setBrowser(context: Context, enabled: Boolean) {
+        if (enabled && !browserEnabled) dropBusyBrowserPort()
+        if (enabled) ensureBrowserPort()
+        browserEnabled = enabled
+        if (PassageService.active) PassageService.start(context, "settings changed")
+    }
+
+    val browserPort: Int
+        get() { ensureBrowserPort(); return prefs.getInt("browser_port", 0) }
+
+    /** A saved port another process has taken since is forgotten, so a new one is chosen. */
+    private fun dropBusyBrowserPort() {
+        synchronized(configLock) {
+            val saved = prefs.getInt("browser_port", 0)
+            if (saved != 0 && !WhatsApp.isBindable(saved)) prefs.edit().putInt("browser_port", 0).apply()
+        }
+    }
+
+    private fun ensureBrowserPort() {
+        while (true) {
+            val socks = port
+            val taken = synchronized(configLock) {
+                if (prefs.getInt("browser_port", 0) != 0) return
+                setOf(socks, prefs.getInt("whatsapp_chat_port", 0), prefs.getInt("whatsapp_media_port", 0))
+            }
+            val chosen = WhatsApp.choosePort(taken)
+            synchronized(configLock) {
+                if (prefs.getInt("browser_port", 0) == 0 && socks == port) {
+                    prefs.edit().putInt("browser_port", chosen).apply()
                     return
                 }
             }
@@ -346,7 +386,7 @@ class Settings(context: Context) {
     fun newAccess() {
         prefs.edit()
             .putInt("port", generateSequence { MIN_PORT + random.nextInt(MAX_PORT - MIN_PORT) }
-                .first { it != prefs.getInt("whatsapp_chat_port", 0) && it != prefs.getInt("whatsapp_media_port", 0) })
+                .first { it != prefs.getInt("whatsapp_chat_port", 0) && it != prefs.getInt("whatsapp_media_port", 0) && it != prefs.getInt("browser_port", 0) })
             .putString("user", hex(4))
             .putString("pass", hex(16))
             .apply()
