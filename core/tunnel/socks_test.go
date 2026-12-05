@@ -153,3 +153,67 @@ func TestSocksAuthBadVersion(t *testing.T) {
 		})
 	}
 }
+
+// TestSocksLogLines checks the exact log line for a client that closes at
+// each handshake stage, and that no credential appears in it.
+func TestSocksLogLines(t *testing.T) {
+	const user, pass = "uSeRnAmE", "pAsSwOrD"
+	auth := append(append([]byte{1, byte(len(user))}, user...), append([]byte{byte(len(pass))}, pass...)...)
+	greet := []byte{5, 1, 2}
+	req := []byte{5, 1, 0, 3, 3, 'a', '.', 'b', 0, 80}
+	cat := func(parts ...[]byte) []byte {
+		var b []byte
+		for _, p := range parts {
+			b = append(b, p...)
+		}
+		return b
+	}
+	cases := []struct {
+		name  string
+		user  string
+		send  [][]byte // each chunk is written, then the server reply is drained
+		reply []int    // bytes to read back after each chunk
+		want  string
+	}{
+		{"empty", user, nil, nil, "client closed before greeting"},
+		{"methods", user, [][]byte{{5, 2}}, []int{0}, "client closed during method negotiation"},
+		{"no_credentials", user, [][]byte{greet}, []int{2}, "client closed after method reply, sent no credentials"},
+		{"auth_ver_only", user, [][]byte{greet, {1}}, []int{2, 0}, "client closed during auth"},
+		{"auth_mid_user", user, [][]byte{greet, auth[:4]}, []int{2, 0}, "client closed during auth"},
+		{"auth_no_pass", user, [][]byte{greet, auth[:2+len(user)]}, []int{2, 0}, "client closed during auth"},
+		{"before_request", user, [][]byte{greet, auth}, []int{2, 2}, "client closed before the request"},
+		{"before_request_open", "", [][]byte{{5, 1, 0}}, []int{2}, "client closed before the request"},
+		{"in_request", "", [][]byte{cat([]byte{5, 1, 0}), req[:4]}, []int{2, 0}, "client closed during the request"},
+		{"offered_none", user, [][]byte{{5, 0}}, []int{2}, "client offers no acceptable auth method (offered: none)"},
+		{"offered_noauth", user, [][]byte{{5, 1, 0}}, []int{2}, "client offers no acceptable auth method (offered: 0)"},
+		{"offered_list", user, [][]byte{{5, 3, 1, 3, 0x80}}, []int{2}, "client offers no acceptable auth method (offered: 1,3,128)"},
+		{"wrong_password", user, [][]byte{greet, cat([]byte{1, byte(len(user))}, []byte(user), []byte{1, 'x'})}, []int{2, 2}, "bad SOCKS credentials"},
+		{"bad_auth_version", user, [][]byte{greet, {2}}, []int{2, 0}, "bad auth version 2"},
+		{"not_socks5", user, [][]byte{{4, 1}}, []int{0}, "not SOCKS5 (version 4)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, done := startSocksHandshake(t, tc.user, pass)
+			for i, chunk := range tc.send {
+				writeSocksBytes(t, client, chunk)
+				if n := tc.reply[i]; n > 0 {
+					io.ReadFull(client, make([]byte, n))
+				}
+			}
+			client.Close()
+			res := awaitSocksHandshake(t, done)
+			if res.err == nil {
+				t.Fatal("handshake succeeded")
+			}
+			got := res.err.Error()
+			if got != tc.want {
+				t.Fatalf("line = %q, want %q", got, tc.want)
+			}
+			for _, secret := range []string{user, pass} {
+				if bytes.Contains([]byte(got), []byte(secret)) {
+					t.Fatalf("line leaks %q: %q", secret, got)
+				}
+			}
+		})
+	}
+}
