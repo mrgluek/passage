@@ -37,6 +37,16 @@ func defaultStateDir() string {
 	return filepath.Join(base, "passage")
 }
 
+// noCacheDirNotice is printed when the default directory fell back to the
+// temp directory because there is no user cache directory (HOME unset, as
+// under procd): that state may not survive a reboot.
+func noCacheDirNotice(dir string, custom bool, cacheErr error) string {
+	if custom || cacheErr == nil {
+		return ""
+	}
+	return fmt.Sprintf("passage-cli: no user cache directory (%s); state goes to %q and may not survive a reboot; use -state-dir (or %s) to choose a directory", cacheErr, dir, stateDirEnv)
+}
+
 // checkStateDir creates dir and proves it is writable.
 func checkStateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -128,6 +128,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, stateDirFatal(stateDir, dirErr))
 		os.Exit(2)
 	}
+	if _, cacheErr := os.UserCacheDir(); cacheErr != nil && dirErr == nil {
+		if n := noCacheDirNotice(stateDir, customDir, cacheErr); n != "" {
+			fmt.Fprintln(os.Stderr, n)
+		}
+	}
 	logger := &cliLog{term: os.Stderr, quiet: *quiet, version: version, pid: os.Getpid()}
 	if logPath := logTarget(*logFlag, stateDir); logPath != "" {
 		file, err := openRotating(logPath, logMax, *logKeep, func(err error) {

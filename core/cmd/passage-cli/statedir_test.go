@@ -324,3 +324,16 @@ func defaultDirUnder(home string) string {
 	}
 	return filepath.Join(home, "passage")
 }
+
+func TestNoCacheDirNotice(t *testing.T) {
+	cacheErr := errors.New("neither $XDG_CACHE_HOME nor $HOME are defined")
+	if got := noCacheDirNotice("/tmp/passage", false, cacheErr); !strings.Contains(got, "-state-dir") || !strings.Contains(got, "/tmp/passage") {
+		t.Errorf("notice = %q", got)
+	}
+	if got := noCacheDirNotice("/tmp/passage", true, cacheErr); got != "" {
+		t.Errorf("custom directory: %q", got)
+	}
+	if got := noCacheDirNotice("/home/u/.cache/passage", false, nil); got != "" {
+		t.Errorf("cache directory found: %q", got)
+	}
+}

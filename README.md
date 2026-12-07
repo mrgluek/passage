@@ -266,6 +266,28 @@ On macOS, allow the unsigned binaries once with
 `passage-cli.exe` is in the same archive as `passage.exe`; run it from a
 terminal in the unpacked folder.
 
+On OpenWrt and other routers, use the `linux/amd64` or `linux/arm64` archive:
+the binary is static and needs no libc. Under procd there is no terminal, so
+stderr keeps the JSON status line and `logread` shows it; skip `-log-file`
+there. Without `HOME` the state goes to `/tmp/passage` (lost at reboot), so
+set `-state-dir` to a path on a mounted disk to keep it. If you do want a log
+file, keep it off the flash: `-log-file /tmp/passage.log -log-max-size 512KB
+-log-keep 1` (the default `auto` writes up to 20 MB into the state directory).
+A minimal init script:
+
+```sh
+#!/bin/sh /etc/rc.common
+START=95
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/bin/passage-cli -link-file /etc/passage/link.txt -state-dir /mnt/sda1/passage
+	procd_set_param stderr 1
+	procd_set_param respawn
+	procd_close_instance
+}
+```
+
 What it prints: on a terminal, `passage-cli` shows a short status block (state,
 routes, tunnel, connections and traffic) that updates in place every two
 seconds; events are printed above it. `NO_COLOR` turns the colour off and
