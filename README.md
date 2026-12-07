@@ -149,8 +149,11 @@ app, so a tampered APK can't replace Passage.
 Settings → **My route** takes the address of your own SOCKS5 proxy: for
 example `127.0.0.1:9050` or `user:password@host:port`, or a pasted
 `socks5://…` or `t.me/socks` link. Passage tries it first when it needs a
-route, then the link's routes, and it can also be chosen as the only route.
-`passage-cli -my <address>` does the same.
+route, then the link's routes. To use only My route, choose it in the route
+menu.
+
+`passage-cli -my <address>` sets the same route, tried first, with the link's
+routes as fallback. To use only My route, add `-mode my`.
 
 ### Proxy access
 
