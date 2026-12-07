@@ -358,9 +358,9 @@
     <string name="browser_copy">Copy the PAC address</string>
     <string name="browser_copied">Address copied</string>
     <string name="browser_not_listening">The port is not open yet. Start the proxy and check the site list.</string>
-    <string name="status_browser">Browser port 127.0.0.1:%1$d: sites in the list: %2$d, connections: %3$d, last reply: %4$s</string>
+    <string name="status_browser">PAC browser port 127.0.0.1:%1$d: sites in the list: %2$d, connections: %3$d, last reply: %4$s</string>
     <string name="status_browser_none">none yet</string>
-    <string name="status_sites">Site list: sites: %1$d, connections: %2$d, last reply: %3$s</string>
+    <string name="status_sites">Site list (main port): sites: %1$d, connections: %2$d, last reply: %3$s</string>
     <string name="channel_my">via my route</string>
     <string name="start_on_boot">Start after the phone restarts</string>
     <string name="start_on_boot_help">If the proxy was on, Passage turns it on again after the phone restarts and is unlocked. Some phones also need Autostart allowed for Passage.</string>

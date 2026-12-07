@@ -366,9 +366,9 @@
     <string name="browser_copy">Скопировать адрес PAC</string>
     <string name="browser_copied">Адрес скопирован</string>
     <string name="browser_not_listening">Порт пока не открыт. Запустите прокси и проверьте список сайтов.</string>
-    <string name="status_browser">Порт для браузеров 127.0.0.1:%1$d: сайтов в списке: %2$d, соединений: %3$d, последний ответ: %4$s</string>
+    <string name="status_browser">Порт PAC для браузеров 127.0.0.1:%1$d: сайтов в списке: %2$d, соединений: %3$d, последний ответ: %4$s</string>
     <string name="status_browser_none">пока нет</string>
-    <string name="status_sites">Список сайтов: сайтов: %1$d, соединений: %2$d, последний ответ: %3$s</string>
+    <string name="status_sites">Список сайтов (главный порт): сайтов: %1$d, соединений: %2$d, последний ответ: %3$s</string>
     <string name="whatsapp_no_ports">Нет свободных локальных портов. Попробуйте ещё раз.</string>
     <string name="channel_my">через мой маршрут</string>
     <string name="start_on_boot">Запускать после перезагрузки телефона</string>
