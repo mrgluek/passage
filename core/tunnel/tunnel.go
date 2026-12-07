@@ -288,16 +288,18 @@ type Tunnel struct {
 	downBytes [numRoutes]atomic.Int64
 
 	// Browser listener (browser.go).
-	sites          *siteSet
-	browserLn      net.Listener
-	pac            []byte
-	browserOpen    atomic.Int64 // browser sockets, handshake included
-	siteOpen       atomic.Int64
-	siteRemotes    map[net.Conn]struct{}                                                       // guarded by mu
-	siteDNS        *siteDNS                                                                    // set in tests; else made on first use
-	siteDataProbe  func(ctx context.Context, dial dialFunc, hostport, sni string) (int, error) // replaces probeData in tests
-	siteOtherProbe func(ctx context.Context, dial dialFunc, addr, name string) error           // replaces probeOtherName in tests
-	siteDNSOnce    sync.Once
+	sites             *siteSet
+	browserLn         net.Listener
+	pac               []byte
+	browserOpen       atomic.Int64 // browser sockets, handshake included
+	siteOpen          atomic.Int64
+	siteRemotes       map[net.Conn]struct{}                                                       // guarded by mu
+	siteDNS           *siteDNS                                                                    // set in tests; else made on first use
+	siteDataProbe     func(ctx context.Context, dial dialFunc, hostport, sni string) (int, error) // replaces probeData in tests
+	siteOtherProbe    func(ctx context.Context, dial dialFunc, addr, name string) error           // replaces probeOtherName in tests
+	siteDNSOnce       sync.Once
+	siteFallbackAt    time.Time            // under mu
+	siteFallbackNames map[string]time.Time // under mu
 	// siteAfter replaces the tunnel's head-start timer of site dials in tests.
 	siteAfter    func(time.Duration) (<-chan time.Time, func())
 	siteDiagLog  *siteLog
@@ -949,6 +951,7 @@ func (t *Tunnel) Recheck() {
 // tunnel anyway.
 func (t *Tunnel) NetworkChanged() {
 	t.sites.resetMemory()
+	t.siteResolver().reset()
 	if p, ok := t.client.(*routePool); ok {
 		p.resetIPv6()
 	}
