@@ -141,7 +141,7 @@ func (d *macDesktop) update() {
 	if st.Running {
 		key = "action_stop"
 	}
-	d.toggle.SetTitle(st.Text.f(key))
+	d.toggle.SetTitle(st.Text.F(key))
 	for mode, item := range d.routes {
 		if mode == st.Mode {
 			item.Check()
@@ -181,30 +181,30 @@ func (d *macDesktop) buildMenu(st trayState) {
 	d.status.Disable()
 	d.texts.menuRebuilt()
 	systray.AddSeparator()
-	onMenuClick(systray.AddMenuItem(t.f("tray_open"), ""), showMacWindow)
+	onMenuClick(systray.AddMenuItem(t.F("tray_open"), ""), showMacWindow)
 	if st.Update != "" {
-		onMenuClick(systray.AddMenuItem(t.f("update_available", st.Update), ""), showMacWindow)
+		onMenuClick(systray.AddMenuItem(t.F("update_available", st.Update), ""), showMacWindow)
 	}
 	systray.AddSeparator()
-	d.toggle = systray.AddMenuItem(t.f("action_start"), "")
+	d.toggle = systray.AddMenuItem(t.F("action_start"), "")
 	onMenuClick(d.toggle, func() { d.app.setRunning(!d.app.trayState().Running) })
-	route := systray.AddMenuItem(t.f("route_label"), "")
+	route := systray.AddMenuItem(t.F("route_label"), "")
 	d.routes = map[string]*systray.MenuItem{}
 	add := func(mode, label string) {
 		item := route.AddSubMenuItemCheckbox(label, "", false)
 		d.routes[mode] = item
 		onMenuClick(item, func() { d.app.setMode(mode) })
 	}
-	add(tunnel.ModeAuto, t.f("mode_auto"))
+	add(tunnel.ModeAuto, t.F("mode_auto"))
 	if st.My {
-		add("my", t.f("route_my"))
+		add("my", t.F("route_my"))
 	}
 	for _, r := range st.Routes {
 		add(r.Mode, r.Label)
 	}
-	add(tunnel.ModeOff, t.f("mode_off"))
+	add(tunnel.ModeOff, t.F("mode_off"))
 	systray.AddSeparator()
-	onMenuClick(systray.AddMenuItem(t.f("tray_quit"), ""), macQuit)
+	onMenuClick(systray.AddMenuItem(t.F("tray_quit"), ""), macQuit)
 }
 
 func showMacWindow() {

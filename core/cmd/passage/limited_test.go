@@ -15,7 +15,7 @@ import (
 func TestLimitedLine(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
-		prefix := tr.f("net_limited")
+		prefix := tr.F("net_limited")
 		if prefix == "" || prefix == "net_limited" {
 			t.Fatalf("%s: prefix missing: %q", lang, prefix)
 		}
@@ -50,7 +50,7 @@ func TestFullStatusCanaryText(t *testing.T) {
 	tr := tr(table("en"))
 	s := tunnel.Status{LastProbe: time.Unix(2_000_000, 0)}
 	base := fullStatus(tr, s)
-	bad, ok := tr.f("status_canary_bad"), tr.f("status_canary_ok")
+	bad, ok := tr.F("status_canary_bad"), tr.F("status_canary_ok")
 	if strings.Contains(base, bad) || strings.Contains(base, ok) {
 		t.Fatalf("canary text without a canary check:\n%s", base)
 	}
@@ -91,13 +91,13 @@ func TestUIScriptParses(t *testing.T) {
 func TestFitTooltip(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
-		title := "Passage: " + tr.f("h_title_working")
+		title := "Passage: " + tr.F("h_title_working")
 		detail := "Mail: berry-one-two, Messenger: cherry-three-four, Calls: apple-five-six-seven-eight, Files: plum-nine-ten-eleven"
 		got := fitTooltip(title+"\n"+limitedLine(tr, true, detail), maxTooltip)
 		if n := len([]rune(got)); n > maxTooltip {
 			t.Errorf("%s: %d runes", lang, n)
 		}
-		if !strings.HasPrefix(got, title+"\n"+tr.f("net_limited")) {
+		if !strings.HasPrefix(got, title+"\n"+tr.F("net_limited")) {
 			t.Errorf("%s: title or prefix lost: %q", lang, got)
 		}
 		if strings.HasSuffix(got, " ") || strings.HasSuffix(got, ",") || strings.HasSuffix(got, "·") || !strings.HasSuffix(got, "…") {

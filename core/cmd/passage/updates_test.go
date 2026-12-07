@@ -283,14 +283,14 @@ func TestUpdateFlowAndFailures(t *testing.T) {
 	if err := a.checkUpdate(); err != nil {
 		t.Fatal(err)
 	}
-	if v := waitUpdate(t, a, "error"); v.Error != a.t.f("update_check_failed") || v.Detail != "check failed" || v.HomeAction != "updateCheck" {
+	if v := waitUpdate(t, a, "error"); v.Error != a.t.F("update_check_failed") || v.Detail != "check failed" || v.HomeAction != "updateCheck" {
 		t.Fatal(v)
 	}
 	a.updateTransport = fakeUpdateTransport{failure: errors.New("download failed")}
 	if err := a.downloadUpdate(); err != nil {
 		t.Fatal(err)
 	}
-	if v := waitUpdate(t, a, "error"); v.Error != a.t.f("update_download_failed") || v.Detail != "download failed" || v.HomeAction != "updateDownload" {
+	if v := waitUpdate(t, a, "error"); v.Error != a.t.F("update_download_failed") || v.Detail != "download failed" || v.HomeAction != "updateDownload" {
 		t.Fatal(v)
 	}
 	a.updateTransport = fakeUpdateTransport{wait: true}
@@ -406,7 +406,7 @@ func TestUpdateDetailSaysRouteRefused(t *testing.T) {
 	a, _ := testUpdateApp(t)
 	a.settings.Mode = "route:example"
 	err := errors.Join(errors.New("download failed"), tunnel.ErrDestinationRefused)
-	if got := a.updateDetail(err); got != a.t.f("update_refused") || strings.Contains(got, "destination") {
+	if got := a.updateDetail(err); got != a.t.F("update_refused") || strings.Contains(got, "destination") {
 		t.Fatalf("detail %q", got)
 	}
 	if got := a.updateDetail(errors.New("timeout")); got != "timeout" {
@@ -422,11 +422,11 @@ func TestUpdateDetailRefusalWordingPerMode(t *testing.T) {
 		"route:example": "update_refused", "soar": "update_refused",
 	} {
 		a.settings.Mode = mode
-		if got, want := a.updateDetail(err), a.t.f(key); got != want {
+		if got, want := a.updateDetail(err), a.t.F(key); got != want {
 			t.Errorf("mode %q: %q, want %q", mode, got, want)
 		}
 	}
-	if a.t.f("update_refused") == a.t.f("update_refused_routes") || strings.Contains(a.t.f("update_refused_routes"), "selected") {
+	if a.t.F("update_refused") == a.t.F("update_refused_routes") || strings.Contains(a.t.F("update_refused_routes"), "selected") {
 		t.Error("auto wording still names a selected route")
 	}
 }

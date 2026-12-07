@@ -11,10 +11,14 @@
 // -my adds your own SOCKS5 proxy as the "my" route, tried before the link's.
 // -browser-listen 127.0.0.1:18001 serves a proxy.pac for the sites a
 // subscription lists; point a browser's auto-config at the printed address.
+// On a terminal the status is a short block redrawn in place; elsewhere it is
+// the JSON line (see -status-format). -status-json writes the whole status to
+// a file or to stdout (-).
 // -test runs the network test once, prints it as JSON and exits.
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +33,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/getlantern/soar"
 	"github.com/mrgluek/passage/core/internal/about"
+	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/internal/sysdns"
 	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
@@ -60,6 +66,8 @@ func main() {
 	})
 	pass := flag.String("pass", "", "SOCKS5 password")
 	every := flag.Duration("status", time.Minute, "print a status line this often (0 = never)")
+	statusFormat := flag.String("status-format", formatAuto, "status on stderr: auto (human text on a terminal, the JSON line otherwise), human or json")
+	statusJSONFlag := flag.String("status-json", "", "write the whole status as JSON to this file, replaced each -status interval (or once a minute); auto: status.json in the state directory; -: one JSON line per interval on stdout")
 	paths := flag.Bool("paths", false, "also print one line per resolver path with each status")
 	iroh := flag.String("iroh", "", "iroh helper binary (default: passage-iroh next to passage-cli)")
 	remove := flag.String("subscribe-remove", "", "remove a subscription by ID and exit")
@@ -69,6 +77,11 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
 
+	view, viewErr := chooseView(*statusFormat, os.Stderr, os.Getenv)
+	if viewErr != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", viewErr)
+		os.Exit(2)
+	}
 	if *showVersion {
 		fmt.Print(about.Version(cliLanguage(), about.FromHelper(version, 0, irohHelper(*iroh))))
 		return
@@ -214,13 +227,66 @@ func main() {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	var tick <-chan time.Time
-	if *every > 0 {
-		tk := time.NewTicker(*every)
+	out := &printer{w: os.Stderr, mode: view}
+	lang := cliLanguage()
+	words := statustext.CLITable(lang)
+	statusFile := &statusWriter{path: statusTarget(*statusJSONFlag, stateDir), stdout: os.Stdout, warn: os.Stderr}
+	statusFile.clean()
+	if view.Notice && *every > 0 {
+		fmt.Fprintln(os.Stderr, deprecation)
+	}
+	// The status goes out every -status; a terminal's block is redrawn more often.
+	var tick, fileTick <-chan time.Time
+	step := *every
+	if step > 0 {
+		if view.Redraw {
+			step = min(step, redrawEvery)
+		}
+		tk := time.NewTicker(step)
 		defer tk.Stop()
 		tick = tk.C
 	}
+	if statusFile.path != "" {
+		fileEvery := cmp.Or(*every, time.Minute)
+		tk := time.NewTicker(fileEvery)
+		defer tk.Stop()
+		fileTick = tk.C
+		statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
+	}
 	printed := time.Time{}
+	pathLine := func(p soar.PathStat) string {
+		return fmt.Sprintf("  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d",
+			p.Resolver, p.Transport, p.Verified, p.Suspended, p.RTT.Round(time.Millisecond), p.Loss, p.Window, p.NameLen, p.AnswerLimit, p.Successes)
+	}
+	show := func() {
+		s := t.Status(50)
+		for _, e := range s.Events {
+			if e.Time.After(printed) {
+				out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
+				printed = e.Time
+			}
+		}
+		now := time.Now()
+		if view.JSON {
+			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", now.Format("15:04:05"), statusJSON(s), s.Session)
+			if *paths {
+				for _, p := range s.Paths {
+					fmt.Fprintln(os.Stderr, pathLine(p))
+				}
+			}
+			return
+		}
+		lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, view)
+		if *paths {
+			for _, p := range s.Paths {
+				lines = append(lines, cut(pathLine(p), view.Width))
+			}
+		}
+		out.Block(lines)
+	}
+	if *every > 0 && view.Redraw {
+		show()
+	}
 	for {
 		select {
 		case <-sig:
@@ -241,22 +307,10 @@ func main() {
 					return
 				}
 			}
+		case <-fileTick:
+			statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
 		case <-tick:
-			s := t.Status(50)
-			for _, e := range s.Events {
-				if e.Time.After(printed) {
-					fmt.Fprintf(os.Stderr, "%s %s\n", e.Time.Local().Format("15:04:05"), e.Msg)
-					printed = e.Time
-				}
-			}
-			line := statusJSON(s)
-			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", time.Now().Format("15:04:05"), line, s.Session)
-			if *paths {
-				for _, p := range s.Paths {
-					fmt.Fprintf(os.Stderr, "  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d\n",
-						p.Resolver, p.Transport, p.Verified, p.Suspended, p.RTT.Round(time.Millisecond), p.Loss, p.Window, p.NameLen, p.AnswerLimit, p.Successes)
-				}
-			}
+			show()
 		}
 	}
 }

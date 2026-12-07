@@ -99,12 +99,12 @@ func (p macPlatform) applyUpdate(archive, version string) error {
 	bundle := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
 	if !strings.HasSuffix(bundle, ".app") || filepath.Base(filepath.Dir(exe)) != "MacOS" || filepath.Base(filepath.Dir(filepath.Dir(exe))) != "Contents" {
 		p.open(filepath.Dir(archive))
-		return errors.New(macApp.t.f("update_manual_bundle"))
+		return errors.New(macApp.t.F("update_manual_bundle"))
 	}
 	parent := filepath.Dir(bundle)
 	if unix.Access(parent, unix.W_OK|unix.X_OK) != nil || unix.Access(bundle, unix.W_OK) != nil {
 		p.open(filepath.Dir(archive))
-		return errors.New(macApp.t.f("update_manual_writable"))
+		return errors.New(macApp.t.F("update_manual_writable"))
 	}
 	if err := safeMacArchive(archive); err != nil {
 		return err

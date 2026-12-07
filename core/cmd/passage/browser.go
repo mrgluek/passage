@@ -106,9 +106,9 @@ func (a *App) browserViewLocked() browserView {
 	v.On = a.settings.SysBackup.Active
 	v.Confirmed = a.settings.BrowserConfirmed
 	if a.sysNotice != "" {
-		v.Notice = a.t.f(a.sysNotice)
+		v.Notice = a.t.F(a.sysNotice)
 		if a.sysNotice == "browser_refuse_error" || a.sysNotice == "browser_refuse_policy" || a.sysNotice == "browser_restore_error" {
-			v.Notice = a.t.f(a.sysNotice, a.sysError)
+			v.Notice = a.t.F(a.sysNotice, a.sysError)
 		}
 	}
 	return v

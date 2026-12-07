@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/tunnel"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestChannelLines(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(lang+"/"+tc.name, func(t *testing.T) {
 				s := tunnel.Status{Mode: tc.mode, Route: "direct", Groups: tc.groups}
-				got, _ := channelLines(tr, s, now, tc.shown)
+				got, _ := statustext.ChannelLines(tr, s, now, tc.shown)
 				if got != tc.want {
 					t.Fatalf("got %q, want %q", got, tc.want)
 				}
@@ -80,13 +81,13 @@ func TestChannelStability(t *testing.T) {
 
 func TestStatusDetail(t *testing.T) {
 	tr := tr(table("en"))
-	if got, _ := channelLines(tr, tunnel.Status{}, time.Unix(2_000_000, 0), nil); got != "" {
+	if got, _ := statustext.ChannelLines(tr, tunnel.Status{}, time.Unix(2_000_000, 0), nil); got != "" {
 		t.Fatalf("no route yet: got %q, want empty", got)
 	}
 	lines := "Mail: berry"
 	for _, tc := range []struct{ state, lines, want string }{
 		{"working", lines, lines},
-		{"limited", lines, tr.f("h_reason_limited") + " " + lines},
+		{"limited", lines, tr.F("h_reason_limited") + " " + lines},
 		{"starting", lines, ""},
 		{"problem", lines, ""},
 		{"ready", lines, ""},
@@ -122,20 +123,20 @@ func TestAppChannelForms(t *testing.T) {
 			want   string
 		}{
 			{"wa alone", map[string]tunnel.GroupStatus{"g.whatsapp.net": wa}, "WA: " + long},
-			{"molly alone", map[string]tunnel.GroupStatus{"chat.signal.org": molly}, "Molly: " + tr.f("channel_tunnel_id", "br")},
+			{"molly alone", map[string]tunnel.GroupStatus{"chat.signal.org": molly}, "Molly: " + tr.F("channel_tunnel_id", "br")},
 			{"other alone", map[string]tunnel.GroupStatus{"other": {Kind: "other", Route: "direct", LastConn: &now}}, other + ": " + direct},
 			{"two long", map[string]tunnel.GroupStatus{"a": m, "b": wa}, mail + ": " + direct + " · WA: " + long},
 			{"three compact", map[string]tunnel.GroupStatus{"a": m, "b": tg, "c": wa}, mail + ": " + direct + " · Tg: ya · WA: berry"},
 			{"four compact", map[string]tunnel.GroupStatus{"a": m, "b": tg, "c": wa, "d": molly}, mail + ": " + direct + " · Tg: ya · WA: berry · Molly: br"},
 			{"joined distinct", map[string]tunnel.GroupStatus{"a": m, "b": smartMail, "c": m}, mail + ": " + direct + join + smart},
 			{"joined compact", map[string]tunnel.GroupStatus{"a": m, "b": smartMail, "c": tg, "d": wa}, mail + ": " + direct + join + smart + " · Tg: ya · WA: berry"},
-			{"app group", map[string]tunnel.GroupStatus{"app:chat": {Kind: "app", Route: "tunnel", Via: "iroh", LastConn: &now, Conns: 3}}, "chat: " + tr.f("channel_tunnel_type", "iroh")},
+			{"app group", map[string]tunnel.GroupStatus{"app:chat": {Kind: "app", Route: "tunnel", Via: "iroh", LastConn: &now, Conns: 3}}, "chat: " + tr.F("channel_tunnel_type", "iroh")},
 			{"app groups by label", map[string]tunnel.GroupStatus{"app:b": {Kind: "app", Route: "direct", LastConn: &now}, "app:a": {Kind: "app", Route: "tunnel", Via: "iroh", LastConn: &now}, "a": m}, mail + ": " + direct + " · a: iroh · b: " + direct},
 			{"own long", map[string]tunnel.GroupStatus{"a": my}, mail + ": " + own},
 			{"own compact", map[string]tunnel.GroupStatus{"a": my, "b": tg, "c": wa}, mail + ": my · Tg: ya · WA: berry"},
 		} {
 			t.Run(lang+"/"+tc.name, func(t *testing.T) {
-				got, _ := channelLines(tr, tunnel.Status{Groups: tc.groups}, now, nil)
+				got, _ := statustext.ChannelLines(tr, tunnel.Status{Groups: tc.groups}, now, nil)
 				if got != tc.want {
 					t.Fatalf("got %q, want %q", got, tc.want)
 				}
@@ -149,7 +150,7 @@ func TestAppChannelForms(t *testing.T) {
 			if want == "" {
 				want = plain
 			}
-			got, _ := channelLines(tr, tunnel.Status{Groups: map[string]tunnel.GroupStatus{"a": m, "b": tg, "c": g}}, now, nil)
+			got, _ := statustext.ChannelLines(tr, tunnel.Status{Groups: map[string]tunnel.GroupStatus{"a": m, "b": tg, "c": g}}, now, nil)
 			if expected := mail + ": " + direct + " · Tg: ya · WA: " + want; got != expected {
 				t.Errorf("missing id: got %q, want %q", got, expected)
 			}
@@ -165,9 +166,9 @@ func TestAppChannelTiming(t *testing.T) {
 		for _, app := range []string{"", "whatsapp", "signal"} {
 			g := tunnel.GroupStatus{Kind: "relay", App: app, Route: "direct", LastConn: &old}
 			s := tunnel.Status{Route: "direct", Groups: map[string]tunnel.GroupStatus{"a": g}}
-			shared := tr.f("notification_route", tr.f("route_direct"))
+			shared := tr.F("notification_route", tr.F("route_direct"))
 			for _, elapsed := range []time.Duration{4 * time.Minute, 5 * time.Minute} {
-				got, shown := channelLines(tr, s, now, map[string]time.Time{"a": now.Add(-elapsed)})
+				got, shown := statustext.ChannelLines(tr, s, now, map[string]time.Time{"a": now.Add(-elapsed)})
 				if (got != shared) != (elapsed < 5*time.Minute) || (len(shown) > 0) != (elapsed < 5*time.Minute) {
 					t.Fatalf("%s %s %s: %q %v", lang, app, elapsed, got, shown)
 				}
@@ -181,7 +182,7 @@ func TestAppChannelTiming(t *testing.T) {
 			if got := d.sample(tr, s, now.Add(10*time.Second)); got != shared {
 				t.Fatal(got)
 			}
-			expected, _ := channelLines(tr, s, now, nil)
+			expected, _ := statustext.ChannelLines(tr, s, now, nil)
 			if got := d.sample(tr, s, now.Add(11*time.Second)); got != expected {
 				t.Fatalf("got %q, want %q", got, expected)
 			}
@@ -190,7 +191,7 @@ func TestAppChannelTiming(t *testing.T) {
 }
 
 func TestOnlyTypeKnowsMyRoute(t *testing.T) {
-	if got := onlyType(tunnel.Status{Mode: "my"}); got != "my" {
+	if got := statustext.OnlyType(tunnel.Status{Mode: "my"}); got != "my" {
 		t.Fatalf("onlyType=%q", got)
 	}
 }

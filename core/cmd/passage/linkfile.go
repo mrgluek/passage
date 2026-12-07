@@ -89,13 +89,13 @@ func describeLink(t tr, cfg tunnel.Config) string {
 		for i, r := range cfg.Routes {
 			routes[i] = fmt.Sprintf("%d %s (%s)", r.Priority, r.ID, r.Type)
 		}
-		return t.f("import_route_count", len(cfg.Routes), strings.Join(routes, ", "))
+		return t.F("import_route_count", len(cfg.Routes), strings.Join(routes, ", "))
 	}
-	ipv6 := t.f("server_ipv6_off")
+	ipv6 := t.F("server_ipv6_off")
 	if cfg.TunnelIPv6 {
-		ipv6 = t.f("server_ipv6_on")
+		ipv6 = t.F("server_ipv6_on")
 	}
-	return t.f("link_ok_zone", cfg.Zone) + "\n" + ipv6
+	return t.F("link_ok_zone", cfg.Zone) + "\n" + ipv6
 }
 
 // routeChoice is one installed route that can be chosen (as the app's

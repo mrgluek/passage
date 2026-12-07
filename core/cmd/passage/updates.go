@@ -143,9 +143,9 @@ func (a *App) updateDetail(err error) string {
 	if errors.Is(err, tunnel.ErrDestinationRefused) && !update.IsManifestError(err) {
 		switch a.settings.Mode { // callers hold a.mu
 		case "", tunnel.ModeAuto, tunnel.ModeAlways, tunnel.ModeOff:
-			return a.t.f("update_refused_routes")
+			return a.t.F("update_refused_routes")
 		}
-		return a.t.f("update_refused")
+		return a.t.F("update_refused")
 	}
 	return err.Error()
 }
@@ -179,7 +179,7 @@ func (a *App) beginCheckLocked(now time.Time) {
 			a.updater.state = "cancelled"
 		case err != nil:
 			a.event("update check failed: %v", err)
-			a.updater.state, a.updater.err, a.updater.detail, a.updater.checkFailed = "error", a.t.f("update_check_failed"), a.updateDetail(err), true
+			a.updater.state, a.updater.err, a.updater.detail, a.updater.checkFailed = "error", a.t.F("update_check_failed"), a.updateDetail(err), true
 		default:
 			keep := offer != nil && a.updater.offer != nil && offer.Version == a.updater.offer.Version && offer.File == a.updater.offer.File
 			a.updater.offer = offer
@@ -246,7 +246,7 @@ func (a *App) downloadUpdate() error {
 			a.updater.state = "cancelled"
 		case err != nil:
 			a.event("update download failed: %v", err)
-			a.updater.state, a.updater.err, a.updater.detail = "error", a.t.f("update_download_failed"), a.updateDetail(err)
+			a.updater.state, a.updater.err, a.updater.detail = "error", a.t.F("update_download_failed"), a.updateDetail(err)
 		default:
 			a.updater.state, a.updater.archive = "ready", dest(got.File)
 		}

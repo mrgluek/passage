@@ -64,17 +64,17 @@ func (a *App) previewImport(text string) (invitePreview, error) {
 	r, err := tunnel.ImportLink(a.linkCfg, strings.TrimSpace(text), false)
 	if err == nil && r.Mode == "subscribe" {
 		d := r.Subscription
-		signer := a.t.f("sub_unknown")
+		signer := a.t.F("sub_unknown")
 		if r.Signature == "trusted_author" {
-			signer = a.t.f("sub_trusted") + "\n" + a.t.f("sub_takeover")
+			signer = a.t.F("sub_trusted") + "\n" + a.t.F("sub_takeover")
 		}
-		seed := a.t.f("sub_no_seed")
+		seed := a.t.F("sub_no_seed")
 		if d.HasSeed {
-			seed = a.t.f("sub_seed")
+			seed = a.t.F("sub_seed")
 		}
-		body := signer + "\n\n" + d.Name + "\n" + a.t.quantity("sub_addresses", int64(d.Sources), d.Sources) + "\n" + seed
+		body := signer + "\n\n" + d.Name + "\n" + a.t.Quantity("sub_addresses", int64(d.Sources), d.Sources) + "\n" + seed
 		if r.Collision {
-			body += "\n\n" + a.t.f("sub_collision")
+			body += "\n\n" + a.t.F("sub_collision")
 		}
 		return invitePreview{"subscribe", body, r.Collision}, nil
 	}
@@ -94,7 +94,7 @@ func (a *App) subscribe(text string, replace bool) error {
 		return err
 	}
 	if r.Collision && !replace {
-		return errors.New(a.t.f("sub_collision"))
+		return errors.New(a.t.F("sub_collision"))
 	}
 	if err := a.applySubscriptionsLocked(r.Config, true); err != nil {
 		return err
@@ -105,7 +105,7 @@ func (a *App) subscribe(text string, replace bool) error {
 
 func (a *App) applySubscriptionsLocked(cfg tunnel.Config, restart bool) error {
 	if err := tunnel.SaveSubscriptionStateTo(a.stateFile(), cfg); err != nil {
-		return errors.New(a.t.f("sub_save_failed"))
+		return errors.New(a.t.F("sub_save_failed"))
 	}
 	a.linkCfg = cfg
 	a.subscriptionEpoch++
@@ -127,7 +127,7 @@ func (a *App) shareSubscription(id string) (tunnel.Share, error) {
 	defer a.mu.Unlock()
 	share, err := tunnel.ShareSubscription(a.linkCfg, id)
 	if errors.Is(err, tunnel.ErrNoInvite) {
-		return tunnel.Share{}, errors.New(a.t.f("sub_share_relink"))
+		return tunnel.Share{}, errors.New(a.t.F("sub_share_relink"))
 	}
 	return share, err
 }
@@ -154,9 +154,9 @@ func subscriptionFailure(t tr, code string) string {
 	case "", "unchanged":
 		return ""
 	case "network", "http", "size", "decrypt", "signature", "rollback", "collision", "required":
-		return t.f("sub_error_" + code)
+		return t.F("sub_error_" + code)
 	default:
-		return t.f("sub_error_network")
+		return t.F("sub_error_network")
 	}
 }
 
@@ -176,16 +176,16 @@ func freshNetworkFailure(code string, lastOK, now int64) bool {
 }
 
 // sharedText says how many routes another subscription provides instead.
-func (a *App) sharedText(n int) string { return a.t.quantity("sub_shared", int64(n), n) }
+func (a *App) sharedText(n int) string { return a.t.Quantity("sub_shared", int64(n), n) }
 
 func refreshResult(t tr, before, after tunnel.Subscription) string {
 	if msg := subscriptionFailure(t, after.LastError); msg != "" {
-		return t.f("sub_failed", msg)
+		return t.F("sub_failed", msg)
 	}
 	if after.Revision > before.Revision {
-		return t.f("sub_updated")
+		return t.F("sub_updated")
 	}
-	return t.f("sub_current")
+	return t.F("sub_current")
 }
 
 type subscriptionRow struct {
@@ -203,7 +203,7 @@ type subscriptionRow struct {
 func (a *App) subscriptionRowsLocked() []subscriptionRow {
 	rows := []subscriptionRow{}
 	for _, sub := range a.linkCfg.Subscriptions {
-		detail := a.t.quantity("sub_detail", int64(len(sub.RouteIDs)), sub.Revision, len(sub.RouteIDs))
+		detail := a.t.Quantity("sub_detail", int64(len(sub.RouteIDs)), sub.Revision, len(sub.RouteIDs))
 		status := subscriptionFailure(a.t, sub.LastError)
 		if n := tunnel.SharedRoutes(a.linkCfg, sub.ID); n > 0 {
 			status = a.sharedText(n)
@@ -213,18 +213,18 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 			mins := max(int64(0), (time.Now().Unix()-sub.LastOK)/60)
 			switch {
 			case mins < 1:
-				age = a.t.f("sub_just_now")
+				age = a.t.F("sub_just_now")
 			case mins < 60:
-				age = a.t.f("sub_minutes", mins)
+				age = a.t.F("sub_minutes", mins)
 			case mins < 1440:
-				age = a.t.f("sub_hours", mins/60)
+				age = a.t.F("sub_hours", mins/60)
 			default:
-				age = a.t.quantity("sub_days", mins/1440, mins/1440)
+				age = a.t.Quantity("sub_days", mins/1440, mins/1440)
 			}
 		}
 		switch {
 		case freshNetworkFailure(sub.LastError, sub.LastOK, time.Now().Unix()):
-			status = age + ", " + a.t.f("sub_check_failed")
+			status = age + ", " + a.t.F("sub_check_failed")
 		case status == "":
 			status = age
 		}
@@ -233,7 +233,7 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 		}
 		result, busy := a.subscriptionResults[sub.ID], a.subscriptionRefreshing
 		if sub.Closed {
-			detail, result, busy = a.t.f("sub_closed"), "", false
+			detail, result, busy = a.t.F("sub_closed"), "", false
 		}
 		rows = append(rows, subscriptionRow{sub.Closed, sub.ID, sub.DisplayName(), detail, result, busy, sub.CanShare()})
 	}
@@ -330,7 +330,7 @@ func (a *App) checkRouteLinks(text string) error {
 	for _, line := range strings.Split(text, "\n") {
 		r, err := tunnel.ImportLink(a.linkCfg, strings.TrimSpace(line), false)
 		if err == nil && r.Mode == "subscribe" {
-			return errors.New(a.t.f("sub_one"))
+			return errors.New(a.t.F("sub_one"))
 		}
 	}
 	return nil
@@ -362,7 +362,7 @@ func noticeText(t tr, value string, now time.Time) string {
 		return ""
 	}
 	if len(parts) == 2 {
-		return t.f("sub_routes_updated", added, removed)
+		return t.F("sub_routes_updated", added, removed)
 	}
 	millis, err := strconv.ParseInt(parts[2], 10, 64)
 	if err != nil || millis <= 0 {
@@ -372,7 +372,7 @@ func noticeText(t tr, value string, now time.Time) string {
 	if now.Sub(at) > noticeLife {
 		return ""
 	}
-	return t.f("sub_routes_timed", added, removed, at.Local().Format("15:04"))
+	return t.F("sub_routes_timed", added, removed, at.Local().Format("15:04"))
 }
 
 func (a *App) applySubscriptionRefreshLocked(cfg tunnel.Config, restart bool) error {

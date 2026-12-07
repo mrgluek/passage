@@ -266,6 +266,21 @@ On macOS, allow the unsigned binaries once with
 `passage-cli.exe` is in the same archive as `passage.exe`; run it from a
 terminal in the unpacked folder.
 
+What it prints: on a terminal, `passage-cli` shows a short status block (state,
+routes, tunnel, connections and traffic) that updates in place every two
+seconds; events are printed above it. `NO_COLOR` turns the colour off and
+`TERM=dumb` stops the in-place update (plain blocks, one per `-status`
+interval, 1 minute by default). Without a terminal (a file, a pipe, a service
+log) stderr still gets the older line `HH:MM:SS status {json} session=...`
+every `-status` interval, plus one notice at start: in the next release that
+output becomes plain text. `-status-format json` keeps the JSON line,
+`-status-format human` prints the text everywhere and `-status-format auto`
+(the default) picks by terminal. For scripts and wrappers, `-status-json
+<file>` writes the whole status as JSON and replaces the file each interval
+(a temporary file in the same directory, renamed, mode 0600, so a reader never
+sees half a file); `-status-json auto` uses `status.json` in the state
+directory, and `-status-json -` writes one JSON document per line to stdout.
+
 With Homebrew on macOS or Linux, `brew install mrgluek/passage/passage-cli`
 installs it with the helper next to it; no `xattr` step is needed. On Homebrew
 older than 6.0.0, run `brew tap mrgluek/passage` and
