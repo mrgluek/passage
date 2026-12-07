@@ -261,11 +261,19 @@ func raceLookups(ctx context.Context, host string, fs ...lookupFunc) ([]string, 
 	return nil, last
 }
 
+// newSiteResolver builds the resolver from the config and logs its
+// system-resolver fallbacks.
+func (t *Tunnel) newSiteResolver() *siteDNS {
+	d := newSiteDNS(t.cfg, t.timeNow)
+	d.onFallback = t.noteSiteFallback
+	return d
+}
+
 func (t *Tunnel) siteResolver() *siteDNS {
 	t.siteDNSMu.Lock()
 	defer t.siteDNSMu.Unlock()
 	if t.siteDNS == nil {
-		t.siteDNS, t.siteDNSBuilt = newSiteDNS(t.cfg, t.timeNow), true
+		t.siteDNS, t.siteDNSBuilt = t.newSiteResolver(), true
 	}
 	return t.siteDNS
 }
@@ -277,7 +285,7 @@ func (t *Tunnel) rebuildSiteResolver() {
 	t.siteDNSMu.Lock()
 	defer t.siteDNSMu.Unlock()
 	if t.siteDNS == nil || t.siteDNSBuilt {
-		t.siteDNS, t.siteDNSBuilt = newSiteDNS(t.cfg, t.timeNow), true
+		t.siteDNS, t.siteDNSBuilt = t.newSiteResolver(), true
 	} else {
 		t.siteDNS.reset()
 	}

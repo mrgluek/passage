@@ -406,3 +406,60 @@ func TestOldAppReadsABundleWithDNSServers(t *testing.T) {
 		t.Fatalf("%+v %v", o, err)
 	}
 }
+
+// A listed name that falls back to the system resolver logs one line, on the
+// resolver the tunnel builds itself and on the one rebuilt after a network
+// change; repeats inside the rate limits add nothing.
+func TestSiteResolverLogsFallbackOnce(t *testing.T) {
+	tt := newBrowserTunnel(t, testSites, nil, nil)
+	now := time.Now()
+	tt.now = func() time.Time { return now }
+	tt.siteDNS, tt.siteDNSBuilt = nil, false
+	count := func() int {
+		n := 0
+		for _, e := range tt.log.last(100) {
+			if strings.Contains(e.Msg, "fell back") {
+				n++
+			}
+		}
+		return n
+	}
+	// The built resolver keeps its onFallback; only the lookups are faked.
+	fake := func(d *siteDNS) *siteDNS {
+		d.dot, d.doh, d.ownDot, d.ownDoH = dotDown, nil, nil, nil
+		d.system = func(context.Context, string) ([]string, error) { return []string{"198.51.100.1"}, nil }
+		return d
+	}
+	lookup := func(host string) {
+		t.Helper()
+		if _, err := tt.siteResolver().lookup(context.Background(), host, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake(tt.siteResolver())
+	lookup("example.net")
+	if count() != 1 {
+		t.Fatalf("built resolver: %d lines: %+v", count(), tt.log.last(10))
+	}
+	// Same name, and another name inside siteFallbackGap: no new line.
+	tt.siteResolver().reset()
+	lookup("example.net")
+	lookup("other.example.net")
+	if count() != 1 {
+		t.Fatalf("repeat: %d lines", count())
+	}
+	// Same name after the gap but inside lookupLogEvery: still none.
+	now = now.Add(time.Minute)
+	tt.siteResolver().reset()
+	lookup("example.net")
+	if count() != 1 {
+		t.Fatalf("same name in window: %d lines", count())
+	}
+	// Rebuilt after a network change: wired again, a new name logs.
+	tt.NetworkChanged()
+	fake(tt.siteResolver())
+	lookup("other.example.net")
+	if count() != 2 {
+		t.Fatalf("rebuilt resolver: %d lines: %+v", count(), tt.log.last(10))
+	}
+}
