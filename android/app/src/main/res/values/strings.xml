@@ -355,7 +355,6 @@
     <string name="browser_heading">Port for browsers with a PAC</string>
     <string name="browser_switch">Port for browsers with a PAC (Firefox, IronFox)</string>
     <string name="browser_help">For a browser with an automatic proxy configuration (PAC): enter the PAC address below in its network settings. The port reaches only the names in the site list, on ports 80 and 443, and refuses everything else, so it is not for apps. Apps that send a password use the main port, which applies the site list too. This port takes no password, so any app on this phone can use it.</string>
-    <string name="browser_address">PAC address</string>
     <string name="browser_copy">Copy the PAC address</string>
     <string name="browser_copied">Address copied</string>
     <string name="browser_not_listening">The port is not open yet. Start the proxy and check the site list.</string>

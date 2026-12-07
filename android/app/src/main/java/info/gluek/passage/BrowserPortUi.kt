@@ -2,7 +2,9 @@ package info.gluek.passage
 
 import android.content.Context
 import android.os.Handler
+import android.graphics.Typeface
 import android.os.Looper
+import android.text.TextUtils
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -34,10 +36,19 @@ object BrowserPortUi {
                 form.removeAllViews()
                 if (!settings.browserEnabled) return
                 val port = try { settings.browserPort } catch (_: IllegalStateException) { return }
-                form.addView(Ui.valueBlock(context, listOf(context.getString(R.string.browser_address) to BrowserPort.pacUrl(port))))
+                val gap = Ui.dp(context, 14)
+                form.addView(TextView(context).apply {
+                    text = BrowserPort.pacUrl(port)
+                    typeface = Typeface.MONOSPACE
+                    textSize = 16f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    background = Ui.rounded(Ui.dp(context, 8).toFloat(), context.getColor(R.color.value_background))
+                    setPadding(Ui.dp(context, 10), Ui.dp(context, 11), Ui.dp(context, 10), Ui.dp(context, 11))
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
                 form.addView(Ui.outlinedButton(context, context.getString(R.string.browser_copy)) {
                     Ui.copy(context, "Passage PAC address", BrowserPort.pacUrl(port), context.getString(R.string.browser_copied))
-                })
+                }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = gap; bottomMargin = gap })
                 form.addView(statusView)
                 refreshStatus()
             }
@@ -55,7 +66,7 @@ object BrowserPortUi {
                     }
                 }
             })
-            addView(Ui.hint(context, context.getString(R.string.browser_help)))
+            addView(Ui.hint(context, context.getString(R.string.browser_help)).apply { setPadding(0, Ui.dp(context, 8), 0, 0) })
             addView(form)
             render()
         }

@@ -363,7 +363,6 @@
     <string name="browser_heading">Порт для браузеров с PAC</string>
     <string name="browser_switch">Порт для браузеров с PAC (Firefox, IronFox)</string>
     <string name="browser_help">Для браузера с автоматической настройкой прокси (PAC): укажите адрес PAC ниже в сетевых настройках браузера. Порт открывает только имена из списка сайтов, на портах 80 и 443, и отказывает всему остальному, поэтому он не для приложений. Приложения с паролем используют главный порт: он тоже применяет список сайтов. Этот порт не просит пароль, поэтому им может пользоваться любое приложение на этом телефоне.</string>
-    <string name="browser_address">Адрес PAC</string>
     <string name="browser_copy">Скопировать адрес PAC</string>
     <string name="browser_copied">Адрес скопирован</string>
     <string name="browser_not_listening">Порт пока не открыт. Запустите прокси и проверьте список сайтов.</string>

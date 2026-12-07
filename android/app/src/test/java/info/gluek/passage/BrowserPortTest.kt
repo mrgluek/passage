@@ -69,7 +69,7 @@ class BrowserPortTest {
     }
 
     @Test fun stringsExistInBothLanguages() {
-        val keys = listOf("browser_heading", "browser_switch", "browser_help", "browser_address", "browser_copy", "browser_copied",
+        val keys = listOf("browser_heading", "browser_switch", "browser_help", "browser_copy", "browser_copied",
             "browser_not_listening", "status_browser", "status_browser_none", "status_sites")
         for (locale in listOf("values", "values-ru")) {
             val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/$locale/strings.xml"))
