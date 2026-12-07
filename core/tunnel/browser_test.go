@@ -89,10 +89,13 @@ func TestPACListsExactlyTheSites(t *testing.T) {
 		t.Fatal("CORS header")
 	}
 	_, port, _ := net.SplitHostPort(tt.BrowserAddr())
-	for _, want := range []string{`"example.org":1`, `"example.net":1`, "SOCKS5 127.0.0.1:" + port + "; SOCKS 127.0.0.1:" + port + "; DIRECT", "isPlainHostName"} {
+	for _, want := range []string{`"example.org":1`, `"example.net":1`, "SOCKS5 127.0.0.1:" + port + "; DIRECT", "isPlainHostName"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("PAC lacks %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "; SOCKS ") {
+		t.Errorf("PAC has a plain SOCKS (SOCKS4) entry:\n%s", body)
 	}
 	if strings.Count(body, ":1") != 2 || strings.Contains(body, "telegram") {
 		t.Fatalf("PAC lists other hosts:\n%s", body)
@@ -476,5 +479,20 @@ console.log(out.join("\n"));`
 				t.Errorf("%s: %q", h, got[i])
 			}
 		}
+	}
+}
+
+func TestPACReturnsExactProxyStrings(t *testing.T) {
+	pac := string(buildPAC([]string{"a.example.org", "only.example.org"}, []string{"only.example.org"}, 1080))
+	for _, want := range []string{
+		`if (sites[d] === 2) return "SOCKS5 127.0.0.1:1080";`,
+		`if (sites[d] === 1) return "SOCKS5 127.0.0.1:1080; DIRECT";`,
+	} {
+		if !strings.Contains(pac, want) {
+			t.Errorf("PAC lacks %q:\n%s", want, pac)
+		}
+	}
+	if strings.Contains(pac, "; SOCKS ") {
+		t.Errorf("PAC has a SOCKS4 fallback:\n%s", pac)
 	}
 }

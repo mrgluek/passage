@@ -51,7 +51,7 @@ func buildPAC(hosts, only []string, port int) []byte {
 	}
 	b.WriteString("};\n")
 	addr := "127.0.0.1:" + strconv.Itoa(port)
-	fmt.Fprintf(&b, "  for (var d = host; ; ) {\n    if (sites[d] === 2) return \"SOCKS5 %s; SOCKS %s\";\n    if (sites[d] === 1) return \"SOCKS5 %s; SOCKS %s; DIRECT\";\n", addr, addr, addr, addr)
+	fmt.Fprintf(&b, "  for (var d = host; ; ) {\n    if (sites[d] === 2) return \"SOCKS5 %s\";\n    if (sites[d] === 1) return \"SOCKS5 %s; DIRECT\";\n", addr, addr)
 	b.WriteString("    var i = d.indexOf(\".\");\n    if (i < 0) break;\n    d = d.substring(i + 1);\n  }\n  return \"DIRECT\";\n}\n")
 	return []byte(b.String())
 }
