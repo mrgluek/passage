@@ -190,3 +190,24 @@ func TestSiteDialWithoutUsableAddressFails(t *testing.T) {
 		t.Fatalf("conn %v, err %v", c, err)
 	}
 }
+
+func TestNetworkChangeRebuildsSiteResolver(t *testing.T) {
+	tt := &Tunnel{cfg: Config{DoT: []string{"192.0.2.53:853"}}}
+	first := tt.siteResolver()
+	if first.ownDot == nil || first.ownDoH != nil {
+		t.Fatalf("own servers: dot %v doh %v", first.ownDot != nil, first.ownDoH != nil)
+	}
+	tt.cfg.DoT = nil
+	tt.rebuildSiteResolver()
+	second := tt.siteResolver()
+	if second == first || second.ownDot != nil {
+		t.Fatal("resolver not rebuilt from the config")
+	}
+
+	set := fakeSiteDNS(nil, nil)
+	tt = &Tunnel{siteDNS: set}
+	tt.rebuildSiteResolver()
+	if tt.siteResolver() != set {
+		t.Fatal("a resolver set from outside was replaced")
+	}
+}

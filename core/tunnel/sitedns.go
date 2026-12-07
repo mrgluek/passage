@@ -262,12 +262,25 @@ func raceLookups(ctx context.Context, host string, fs ...lookupFunc) ([]string, 
 }
 
 func (t *Tunnel) siteResolver() *siteDNS {
-	t.siteDNSOnce.Do(func() {
-		if t.siteDNS == nil {
-			t.siteDNS = newSiteDNS(t.cfg, t.timeNow)
-		}
-	})
+	t.siteDNSMu.Lock()
+	defer t.siteDNSMu.Unlock()
+	if t.siteDNS == nil {
+		t.siteDNS, t.siteDNSBuilt = newSiteDNS(t.cfg, t.timeNow), true
+	}
 	return t.siteDNS
+}
+
+// rebuildSiteResolver makes the site-name resolver again from the config,
+// after a network change, so its server list is read anew and nothing cached
+// from the old network is kept. A resolver set by a test stays as it is.
+func (t *Tunnel) rebuildSiteResolver() {
+	t.siteDNSMu.Lock()
+	defer t.siteDNSMu.Unlock()
+	if t.siteDNS == nil || t.siteDNSBuilt {
+		t.siteDNS, t.siteDNSBuilt = newSiteDNS(t.cfg, t.timeNow), true
+	} else {
+		t.siteDNS.reset()
+	}
 }
 
 // noteSiteFallback logs that a listed name went to the system resolver (clear
