@@ -1,6 +1,9 @@
 package info.gluek.passage
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.graphics.Typeface
 import android.os.Looper
@@ -37,18 +40,24 @@ object BrowserPortUi {
                 if (!settings.browserEnabled) return
                 val port = try { settings.browserPort } catch (_: IllegalStateException) { return }
                 val gap = Ui.dp(context, 14)
+                fun copyUrl() = Ui.copy(context, "Passage PAC address", BrowserPort.pacUrl(port), context.getString(R.string.browser_copied))
                 form.addView(TextView(context).apply {
                     text = BrowserPort.pacUrl(port)
                     typeface = Typeface.MONOSPACE
                     textSize = 16f
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.MIDDLE
-                    background = Ui.rounded(Ui.dp(context, 8).toFloat(), context.getColor(R.color.value_background))
+                    val radius = Ui.dp(context, 8).toFloat()
+                    background = RippleDrawable(
+                        ColorStateList.valueOf(Ui.accent(context) and 0x00FFFFFF or 0x33000000),
+                        Ui.rounded(radius, context.getColor(R.color.value_background)),
+                        Ui.rounded(radius, Color.BLACK))
+                    isClickable = true
+                    setOnClickListener { copyUrl() }
                     setPadding(Ui.dp(context, 10), Ui.dp(context, 11), Ui.dp(context, 10), Ui.dp(context, 11))
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
-                form.addView(Ui.outlinedButton(context, context.getString(R.string.browser_copy)) {
-                    Ui.copy(context, "Passage PAC address", BrowserPort.pacUrl(port), context.getString(R.string.browser_copied))
-                }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = gap; bottomMargin = gap })
+                form.addView(Ui.outlinedButton(context, context.getString(R.string.browser_copy)) { copyUrl() },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap; bottomMargin = gap })
                 form.addView(statusView)
                 refreshStatus()
             }
