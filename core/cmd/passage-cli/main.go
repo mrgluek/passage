@@ -92,7 +92,7 @@ func main() {
 		os.Exit(2)
 	}
 	var (
-		state       vault.File
+		state       tunnel.StateFile
 		cfg         tunnel.Config
 		stateExists bool
 		fatal       error
@@ -165,7 +165,9 @@ func main() {
 	}
 	saver := &stateSaver{file: state, dir: stateDir, warn: os.Stderr}
 	if len(cfg.Subscriptions) > 0 || stateExists {
-		if err := tunnel.SaveSubscriptionStateTo(state, cfg); err != nil {
+		if err := tunnel.SaveSubscriptionStateTo(state, cfg); errors.Is(err, errStateHeld) {
+			fmt.Fprintf(os.Stderr, "passage-cli: subscription state not saved to %q: %s\n", stateDir, errStateHeld)
+		} else if err != nil {
 			if dirErr != nil {
 				err = dirErr
 			}
@@ -303,10 +305,13 @@ func openState(dir string) (vault.File, error) {
 }
 
 // loadState opens the sealed state in dir and reads it. A key that does not
-// open it sets the file aside and starts empty, after adopting a plain
-// subscriptions.json that was skipped meanwhile. A key store that does not
-// answer is fatal: nothing is changed.
-func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, error) {
+// open it sets the file aside (.lost) and starts empty, after adopting a
+// plain subscriptions.json that was skipped meanwhile. A file that opens but
+// is damaged is copied aside and the start is empty. A file that cannot be
+// read at all is held: nothing is written over it. A key store that does not
+// answer is fatal: nothing is changed. In every case the file on disk keeps
+// its bytes until a good subscription is saved.
+func loadState(dir string, warn io.Writer) (tunnel.StateFile, tunnel.Config, bool, error) {
 	state, err := openState(dir)
 	if err != nil && !errors.Is(err, vault.ErrKeyLost) && !errors.Is(err, vault.ErrKeyUnavailable) {
 		fmt.Fprintln(warn, "passage-cli: old subscription state not moved:", err)
@@ -319,9 +324,22 @@ func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, err
 	}
 	switch {
 	case errors.Is(err, vault.ErrKeyLost):
-		fmt.Fprintln(warn, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
-		if e := state.V.Reset(); e != nil {
+		kept, e := state.V.ResetKept()
+		if e != nil {
 			return state, tunnel.Config{}, false, e
+		}
+		path := kept[stateName]
+		if _, e := os.Stat(filepath.Join(dir, stateName)); path == "" && os.IsNotExist(e) {
+			fmt.Fprintln(warn, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
+		} else if path == "" {
+			// Not a sealed file at all (garbage), so Reset left it in place.
+			if path, e = keepCopy(filepath.Join(dir, stateName), time.Now()); e != nil {
+				fmt.Fprintln(warn, stateUnreadableNoCopy(dir, e))
+				return heldState{state}, tunnel.Config{}, false, nil
+			}
+		}
+		if path != "" {
+			fmt.Fprintln(warn, stateUnreadable(dir, "it cannot be decrypted, its key is missing or changed", path))
 		}
 		if _, e := state.V.Adopt(filepath.Join(dir, "subscriptions.json"), stateName); e != nil {
 			if errors.Is(e, vault.ErrKeyUnavailable) {
@@ -333,13 +351,16 @@ func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, err
 		if errors.Is(err, vault.ErrKeyUnavailable) {
 			return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
 		}
+		if errors.Is(err, errStateDamaged) || errors.Is(err, vault.ErrKeyLost) {
+			return state, tunnel.Config{}, false, nil // already copied and said
+		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
+			return afterBadRead(state, dir, err, warn)
 		}
 	case errors.Is(err, vault.ErrKeyUnavailable):
 		return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
 	case err != nil:
-		fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
+		return afterBadRead(state, dir, err, warn)
 	}
 	return state, cfg, exists, nil
 }
@@ -354,11 +375,11 @@ func loadSubscriptions(file tunnel.StateFile) (tunnel.Config, bool, error) {
 		return cfg, true, err
 	}
 	if err = json.Unmarshal(raw, &cfg); err != nil {
-		return tunnel.Config{}, true, err
+		return tunnel.Config{}, true, errStateDamaged
 	}
 	normalized, err := cfg.Normalize()
 	if err != nil {
-		return tunnel.Config{}, true, err
+		return tunnel.Config{}, true, errStateDamaged
 	}
 	return normalized, true, nil
 }

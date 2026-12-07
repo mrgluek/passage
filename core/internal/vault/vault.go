@@ -18,8 +18,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -291,15 +293,27 @@ func (v *Vault) Remove(name string) error {
 	return err
 }
 
+// KeptCopies is how many older set-aside copies of one file stay on disk.
+const KeptCopies = 3
+
 // Reset is the way out of ErrKeyLost: sealed files that cannot be opened are
 // kept as .lost (a later restored key may still open them), and the key is
 // dropped so the next Write starts clean.
 func (v *Vault) Reset() error {
+	_, err := v.ResetKept()
+	return err
+}
+
+// ResetKept is Reset that also returns where each file went. An earlier
+// .lost with other bytes is never replaced: the new one is called
+// .lost-<UTC time>, and at most KeptCopies of those stay.
+func (v *Vault) ResetKept() (map[string]string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.blocked {
-		return ErrKeyUnavailable
+		return nil, ErrKeyUnavailable
 	}
+	kept := map[string]string{}
 	entries, _ := os.ReadDir(v.dir)
 	for _, e := range entries {
 		name := e.Name()
@@ -307,13 +321,37 @@ func (v *Vault) Reset() error {
 			continue
 		}
 		if blob, err := os.ReadFile(v.path(name)); err == nil && Sealed(blob) {
-			if err := os.Rename(v.path(name), v.path(name)+".lost"); err != nil {
-				return err
+			to := v.path(name) + ".lost"
+			if old, err := os.ReadFile(to); err == nil {
+				if bytes.Equal(old, blob) {
+					if err := os.Remove(v.path(name)); err != nil {
+						return kept, err
+					}
+					kept[name] = to
+					continue
+				}
+				to += "-" + time.Now().UTC().Format("20060102T150405.000000000Z")
 			}
+			if err := os.Rename(v.path(name), to); err != nil {
+				return kept, err
+			}
+			kept[name] = to
+			PruneCopies(v.path(name)+".lost-", KeptCopies)
 		}
 	}
 	v.key = nil
-	return v.keys.Remove()
+	return kept, v.keys.Remove()
+}
+
+// PruneCopies deletes all but the newest keep files named prefix*; the
+// timestamp in the name sorts them.
+func PruneCopies(prefix string, keep int) {
+	names, _ := filepath.Glob(prefix + "*")
+	sort.Strings(names)
+	for len(names) > keep {
+		os.Remove(names[0])
+		names = names[1:]
+	}
 }
 
 // Adopt moves a plain file into the vault. A plain file that is still there
