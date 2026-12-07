@@ -281,6 +281,21 @@ output becomes plain text. `-status-format json` keeps the JSON line,
 sees half a file); `-status-json auto` uses `status.json` in the state
 directory, and `-status-json -` writes one JSON document per line to stdout.
 
+`-log-file <path>` also writes a log to a file (`-log-file auto`: `passage.log`
+in the state directory); without it nothing is written. The file is mode 0600,
+holds the start lines, warnings, all router events and one status line per
+`-status` interval (a minute if that is 0), and every line has links, keys and
+addresses redacted the way the app redacts the logs you send in. It rotates:
+when a write would pass `-log-max-size` (5MB by default) `passage.log` becomes
+`passage.log.1`, `.1` becomes `.2`, and so on, and `-log-keep` rotated files
+(3 by default) are kept, so at most 20MB. A file that cannot be written does
+not stop the proxy: one warning is printed and the client goes on. `-quiet`
+prints only errors, warnings and what you need to act on (no status, no
+events, no start line) and `-verbose` adds one line per resolver path to the
+status (as `-paths`) and the JSON status line to the log file. They cannot be
+combined. `-quiet` does not change the log file, `-status-json` or
+`-status-format`'s validation; it only silences the terminal.
+
 With Homebrew on macOS or Linux, `brew install mrgluek/passage/passage-cli`
 installs it with the helper next to it; no `xattr` step is needed. On Homebrew
 older than 6.0.0, run `brew tap mrgluek/passage` and

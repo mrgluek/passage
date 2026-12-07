@@ -14,6 +14,8 @@
 // On a terminal the status is a short block redrawn in place; elsewhere it is
 // the JSON line (see -status-format). -status-json writes the whole status to
 // a file or to stdout (-).
+// -log-file writes the log to a file (auto: passage.log in the state
+// directory), rotated by size; -quiet and -verbose set the terminal's detail.
 // -test runs the network test once, prints it as JSON and exits.
 package main
 
@@ -69,6 +71,11 @@ func main() {
 	statusFormat := flag.String("status-format", formatAuto, "status on stderr: auto (human text on a terminal, the JSON line otherwise), human or json")
 	statusJSONFlag := flag.String("status-json", "", "write the whole status as JSON to this file, replaced each -status interval (or once a minute); auto: status.json in the state directory; -: one JSON line per interval on stdout")
 	paths := flag.Bool("paths", false, "also print one line per resolver path with each status")
+	logFlag := flag.String("log-file", "", "write the log to this file, mode 0600, with the normal detail and links, keys and addresses redacted (auto: passage.log in the state directory)")
+	logMaxFlag := flag.String("log-max-size", defaultLogMax, "with -log-file: rotate when the file would pass this size (examples: 512KB, 5MB)")
+	logKeep := flag.Int("log-keep", defaultLogKeep, "with -log-file: rotated files kept besides the current one (passage.log.1 ... passage.log.N, the oldest is dropped)")
+	quiet := flag.Bool("quiet", false, "terminal: only errors, warnings and what you need to act (no status, no events); -log-file keeps the normal detail")
+	verbose := flag.Bool("verbose", false, "terminal: also one line per resolver path (as -paths); -log-file also gets the JSON status line")
 	iroh := flag.String("iroh", "", "iroh helper binary (default: passage-iroh next to passage-cli)")
 	remove := flag.String("subscribe-remove", "", "remove a subscription by ID and exit")
 	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
@@ -77,6 +84,23 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
 
+	if *quiet && *verbose {
+		fmt.Fprintln(os.Stderr, "passage-cli: -quiet and -verbose cannot be used together")
+		os.Exit(2)
+	}
+	logMax, err := parseSize(*logMaxFlag)
+	if err == nil && logMax < minLogMax {
+		err = fmt.Errorf("-log-max-size must be at least 64KB")
+	} else if err != nil {
+		err = fmt.Errorf("-log-max-size: %w", err)
+	}
+	if err == nil && *logKeep < 0 {
+		err = fmt.Errorf("-log-keep must not be negative")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", err)
+		os.Exit(2)
+	}
 	view, viewErr := chooseView(*statusFormat, os.Stderr, os.Getenv)
 	if viewErr != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", viewErr)
@@ -104,6 +128,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, stateDirFatal(stateDir, dirErr))
 		os.Exit(2)
 	}
+	logger := &cliLog{term: os.Stderr, quiet: *quiet, version: version, pid: os.Getpid()}
+	if logPath := logTarget(*logFlag, stateDir); logPath != "" {
+		file, err := openRotating(logPath, logMax, *logKeep, func(err error) {
+			fmt.Fprintf(os.Stderr, "passage-cli: log not written to %q: %s\n", logPath, reasonText(err))
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, logFileFatal(logPath, err))
+			os.Exit(2)
+		}
+		defer file.Close()
+		logger.file = file
+	}
 	var (
 		state       tunnel.StateFile
 		cfg         tunnel.Config
@@ -114,7 +150,7 @@ func main() {
 		// Nothing to read from a directory that cannot be used.
 		state = vault.File{V: vault.New(stateDir, vault.PortableIn(stateDir)), Name: stateName}
 	} else {
-		state, cfg, stateExists, fatal = loadState(stateDir, os.Stderr)
+		state, cfg, stateExists, fatal = loadState(stateDir, logger)
 	}
 	if fatal != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
@@ -163,10 +199,10 @@ func main() {
 	}
 	if hasIrohRoute(cfg) {
 		if cfg.IrohBinary == "" {
-			fmt.Fprintln(os.Stderr, "passage-cli: no passage-iroh helper found, iroh routes will fail")
+			logger.Always("passage-cli: no passage-iroh helper found, iroh routes will fail")
 		}
 		if w := longPathWarning(stateDir, runtime.GOOS); w != "" {
-			fmt.Fprintln(os.Stderr, w)
+			logger.Always(w)
 		}
 	}
 	if *systemDNS {
@@ -176,7 +212,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(2)
 	}
-	saver := &stateSaver{file: state, dir: stateDir, warn: os.Stderr}
+	saver := &stateSaver{file: state, dir: stateDir, warn: logger}
 	if len(cfg.Subscriptions) > 0 || stateExists {
 		if err := tunnel.SaveSubscriptionStateTo(state, cfg); errors.Is(err, errStateHeld) {
 			fmt.Fprintf(os.Stderr, "passage-cli: subscription state not saved to %q: %s\n", stateDir, errStateHeld)
@@ -188,24 +224,24 @@ func main() {
 			os.Exit(1)
 		}
 	} else if dirErr != nil {
-		fmt.Fprintln(os.Stderr, stateDirWarning(stateDir, dirErr))
+		logger.Always(stateDirWarning(stateDir, dirErr))
 	}
 	t, err := tunnel.Start(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "Passage %s: SOCKS5 on %s, mode %s, %d resolvers (%d system, %d from the link)\n",
-		version, t.Addr(), cfg.Mode, len(cfg.Effective()), len(cfg.SystemResolvers), len(cfg.Resolvers))
+	logger.Info(fmt.Sprintf("Passage %s: SOCKS5 on %s, mode %s, %d resolvers (%d system, %d from the link)",
+		version, t.Addr(), cfg.Mode, len(cfg.Effective()), len(cfg.SystemResolvers), len(cfg.Resolvers)))
 
 	if w := about.Warning(cliLanguage(), tunnel.ReadHelper(cfg.IrohBinary)); w != "" {
-		fmt.Fprintln(os.Stderr, "Warning:", w)
+		logger.Always("Warning: " + w)
 	}
 	if *browserListen != "" {
 		if url := t.PACURL(); url != "" {
-			fmt.Fprintf(os.Stderr, "Browser PAC: %s (%d sites)\n", url, cfg.SiteCount())
+			logger.Always(fmt.Sprintf("Browser PAC: %s (%d sites)", url, cfg.SiteCount()))
 		} else {
-			fmt.Fprintln(os.Stderr, "passage-cli: -browser-listen needs a loopback address that is free")
+			logger.Always("passage-cli: -browser-listen needs a loopback address that is free")
 		}
 	}
 	if *test {
@@ -232,13 +268,14 @@ func main() {
 	words := statustext.CLITable(lang)
 	statusFile := &statusWriter{path: statusTarget(*statusJSONFlag, stateDir), stdout: os.Stdout, warn: os.Stderr}
 	statusFile.clean()
-	if view.Notice && *every > 0 {
+	termOn := *every > 0 && !*quiet // status block or line on the terminal
+	if view.Notice && termOn {
 		fmt.Fprintln(os.Stderr, deprecation)
 	}
 	// The status goes out every -status; a terminal's block is redrawn more often.
-	var tick, fileTick <-chan time.Time
+	var tick, fileTick, logTick <-chan time.Time
 	step := *every
-	if step > 0 {
+	if *every > 0 {
 		if view.Redraw {
 			step = min(step, redrawEvery)
 		}
@@ -253,7 +290,13 @@ func main() {
 		fileTick = tk.C
 		statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
 	}
-	printed := time.Time{}
+	if logger.file != nil {
+		tk := time.NewTicker(logEvery)
+		defer tk.Stop()
+		logTick = tk.C
+	}
+	printed, logged, loggedStatus := time.Time{}, time.Time{}, time.Time{}
+	showPaths := *paths || *verbose
 	pathLine := func(p soar.PathStat) string {
 		return fmt.Sprintf("  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d",
 			p.Resolver, p.Transport, p.Verified, p.Suspended, p.RTT.Round(time.Millisecond), p.Loss, p.Window, p.NameLen, p.AnswerLimit, p.Successes)
@@ -262,14 +305,19 @@ func main() {
 		s := t.Status(50)
 		for _, e := range s.Events {
 			if e.Time.After(printed) {
-				out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
+				if !*quiet || isErrorEvent(e.Msg) {
+					out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
+				}
 				printed = e.Time
 			}
+		}
+		if *quiet {
+			return
 		}
 		now := time.Now()
 		if view.JSON {
 			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", now.Format("15:04:05"), statusJSON(s), s.Session)
-			if *paths {
+			if showPaths {
 				for _, p := range s.Paths {
 					fmt.Fprintln(os.Stderr, pathLine(p))
 				}
@@ -277,14 +325,36 @@ func main() {
 			return
 		}
 		lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, view)
-		if *paths {
+		if showPaths {
 			for _, p := range s.Paths {
 				lines = append(lines, cut(pathLine(p), view.Width))
 			}
 		}
 		out.Block(lines)
 	}
-	if *every > 0 && view.Redraw {
+	// toLog writes the events not yet in the file and, every -status interval
+	// (a minute if that is 0), a one-line status.
+	toLog := func() {
+		s := t.Status(50)
+		for _, e := range s.Events {
+			if e.Time.After(logged) {
+				logger.File(e.Time, e.Msg)
+				logged = e.Time
+			}
+		}
+		if now := time.Now(); now.Sub(loggedStatus) >= cmp.Or(*every, time.Minute) {
+			loggedStatus = now
+			lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, viewMode{})
+			logger.File(now, "status "+strings.Join(strings.Fields(strings.Join(lines[1:], " | ")), " "))
+			if *verbose {
+				logger.File(now, fmt.Sprintf("status %s session=%v", statusJSON(s), s.Session))
+			}
+		}
+	}
+	if logger.file != nil {
+		toLog()
+	}
+	if termOn && view.Redraw && !*quiet {
 		show()
 	}
 	for {
@@ -303,7 +373,7 @@ func main() {
 				t.Close()
 				t, err = tunnel.Start(cfg)
 				if err != nil {
-					fmt.Fprintln(os.Stderr, "passage-cli: subscription restart failed")
+					logger.Always("passage-cli: subscription restart failed")
 					return
 				}
 			}
@@ -311,6 +381,8 @@ func main() {
 			statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
 		case <-tick:
 			show()
+		case <-logTick:
+			toLog()
 		}
 	}
 }
