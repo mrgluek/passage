@@ -34,9 +34,9 @@ object BrowserPortUi {
                 form.removeAllViews()
                 if (!settings.browserEnabled) return
                 val port = try { settings.browserPort } catch (_: IllegalStateException) { return }
-                form.addView(Ui.valueBlock(context, listOf(context.getString(R.string.browser_address) to "${Settings.HOST}:$port")))
+                form.addView(Ui.valueBlock(context, listOf(context.getString(R.string.browser_address) to BrowserPort.pacUrl(port))))
                 form.addView(Ui.outlinedButton(context, context.getString(R.string.browser_copy)) {
-                    Ui.copy(context, "Passage browser port", "socks5://${Settings.HOST}:$port", context.getString(R.string.browser_copied))
+                    Ui.copy(context, "Passage PAC address", BrowserPort.pacUrl(port), context.getString(R.string.browser_copied))
                 })
                 form.addView(statusView)
                 refreshStatus()

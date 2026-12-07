@@ -24,7 +24,7 @@ func TestLiveEventsRedactSecrets(t *testing.T) {
 func siteLines(tt *Tunnel) []string {
 	var out []string
 	for _, e := range tt.log.last(100) {
-		if strings.Contains(e.Msg, "site #") || strings.Contains(e.Msg, "browser port") {
+		if strings.Contains(e.Msg, "site #") || strings.Contains(e.Msg, "site list") {
 			out = append(out, e.Msg)
 		}
 	}

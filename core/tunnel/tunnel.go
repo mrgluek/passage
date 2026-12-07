@@ -805,6 +805,21 @@ func (t *Tunnel) groupForLocked(addr string) *group {
 	}
 }
 
+// listedSiteLocked is the site-list entry for a SOCKS destination by name on
+// port 80 or 443, unless an app group claims it. IPs, other ports and
+// unlisted names give nil. Caller holds t.mu.
+func (t *Tunnel) listedSiteLocked(addr string) (*siteEntry, string) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port != "443" && port != "80" || kindOf(addr) != kindRelay {
+		return nil, ""
+	}
+	entry := t.sites.match(host)
+	if entry == nil || t.appGroupLocked(addr) != nil {
+		return nil, ""
+	}
+	return entry, host
+}
+
 // appGroupLocked returns the app group addr belongs to, making it on first
 // use; nil when addr is in none. With the tunnel switched off the app groups
 // do not apply. Caller holds t.mu.
@@ -1209,6 +1224,15 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	if t.clients[c] {
 		t.clients[c] = false
 		t.pending--
+	}
+	if socks && len(forward) == 0 {
+		// A listed name on a web port goes the site way: no group, no probe,
+		// no stall statistic. Telegram (IP only) and app groups come first.
+		if entry, host := t.listedSiteLocked(addr); entry != nil {
+			t.mu.Unlock()
+			t.connectSite(c, entry, host, addr, true)
+			return
+		}
 	}
 	g := t.groupForLocked(addr)
 	settle := g.kind == kindRelay && !g.carried

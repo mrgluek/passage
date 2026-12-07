@@ -15,7 +15,7 @@ const (
 	siteNoReply     = "no reply"
 )
 
-// siteLog is the browser port's diagnostics: a rate-limited line per failed
+// siteLog is the diagnostics of the site list (browser port and main port): a rate-limited line per failed
 // connection and a summary per minute. Site names never appear: a host shows
 // by its number in the merged list (see numberSites).
 type siteLog struct {
@@ -150,7 +150,7 @@ func (t *Tunnel) siteSocksError(code byte, why string) {
 	ok, n := l.allow("socks:"+why, now)
 	l.mu.Unlock()
 	if ok {
-		t.log.add("browser port: SOCKS error reply 0x%02x (%s)%s", code, why, suffix(n))
+		t.log.add("site list: SOCKS error reply 0x%02x (%s)%s", code, why, suffix(n))
 	}
 }
 
@@ -175,7 +175,7 @@ func (t *Tunnel) flushSiteSummary(force bool) {
 		if held > 0 {
 			heldNote = ", " + itoa(held) + " failure lines held back"
 		}
-		t.log.add("browser port, last %d s: %d connections ok, %d failed, %d SOCKS errors%s", int(now.Sub(since).Seconds()), ok, failed, errs, heldNote)
+		t.log.add("site list, last %d s: %d connections ok, %d failed, %d SOCKS errors%s", int(now.Sub(since).Seconds()), ok, failed, errs, heldNote)
 	}
 }
 

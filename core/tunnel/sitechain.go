@@ -366,17 +366,21 @@ func (r *siteRelay) replay(c net.Conn, w siteWay, upEnded bool) bool {
 // connectSite carries one browser connection. It keeps its own counters and
 // per-site memory; it never reaches the groups, probes or stall statistics.
 // Until the site's first byte it may move to the next way (see siteSwitchWait).
-func (t *Tunnel) connectSite(c bufferedConn, entry *siteEntry, host, addr string) {
+// socks says whether c still waits for the SOCKS reply (the browser port and
+// the main port); a plain connection (a tun flow) gets none.
+func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, socks bool) {
 	started := t.timeNow()
 	entry = entry.forHost(host, started) // memory per host, not per listed entry
 	remote, route, strat, tried, err := t.dialSiteWay(entry, addr)
 	if err != nil {
 		t.siteFailed(entry, host, siteFailStage(err), tried, t.timeNow().Sub(started))
-		socksReply(c, repHostUnreachable)
-		t.siteSocksError(repHostUnreachable, "host unreachable")
+		if socks {
+			socksReply(c, repHostUnreachable)
+			t.siteSocksError(repHostUnreachable, "host unreachable")
+		}
 		return
 	}
-	if t.ctx.Err() != nil || socksReply(c, repSucceeded) != nil {
+	if t.ctx.Err() != nil || socks && socksReply(c, repSucceeded) != nil {
 		remote.Close()
 		return
 	}

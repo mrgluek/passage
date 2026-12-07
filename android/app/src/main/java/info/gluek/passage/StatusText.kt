@@ -229,9 +229,10 @@ object StatusText {
         sb.append(c.getString(R.string.status_route, routeName(c, s.optString("route"), s.optString("via")).uppercase(),
             clock(s.optString("route_since")), s.optString("mode"))).append('\n')
         sb.append(c.getString(R.string.status_network, stateName(c, s.optString("state")))).append('\n')
-        BrowserPort.status(s.optJSONObject("browser"))?.let {
-            sb.append(c.getString(R.string.status_browser, it.port, it.hosts, it.total,
-                it.lastOk.ifEmpty { c.getString(R.string.status_browser_none) })).append('\n')
+        BrowserPort.sites(s.optJSONObject("browser"))?.let {
+            val last = it.lastOk.ifEmpty { c.getString(R.string.status_browser_none) }
+            sb.append(if (it.port != 0) c.getString(R.string.status_browser, it.port, it.hosts, it.total, last)
+                else c.getString(R.string.status_sites, it.hosts, it.total, last)).append('\n')
         }
         val probe = s.optString("last_probe")
         if (!probe.startsWith("0001-")) {

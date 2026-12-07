@@ -61,6 +61,11 @@ func buildPAC(hosts, only []string, port int) []byte {
 func (t *Tunnel) startBrowser() {
 	t.sites = newSiteSet(t.cfg.SiteGroups())
 	t.sites.numberSites(t.cfg.siteGroupsInOrder())
+	if len(t.sites.entries) > 0 {
+		// The main port applies the list too: the summary runs without the listener.
+		t.wg.Add(1)
+		go t.siteSummaryLoop()
+	}
 	var ln net.Listener
 	switch {
 	case t.cfg.BrowserPort != nil:
@@ -86,9 +91,8 @@ func (t *Tunnel) startBrowser() {
 	t.browserLn = ln
 	t.pac = buildPAC(t.sites.hosts, t.sites.onlyHosts(), ln.Addr().(*net.TCPAddr).Port)
 	t.log.add("browser listener started: %d sites", len(t.sites.hosts))
-	t.wg.Add(2)
+	t.wg.Add(1)
 	go t.serveBrowser(ln)
-	go t.siteSummaryLoop()
 }
 
 // BrowserAddr is the browser listener's address, empty when it is off.
@@ -207,7 +211,7 @@ func (t *Tunnel) browserSOCKS(c bufferedConn) {
 		return
 	}
 	c.SetDeadline(time.Time{})
-	t.connectSite(c, entry, host, addr)
+	t.connectSite(c, entry, host, addr, true)
 }
 
 // siteTunnelDelay is the head start direct and smart get over the tunnel for
@@ -530,9 +534,10 @@ func (t *Tunnel) raceSite(entry *siteEntry, routes []Route, lead func(Route) boo
 	return nil, RouteDirect, last
 }
 
-// browserStatus is nil while the listener is off.
+// browserStatus carries the site counters; it is nil without a site list and
+// a listener. Without the listener Addr and PAC are empty.
 func (t *Tunnel) browserStatus() *BrowserStatus {
-	if t.browserLn == nil {
+	if t.sites == nil || t.browserLn == nil && len(t.sites.entries) == 0 {
 		return nil
 	}
 	b := &BrowserStatus{Addr: t.BrowserAddr(), PAC: t.PACURL(), Hosts: len(t.sites.hosts), Open: t.siteOpen.Load(), Total: t.siteTotal.Load()}

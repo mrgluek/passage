@@ -34,9 +34,43 @@ class BrowserPortTest {
         assertNull(BrowserPort.status(null))
     }
 
+    @Test fun mainPortCountersShowWithoutTheBrowserPort() {
+        val json = JSONObject("""{"hosts":74,"open":0,"total":9,"last_ok":"2026-12-07T10:15:30Z"}""")
+        assertNull(BrowserPort.status(json))
+        assertEquals(BrowserPort.Status(0, 74, 9, "10:15"), BrowserPort.sites(json, TimeZone.getTimeZone("UTC")))
+        assertNull(BrowserPort.sites(null))
+    }
+
+    @Test fun pacAddressIsLoopbackAndPath() {
+        assertEquals("http://127.0.0.1:20500/proxy.pac", BrowserPort.pacUrl(20500))
+    }
+
+    @Test fun portIsForPacBrowsersAndOffByDefault() {
+        val en = strings("values")
+        val ru = strings("values-ru")
+        assertTrue(en.getValue("browser_switch").contains("PAC") && en.getValue("browser_switch").contains("IronFox"))
+        assertTrue(ru.getValue("browser_switch").contains("PAC") && ru.getValue("browser_switch").contains("IronFox"))
+        for (m in listOf(en, ru)) {
+            assertFalse(m.getValue("browser_switch").contains("password") || m.getValue("browser_switch").contains("пароля"))
+            assertTrue(m.getValue("browser_help").contains("PAC"))
+            assertFalse(m.getValue("browser_copy").contains("socks5"))
+        }
+        assertTrue(en.getValue("browser_help").contains("main port"))
+        assertTrue(ru.getValue("browser_help").contains("главный порт"))
+        // The saved switch is read as it is; a phone that never set it has the port off.
+        val source = File("src/main/java/info/gluek/passage/Settings.kt").readText()
+        assertTrue(source.contains("""prefs.getBoolean("browser_enabled", false)"""))
+    }
+
+    private fun strings(locale: String): Map<String, String> {
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/$locale/strings.xml"))
+        val nodes = doc.getElementsByTagName("string")
+        return (0 until nodes.length).associate { nodes.item(it).attributes.getNamedItem("name").nodeValue to nodes.item(it).textContent }
+    }
+
     @Test fun stringsExistInBothLanguages() {
         val keys = listOf("browser_heading", "browser_switch", "browser_help", "browser_address", "browser_copy", "browser_copied",
-            "browser_not_listening", "status_browser", "status_browser_none")
+            "browser_not_listening", "status_browser", "status_browser_none", "status_sites")
         for (locale in listOf("values", "values-ru")) {
             val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/$locale/strings.xml"))
             val names = (0 until doc.getElementsByTagName("string").length).map {
