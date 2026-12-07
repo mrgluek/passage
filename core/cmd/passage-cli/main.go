@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -62,6 +63,7 @@ func main() {
 	paths := flag.Bool("paths", false, "also print one line per resolver path with each status")
 	iroh := flag.String("iroh", "", "iroh helper binary (default: passage-iroh next to passage-cli)")
 	remove := flag.String("subscribe-remove", "", "remove a subscription by ID and exit")
+	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
@@ -80,12 +82,31 @@ func main() {
 		}
 		*link = strings.TrimSpace(string(b))
 	}
-	state, cfg, stateExists, fatal := loadState(privateDir(), os.Stderr)
+	stateDir, customDir, err := resolveStateDir(*stateDirFlag, os.Getenv(stateDirEnv))
+	if err == nil {
+		err = checkStateDir(stateDir)
+	}
+	dirErr := err
+	if dirErr != nil && customDir {
+		fmt.Fprintln(os.Stderr, stateDirFatal(stateDir, dirErr))
+		os.Exit(2)
+	}
+	var (
+		state       vault.File
+		cfg         tunnel.Config
+		stateExists bool
+		fatal       error
+	)
+	if dirErr != nil && !hasStateFile(stateDir) {
+		// Nothing to read from a directory that cannot be used.
+		state = vault.File{V: vault.New(stateDir, vault.PortableIn(stateDir)), Name: stateName}
+	} else {
+		state, cfg, stateExists, fatal = loadState(stateDir, os.Stderr)
+	}
 	if fatal != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
 		os.Exit(1)
 	}
-	var err error
 	if *link != "" {
 		result, importErr := tunnel.ImportLink(cfg, *link, false)
 		if importErr == nil && result.Mode == "subscribe" {
@@ -110,9 +131,9 @@ func main() {
 	cfg.Operator = *operator
 	cfg.My = *my
 	cfg.IrohBinary = irohHelper(*iroh)
-	cfg.PrivateDir = privateDir()
+	cfg.PrivateDir = stateDir
 	// What the router learns per network, kept across runs.
-	if os.MkdirAll(cfg.PrivateDir, 0o700) == nil {
+	if dirErr == nil {
 		cfg.StateFile = filepath.Join(cfg.PrivateDir, "router-state.json")
 	}
 
@@ -127,10 +148,12 @@ func main() {
 		}
 		return
 	}
-	for _, r := range cfg.Routes {
-		if r.Type == "iroh" && cfg.IrohBinary == "" {
+	if hasIrohRoute(cfg) {
+		if cfg.IrohBinary == "" {
 			fmt.Fprintln(os.Stderr, "passage-cli: no passage-iroh helper found, iroh routes will fail")
-			break
+		}
+		if w := longPathWarning(stateDir, runtime.GOOS); w != "" {
+			fmt.Fprintln(os.Stderr, w)
 		}
 	}
 	if *systemDNS {
@@ -140,11 +163,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(2)
 	}
+	saver := &stateSaver{file: state, dir: stateDir, warn: os.Stderr}
 	if len(cfg.Subscriptions) > 0 || stateExists {
 		if err := tunnel.SaveSubscriptionStateTo(state, cfg); err != nil {
-			fmt.Fprintln(os.Stderr, "passage-cli: subscription state not saved")
+			if dirErr != nil {
+				err = dirErr
+			}
+			fmt.Fprintln(os.Stderr, stateDirNeeded(stateDir, err))
 			os.Exit(1)
 		}
+	} else if dirErr != nil {
+		fmt.Fprintln(os.Stderr, stateDirWarning(stateDir, dirErr))
 	}
 	t, err := tunnel.Start(cfg)
 	if err != nil {
@@ -196,9 +225,7 @@ func main() {
 			t.Close()
 			return
 		case update := <-t.SubscriptionUpdates():
-			if err := tunnel.SaveSubscriptionStateTo(state, update.Config); err != nil {
-				fmt.Fprintln(os.Stderr, "passage-cli: subscription state not saved")
-			}
+			saver.save(update.Config)
 			if update.Changed {
 				cfg = update.Config
 				cfg.Listen = t.Addr()
@@ -254,14 +281,14 @@ func irohHelper(path string) string {
 	return path
 }
 
-// privateDir is where iroh keeps its socket and session key. The user cache
-// directory keeps the socket path short; macOS limits it to 104 bytes.
-func privateDir() string {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		base = os.TempDir()
+// hasStateFile reports whether dir holds a subscription state, sealed or plain.
+func hasStateFile(dir string) bool {
+	for _, name := range []string{stateName, "subscriptions.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
 	}
-	return filepath.Join(base, "passage")
+	return false
 }
 
 const stateName = "subscription.bin"

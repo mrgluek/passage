@@ -257,6 +257,10 @@ passage-cli -link-file link.txt
 with a link saved in `link.txt` (or no flags to run without one), then set
 the SOCKS5 proxy `127.0.0.1:18000` in the other app. `passage-cli -h` lists
 the options. Keep `passage-iroh` next to `passage-cli`: some links need it.
+`passage-cli` keeps its subscription state, what the router learned and the
+iroh files in the user cache directory (`passage` inside it); `-state-dir
+<path>` or the `PASSAGE_STATE_DIR` environment variable chooses another
+directory. Keep the path short: iroh's socket path has a length limit.
 On macOS, allow the unsigned binaries once with
 `xattr -dr com.apple.quarantine <unpacked folder>`. On Windows,
 `passage-cli.exe` is in the same archive as `passage.exe`; run it from a
