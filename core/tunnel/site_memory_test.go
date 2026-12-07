@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -141,4 +142,74 @@ func TestSmartSiteTriesItsRememberedRouteFirst(t *testing.T) {
 		t.Fatalf("%+v, direct calls %d", res, d.Load())
 	}
 	res.conn.Close()
+}
+
+func TestSmartSiteDNSFailureRetriesOnceThroughTheTunnel(t *testing.T) {
+	dnsErr := &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", IsNotFound: true}}
+	cases := []struct {
+		name       string
+		err        error
+		mode       string
+		noTunnel   bool
+		tunnelFail bool
+		wantTunnel int32
+		wantOK     bool
+	}{
+		{"dns error, tunnel works", dnsErr, ModeAuto, false, false, 1, true},
+		{"dot failure, tunnel works", fmt.Errorf("x: %w", errSiteDoT), ModeAuto, false, false, 1, true},
+		{"other error", errors.New("filtered"), ModeAuto, false, false, 0, false},
+		{"mode off", dnsErr, ModeOff, false, false, 0, false},
+		{"no tunnel way", dnsErr, ModeAuto, true, false, 0, false},
+		{"dns error, tunnel fails", dnsErr, ModeAuto, false, true, 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var d, tu atomic.Int32
+			direct := func(context.Context, string, string) (net.Conn, error) {
+				d.Add(1)
+				return nil, tc.err
+			}
+			tunnel := echoDialer("t:", &tu)
+			if tc.tunnelFail {
+				tunnel = failDialer(&tu)
+			}
+			tt := newBrowserTunnel(t, testSites, direct, tunnel)
+			tt.ways[RouteSmart] = way{}
+			tt.mode = tc.mode
+			if tc.noTunnel {
+				tt.ways[RouteTunnel] = way{}
+			}
+			entry := tt.sites.match("example.org")
+			c, r, tried, err := tt.dialSite(entry, "example.org:443")
+			if c != nil {
+				c.Close()
+			}
+			if (err == nil) != tc.wantOK || tu.Load() != tc.wantTunnel {
+				t.Fatalf("err %v, tunnel calls %d", err, tu.Load())
+			}
+			if d.Load() != 1 {
+				t.Fatalf("direct calls %d", d.Load())
+			}
+			if tc.wantOK && r != RouteTunnel {
+				t.Fatalf("route %v", r)
+			}
+			if !tc.wantOK && err != tc.err {
+				t.Fatalf("error changed: %v", err)
+			}
+			if got := slices.Contains(tried, RouteTunnel); got != (tc.wantTunnel > 0) {
+				t.Fatalf("tried %v", tried)
+			}
+			if _, ok := entry.winner(time.Now()); ok {
+				t.Fatal("winner remembered")
+			}
+			for _, rt := range []Route{RouteDirect, RouteSmart, RouteTunnel} {
+				if tc.name == "other error" {
+					break // a plain failure marks its route
+				}
+				if entry.badUntil(rt).After(time.Now()) {
+					t.Fatalf("route %v marked bad", rt)
+				}
+			}
+		})
+	}
 }
