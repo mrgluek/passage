@@ -323,6 +323,7 @@
     <string name="home_download">Скачать:</string>
     <string name="home_velta_open">Скопировать и открыть ссылку в Velta</string>
     <string name="home_telegram_open">Скопировать и открыть ссылку в Telegram</string>
+    <string name="home_telegram_calls">В последней версии Telegram не пересылает голосовые и видеозвонки через прокси, если вам необходимы звонки — используйте Telegram X (FOSS) и включите опцию \"Использовать прокси для звонков\".</string>
     <string name="home_molly_other_apps">Другое приложение с настройкой SOCKS5. Нажмите на значение, чтобы скопировать:</string>
     <string name="home_other_app_title">Другое приложение</string>
     <string name="home_test_report">Проверить сеть и отправить отчёт разработчику</string>

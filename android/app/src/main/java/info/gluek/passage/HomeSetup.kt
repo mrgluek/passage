@@ -90,12 +90,14 @@ object HomeSetup {
     const val DELTA_CHAT_DOWNLOAD = "https://download.delta.chat"
     const val MOLLY_DOWNLOAD = "https://molly.im"
     const val VELTA_DOWNLOAD = "https://velta.cc/#download"
+    const val TELEGRAM_X_DOWNLOAD = "https://github.com/AmanoTeam/Telegram-X-FOSS"
 
     data class ConnectContent(val instruction: Int?, val action: Int?, val clipboard: String?, val open: String?, val download: String?, val secondary: ConnectContent? = null)
 
     fun connect(tab: AppTab, socksLink: String, telegramLink: String, veltaLink: String): ConnectContent = when (tab) {
         AppTab.DELTA_CHAT -> ConnectContent(R.string.home_delta_how, R.string.copy_proxy_link, socksLink, null, DELTA_CHAT_DOWNLOAD, velta(veltaLink))
-        AppTab.TELEGRAM -> ConnectContent(R.string.home_telegram_how, R.string.home_telegram_open, telegramLink, telegramLink, null)
+        AppTab.TELEGRAM -> ConnectContent(R.string.home_telegram_how, R.string.home_telegram_open, telegramLink, telegramLink, null,
+            ConnectContent(R.string.home_telegram_calls, null, null, null, TELEGRAM_X_DOWNLOAD))
         AppTab.WHATSAPP -> ConnectContent(R.string.whatsapp_how, null, null, null, null)
         AppTab.OTHER -> ConnectContent(R.string.home_molly_other_apps, null, null, null, null)
     }

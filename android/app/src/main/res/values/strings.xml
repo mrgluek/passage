@@ -314,6 +314,7 @@
     <string name="home_download">Download:</string>
     <string name="home_velta_open">Copy and open link in Velta</string>
     <string name="home_telegram_open">Copy and open link in Telegram</string>
+    <string name="home_telegram_calls">The latest Telegram does not route voice and video calls through the proxy. If you need calls, use Telegram X (FOSS) and turn on \"Use proxy for calls\".</string>
     <string name="home_molly_other_apps">Another app with a SOCKS5 proxy setting. Tap a value to copy it:</string>
     <string name="home_other_app_title">Another app</string>
     <string name="home_test_report">Test network and send report to the developer</string>
