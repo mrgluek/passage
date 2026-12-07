@@ -27,6 +27,10 @@ class HomeConnectTest {
         assertEquals(R.string.home_telegram_open, content.action)
         assertEquals("telegram-link", content.clipboard)
         assertEquals(content.clipboard, content.open)
+        val note = content.secondary!!
+        assertEquals(R.string.home_telegram_calls, note.instruction)
+        assertNull(note.action)
+        assertEquals(HomeSetup.TELEGRAM_X_DOWNLOAD, note.download)
     }
 
     @Test fun otherAppUsesManualValuesWithoutLinkActions() {
