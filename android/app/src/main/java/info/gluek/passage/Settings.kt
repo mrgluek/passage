@@ -21,8 +21,20 @@ class Settings(context: Context) {
         set(v) = prefs.edit().putString("link", v.trim()).apply()
 
     var routesConfig: String
-        get() = prefs.getString("routes_config", "") ?: ""
+        get() = synchronized(configLock) { RoutesGuard.read(guardStore, System.currentTimeMillis()) }
         private set(v) { prefs.edit().putString("routes_config", v).apply() }
+
+    private val guardStore = object : RoutesGuard.Store {
+        override fun all(): Map<String, String> =
+            prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        override fun put(key: String, value: String) { prefs.edit().putString(key, value).commit() }
+        override fun remove(key: String) { prefs.edit().remove(key).commit() }
+    }
+
+    /** Saved settings could not be read and a copy was kept; shown until dismissed. */
+    var routesCorruptNotice: Boolean
+        get() = prefs.getString(RoutesGuard.NOTICE_KEY, "") == "1"
+        set(v) { prefs.edit().apply { if (v) putString(RoutesGuard.NOTICE_KEY, "1") else remove(RoutesGuard.NOTICE_KEY) }.apply() }
 
     /** Save routes and reset a removed selection to Auto. */
     fun saveRoutes(link: String, config: String) = synchronized(configLock) {
