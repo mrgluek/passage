@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -111,9 +112,12 @@ func TestSiteDNSOwnServersFirstThenPublic(t *testing.T) {
 }
 
 func TestDoHPinnedAddressAndGETFallback(t *testing.T) {
+	var mu sync.Mutex
 	var methods []string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		methods = append(methods, r.Method)
+		mu.Unlock()
 		if r.Method == http.MethodPost {
 			http.Error(w, "post not allowed", http.StatusMethodNotAllowed)
 			return
@@ -141,6 +145,8 @@ func TestDoHPinnedAddressAndGETFallback(t *testing.T) {
 	if err != nil || len(addrs) != 1 || addrs[0] != "192.0.2.7" || len(gotIPs) != 1 || gotIPs[0] != "203.0.113.9" {
 		t.Fatalf("%v %v %v", addrs, err, gotIPs)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if methods[0] != http.MethodPost || !contains(methods, http.MethodGet) {
 		t.Fatalf("methods %v", methods)
 	}
