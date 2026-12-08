@@ -343,11 +343,25 @@ func (v *Vault) ResetKept() (map[string]string, error) {
 	return kept, v.keys.Remove()
 }
 
+// Copies lists the files named prefix*, sorted. It reads the directory
+// instead of using filepath.Glob, so [ ] * ? in the path mean themselves.
+func Copies(prefix string) []string {
+	entries, _ := os.ReadDir(filepath.Dir(prefix))
+	base := filepath.Base(prefix)
+	var names []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), base) {
+			names = append(names, filepath.Join(filepath.Dir(prefix), e.Name()))
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // PruneCopies deletes all but the newest keep files named prefix*; the
 // timestamp in the name sorts them.
 func PruneCopies(prefix string, keep int) {
-	names, _ := filepath.Glob(prefix + "*")
-	sort.Strings(names)
+	names := Copies(prefix)
 	for len(names) > keep {
 		os.Remove(names[0])
 		names = names[1:]

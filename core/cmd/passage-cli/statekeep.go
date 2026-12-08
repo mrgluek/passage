@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/mrgluek/passage/core/internal/vault"
@@ -63,9 +62,7 @@ func keepCopy(path string, now time.Time) (string, error) {
 		return "", err
 	}
 	prefix := path + ".corrupt-"
-	old, _ := filepath.Glob(prefix + "*")
-	sort.Strings(old)
-	for _, c := range old {
+	for _, c := range vault.Copies(prefix) {
 		if b, err := os.ReadFile(c); err == nil && bytes.Equal(b, raw) {
 			return c, nil
 		}

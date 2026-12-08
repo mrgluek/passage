@@ -370,3 +370,27 @@ func TestResetNeverReplacesAnEarlierLostFile(t *testing.T) {
 		t.Fatalf("%d extra copies, want %d", len(m), KeptCopies)
 	}
 }
+
+// Glob characters in the directory name must not change which files match.
+func TestPruneCopiesWithGlobCharactersInPath(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "st[1]")
+	sibling := filepath.Join(root, "st1")
+	for _, d := range []string{dir, sibling} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{"a", "b", "c"} {
+		os.WriteFile(filepath.Join(dir, "x.lost-"+n), nil, 0o600)
+		os.WriteFile(filepath.Join(sibling, "x.lost-"+n), nil, 0o600)
+	}
+	PruneCopies(filepath.Join(dir, "x.lost-"), 1)
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 || left[0].Name() != "x.lost-c" {
+		t.Errorf("state dir has %v", left)
+	}
+	if other, _ := os.ReadDir(sibling); len(other) != 3 {
+		t.Errorf("sibling directory was touched: %v", other)
+	}
+}
