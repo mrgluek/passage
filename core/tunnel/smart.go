@@ -30,6 +30,11 @@ var knownStrategies = struct {
 	last    lastNetwork
 	loaded  map[string]bool // state files already read
 	writers map[string]*knownStateWriter
+	// ratings: network -> strategy -> day buckets (strategy_rating.go).
+	ratings       map[string]map[string][]ratingBucket
+	ratingSeen    map[string]int64 // network|strategy|outcome -> hour, for network-wide results
+	ratingPending int              // counted since the last write request
+	ratingMarked  time.Time        // the last write request for ratings
 }{m: map[string]knownStrategy{}, blocked: map[string]map[string]time.Time{}, clean: map[string]map[string]time.Time{}, loaded: map[string]bool{}, writers: map[string]*knownStateWriter{}}
 
 // blockedMemory is how long a group stays known as filtered on a network
@@ -242,16 +247,18 @@ func loadKnownLocked(path string) {
 		return
 	}
 	var f struct {
-		Strategies map[string]knownStrategy        `json:"strategies"`
-		Blocked    map[string]map[string]time.Time `json:"blocked"`
-		Clean      map[string]map[string]time.Time `json:"clean"`
-		Holds      json.RawMessage                 `json:"holds"`
-		Last       lastNetwork                     `json:"last"`
+		Strategies map[string]knownStrategy             `json:"strategies"`
+		Blocked    map[string]map[string]time.Time      `json:"blocked"`
+		Clean      map[string]map[string]time.Time      `json:"clean"`
+		Holds      json.RawMessage                      `json:"holds"`
+		Last       lastNetwork                          `json:"last"`
+		Ratings    map[string]map[string][]ratingBucket `json:"ratings"`
 	}
 	if json.Unmarshal(b, &f) != nil {
 		return
 	}
 	loadHoldsLocked(f.Holds)
+	loadRatingsLocked(f.Ratings, time.Now())
 	for k, v := range f.Strategies {
 		if cur, ok := knownStrategies.m[k]; !ok || v.At.After(cur.At) {
 			knownStrategies.m[k] = v
@@ -307,7 +314,8 @@ func writeKnownState(path string, w *knownStateWriter) {
 			return
 		}
 		w.dirty = false
-		b, err := json.Marshal(map[string]any{"strategies": knownStrategies.m, "blocked": knownStrategies.blocked, "clean": knownStrategies.clean, "last": knownStrategies.last, "holds": knownStrategies.holds})
+		pruneRatingsLocked(time.Now())
+		b, err := json.Marshal(map[string]any{"ratings": knownStrategies.ratings, "strategies": knownStrategies.m, "blocked": knownStrategies.blocked, "clean": knownStrategies.clean, "last": knownStrategies.last, "holds": knownStrategies.holds})
 		knownStrategies.Unlock()
 		if err == nil {
 			tmp := path + ".tmp"
@@ -414,6 +422,7 @@ func partDial(plan func([]byte) []part) dialFunc {
 // findStrategy returns the first of list that completes a TLS handshake
 // with every host, or nil. Each try gets probeTimeout.
 func (t *Tunnel) findStrategy(list []strategy, hosts []string) *strategy {
+	var failed []string
 	for _, s := range list {
 		ok := true
 		for _, hp := range hosts {
@@ -431,8 +440,15 @@ func (t *Tunnel) findStrategy(list []strategy, hosts []string) *strategy {
 			}
 		}
 		if ok {
+			// Those tried first failed where this one worked: the only
+			// probe result that tells the strategies apart.
+			for _, name := range failed {
+				t.rateProbe(name, false)
+			}
+			t.rateProbe(s.name, true)
 			return &s
 		}
+		failed = append(failed, s.name)
 		if t.ctx.Err() != nil {
 			return nil
 		}
@@ -454,7 +470,10 @@ func (t *Tunnel) smartCheck(hosts []string) bool {
 		return true
 	}
 	start := time.Now()
-	found := t.findStrategy(appStrategies(t.strategies), hosts)
+	found := t.findStrategy(t.appOrder(), hosts)
+	if found != nil && cur != nil && found.name != cur.name {
+		t.rateProbe(cur.name, false)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if found == nil {
@@ -467,6 +486,19 @@ func (t *Tunnel) smartCheck(hosts []string) bool {
 	t.ways[RouteSmart] = way{found.dial, directDialTimeout}
 	rememberStrategy(t.cfg, found.name)
 	return true
+}
+
+// appOrder is the list the apps' search tries: rating order, no
+// strategies that cut the server name.
+func (t *Tunnel) appOrder() []strategy {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return appStrategies(t.orderedStrategiesLocked(t.timeNow()))
+}
+
+// rateProbe counts an app probe result, once per strategy and outcome per hour.
+func (t *Tunnel) rateProbe(name string, ok bool) {
+	recordStrategyOnce(t.cfg.StateFile, t.ratingNetwork(), name, ok, t.timeNow())
 }
 
 // smartDown forgets the strategy when no failed group could use it.

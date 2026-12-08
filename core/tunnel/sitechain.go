@@ -103,6 +103,7 @@ func (t *Tunnel) markWayBad(entry *siteEntry, w siteWay) {
 	until := t.timeNow().Add(siteBadFor)
 	if w.route == RouteSmart && w.strategy != "" {
 		entry.markStrategyBad(w.strategy, until)
+		t.rateStrategy(entry, w.strategy, false)
 		return
 	}
 	entry.markBad(w.route, until)
@@ -441,6 +442,9 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 					exit = routeIDOf(cur)
 				}
 				entry.remember(w.route, exit, t.timeNow(), w.strategy)
+				if w.route == RouteSmart {
+					t.rateStrategy(entry, w.strategy, true)
+				}
 				t.siteLastOK.Store(t.timeNow().UnixNano())
 				t.wg.Add(1)
 				go r.watchStall(entry, w)

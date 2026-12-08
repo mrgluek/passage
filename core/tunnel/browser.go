@@ -387,7 +387,7 @@ func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route,
 // installed smart route counts as one strategy.
 func (t *Tunnel) siteStrategiesLocked() []strategy {
 	if len(t.strategies) > 0 {
-		return t.strategies
+		return t.orderedStrategiesLocked(t.timeNow())
 	}
 	if d := t.ways[RouteSmart].dial; d != nil {
 		return []strategy{{"smart", d}}
