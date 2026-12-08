@@ -184,10 +184,13 @@ func (t *Tunnel) siteDiag() *siteLog {
 	return t.siteDiagLog
 }
 
+// siteSummaryEvery is how often the summary line is written.
+var siteSummaryEvery = siteLogEvery
+
 // siteSummaryLoop runs while the browser listener does.
 func (t *Tunnel) siteSummaryLoop() {
 	defer t.wg.Done()
-	tick := time.NewTicker(siteLogEvery)
+	tick := time.NewTicker(siteSummaryEvery)
 	defer tick.Stop()
 	for {
 		select {

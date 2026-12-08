@@ -61,7 +61,8 @@ func buildPAC(hosts, only []string, port int) []byte {
 func (t *Tunnel) startBrowser() {
 	t.sites = newSiteSet(t.cfg.SiteGroups())
 	t.sites.numberSites(t.cfg.siteGroupsInOrder())
-	if len(t.sites.entries) > 0 {
+	summary := len(t.sites.entries) > 0
+	if summary {
 		// The main port applies the list too: the summary runs without the listener.
 		t.wg.Add(1)
 		go t.siteSummaryLoop()
@@ -93,6 +94,10 @@ func (t *Tunnel) startBrowser() {
 	t.log.add("browser listener started: %d sites", len(t.sites.hosts))
 	t.wg.Add(1)
 	go t.serveBrowser(ln)
+	if !summary { // the listener rejects names even with an empty list
+		t.wg.Add(1)
+		go t.siteSummaryLoop()
+	}
 }
 
 // BrowserAddr is the browser listener's address, empty when it is off.
