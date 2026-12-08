@@ -246,6 +246,16 @@ type Tunnel struct {
 	// guarded by mu.
 	ways       [numRoutes]way
 	strategies []strategy
+	// ordered is strategies in rating order for this network, cached by
+	// the rating version and day; guarded by mu.
+	ordered    []strategy
+	orderSrc   []string
+	orderFirst string
+	orderLogAt time.Time
+	orderVer   uint64
+	orderDay   int32
+	ratingOnce sync.Once
+	ratingKey  string
 	smartProbe func(ctx context.Context, dial dialFunc, hostport, sni string) error // nil: probeTLSVia
 	probeTLS   func(ctx context.Context, hostport, sni string) error
 	// probeTunnel is probeTLS through the tunnel. established reports a live
@@ -2770,6 +2780,8 @@ type Status struct {
 	RelayEvictions int `json:"relay_evictions,omitempty"`
 	// OtherNetworks sums up the "other" group by network and port, never by address.
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
+	// Strategies rates the smart strategies per network over 7 days: names, counts, never sites.
+	Strategies *StrategyReport `json:"strategies,omitempty"`
 	// Frozen counts connections that stopped inside a TLS record early on.
 	Frozen *FreezeSummary `json:"frozen,omitempty"`
 	// Started is when the router started; Health is the plain verdict for the windows.
@@ -2866,6 +2878,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Groups:         map[string]GroupStatus{},
 		RelayEvictions: t.evictions,
 		OtherNetworks:  t.others.summary(otherReportTop),
+		Strategies:     t.strategyReport(t.timeNow()),
 		Frozen:         t.freezes.summary(),
 	}
 	for _, f := range t.forwards {
