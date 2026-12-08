@@ -24,8 +24,8 @@
   one round probes at most 8 of these hosts, groups with trouble first, then
   groups in use, then the least recently probed, so there are at most 48 such
   probes a minute, as before. When a route is dropped the report logs "relay
-  group evicted" at most once a minute with a count, and the status shows the
-  total.
+  group evicted" at most once a minute with a count, and the JSON status (in
+  reports and `passage-cli -status-json`) has the total.
 - Report: a SOCKS client that closes the connection no longer shows as a bare
   "socks: EOF". The line now says where it closed (before the greeting, during
   method negotiation, after the method reply with no credentials, during
@@ -68,9 +68,13 @@
 - `passage-cli -log-file <path>` (or `auto`: `passage.log` in the state
   directory) writes a redacted log with the events and a status line, mode
   0600, rotated by `-log-max-size` (5MB) keeping `-log-keep` files (3). A log
-  that cannot be written is reported once and does not stop the proxy.
+  that cannot be opened at start stops `passage-cli` (exit 2); a write or
+  rotation error later is reported once and does not stop the proxy.
   `-quiet` shows only errors on the terminal, `-verbose` adds the resolver path
   lines; they cannot be used together.
+- Telegram setup: a note that the latest Telegram does not send voice and
+  video calls through the proxy, and that Telegram X (FOSS) with "Use proxy
+  for calls" can.
 - The desktop app and `passage-cli` now share one status text (route,
   channel and health wording); the app looks and behaves as before.
 

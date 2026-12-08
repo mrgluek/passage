@@ -310,8 +310,9 @@ holds the start lines, warnings, all router events and one status line per
 addresses redacted the way the app redacts the logs you send in. It rotates:
 when a write would pass `-log-max-size` (5MB by default) `passage.log` becomes
 `passage.log.1`, `.1` becomes `.2`, and so on, and `-log-keep` rotated files
-(3 by default) are kept, so at most 20MB. A file that cannot be written does
-not stop the proxy: one warning is printed and the client goes on. `-quiet`
+(3 by default) are kept, so at most 20MB. A file that cannot be opened at
+start stops `passage-cli` (exit 2); a write or rotation error later does not
+stop the proxy: one warning is printed and the client goes on. `-quiet`
 prints only errors, warnings and what you need to act on (no status, no
 events, no start line) and `-verbose` adds one line per resolver path to the
 status (as `-paths`) and the JSON status line to the log file. They cannot be
