@@ -240,7 +240,7 @@ func isErrorEvent(msg string) bool {
 }
 
 func logFileFatal(path string, err error) string {
-	return fmt.Sprintf("passage-cli: cannot write log file %q: %s; use -log-file with a writable path (or auto for the state directory), or fix its permissions", path, reasonText(err))
+	return fmt.Sprintf("passage-cli: cannot write log file \"%s\": %s; use -log-file with a writable path (or auto for the state directory), or fix its permissions", path, reasonText(err))
 }
 
 // logTarget is the -log-file value as a path: "auto" is passage.log in the

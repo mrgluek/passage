@@ -44,7 +44,7 @@ func noCacheDirNotice(dir string, custom bool, cacheErr error) string {
 	if custom || cacheErr == nil {
 		return ""
 	}
-	return fmt.Sprintf("passage-cli: no user cache directory (%s); state goes to %q and may not survive a reboot; use -state-dir (or %s) to choose a directory", cacheErr, dir, stateDirEnv)
+	return fmt.Sprintf("passage-cli: no user cache directory (%s); state goes to \"%s\" and may not survive a reboot; use -state-dir (or %s) to choose a directory", cacheErr, dir, stateDirEnv)
 }
 
 // checkStateDir creates dir and proves it is writable.
@@ -74,15 +74,15 @@ func reasonText(err error) string {
 }
 
 func stateDirFatal(dir string, err error) string {
-	return fmt.Sprintf("passage-cli: cannot use state directory %q: %s; use -state-dir (or %s) with a writable directory, or fix its permissions", dir, reasonText(err), stateDirEnv)
+	return fmt.Sprintf("passage-cli: cannot use state directory \"%s\": %s; use -state-dir (or %s) with a writable directory, or fix its permissions", dir, reasonText(err), stateDirEnv)
 }
 
 func stateDirWarning(dir string, err error) string {
-	return fmt.Sprintf("passage-cli: warning: cannot write to %q: %s; state is not saved (use -state-dir to choose another directory, or fix its permissions)", dir, reasonText(err))
+	return fmt.Sprintf("passage-cli: warning: cannot write to \"%s\": %s; state is not saved (use -state-dir to choose another directory, or fix its permissions)", dir, reasonText(err))
 }
 
 func stateDirNeeded(dir string, err error) string {
-	return fmt.Sprintf("passage-cli: write permission needed for %q to save the subscription state: %s; use -state-dir to choose another directory, or fix its permissions", dir, reasonText(err))
+	return fmt.Sprintf("passage-cli: write permission needed for \"%s\" to save the subscription state: %s; use -state-dir to choose another directory, or fix its permissions", dir, reasonText(err))
 }
 
 // irohSocketExtra is what iroh adds to the state directory: /iroh-<10 digits>/proxy.sock.
@@ -133,7 +133,7 @@ func (s *stateSaver) save(cfg tunnel.Config) error {
 	err := tunnel.SaveSubscriptionStateTo(s.file, cfg)
 	if err != nil && !s.warned {
 		s.warned = true
-		fmt.Fprintf(s.warn, "passage-cli: subscription state not saved to %q: %s\n", s.dir, reasonText(err))
+		fmt.Fprintf(s.warn, "passage-cli: subscription state not saved to \"%s\": %s\n", s.dir, reasonText(err))
 	}
 	return err
 }

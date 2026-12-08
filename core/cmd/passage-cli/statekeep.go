@@ -27,11 +27,11 @@ func (heldState) Write([]byte) error { return errStateHeld }
 // stateUnreadable is the one line printed when the saved subscriptions
 // cannot be used. It names no subscription content.
 func stateUnreadable(dir, why, copyPath string) string {
-	return fmt.Sprintf("passage-cli: the saved subscriptions in %q could not be read (%s); the file was not changed and its copy is %q; the subscription list is empty in memory until you add a subscription link again, and the next save then writes a new file (the copy keeps the old data and can be given to support)", dir, why, copyPath)
+	return fmt.Sprintf("passage-cli: the saved subscriptions in \"%s\" could not be read (%s); the file was not changed and its copy is \"%s\"; the subscription list is empty in memory until you add a subscription link again, and the next save then writes a new file (the copy keeps the old data and can be given to support)", dir, why, copyPath)
 }
 
 func stateUnreadableNoCopy(dir string, err error) string {
-	return fmt.Sprintf("passage-cli: the saved subscriptions in %q could not be read (%s); the file was not changed and no copy was possible; nothing is saved in this run, fix the file permissions and start again", dir, reasonText(err))
+	return fmt.Sprintf("passage-cli: the saved subscriptions in \"%s\" could not be read (%s); the file was not changed and no copy was possible; nothing is saved in this run, fix the file permissions and start again", dir, reasonText(err))
 }
 
 // afterBadRead handles a state that exists but gave no subscriptions:

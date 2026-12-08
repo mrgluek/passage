@@ -139,7 +139,7 @@ func main() {
 	logger := &cliLog{term: os.Stderr, quiet: *quiet, version: version, pid: os.Getpid()}
 	if logPath := logTarget(*logFlag, stateDir); logPath != "" {
 		file, err := openRotating(logPath, logMax, *logKeep, func(err error) {
-			fmt.Fprintf(os.Stderr, "passage-cli: log not written to %q: %s\n", logPath, reasonText(err))
+			fmt.Fprintf(os.Stderr, "passage-cli: log not written to \"%s\": %s\n", logPath, reasonText(err))
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, logFileFatal(logPath, err))
@@ -223,7 +223,7 @@ func main() {
 	saver := &stateSaver{file: state, dir: stateDir, warn: logger}
 	if len(cfg.Subscriptions) > 0 || stateExists {
 		if err := tunnel.SaveSubscriptionStateTo(state, cfg); errors.Is(err, errStateHeld) {
-			fmt.Fprintf(os.Stderr, "passage-cli: subscription state not saved to %q: %s\n", stateDir, errStateHeld)
+			fmt.Fprintf(os.Stderr, "passage-cli: subscription state not saved to \"%s\": %s\n", stateDir, errStateHeld)
 		} else if err != nil {
 			if dirErr != nil {
 				err = dirErr
