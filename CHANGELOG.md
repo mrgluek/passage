@@ -2,6 +2,22 @@
 
 ## 0.9.18
 
+- Updates: pressing Update after the offered release has been replaced by a
+  newer one no longer ends in "404 Not Found". The app checks the release
+  list again before it downloads, and once more if the file is gone, then
+  continues with the newest release and shows its version. This holds on
+  Windows, macOS and Android.
+- Website: the desktop app ZIPs of the three previous releases stay next to the
+  latest one, so an offer made a few days ago still downloads.
+- Site list on the main port, on all platforms: a name from the site list
+  that an app asks for on port 80 or 443 now follows the list's rule (smart:
+  direct, then the smart ways, never the tunnel; tunnel: direct, then the
+  tunnel; tunnel-only: the tunnel). Such names no longer make route groups or
+  checks, so they cannot push out mail relays, and a new host of a listed
+  site starts with the route that just worked for its siblings. Other names,
+  IP addresses and other ports behave as before, and app groups still come
+  first. The status and the report count these connections, still without
+  site names.
 - Hosts without a site-list entry (mail relays and other names) now keep up to
   32 routes at once instead of 8, so a burst of web names no longer pushes out
   the mail relays. A route in use is never dropped. The checks stay bounded:
@@ -10,6 +26,53 @@
   probes a minute, as before. When a route is dropped the report logs "relay
   group evicted" at most once a minute with a count, and the status shows the
   total.
+- Report: a SOCKS client that closes the connection no longer shows as a bare
+  "socks: EOF". The line now says where it closed (before the greeting, during
+  method negotiation, after the method reply with no credentials, during
+  auth, before or during the request), and "no acceptable auth method" lists
+  the method codes the client offered. Passwords are never logged.
+- The browser proxy file no longer offers a SOCKS4 fallback.
+- Android: a new setting, "Port for browsers with a PAC (Firefox, IronFox)",
+  opens a second loopback port. It is off by default and has its own random
+  port; Settings shows the PAC address, which you can tap to copy. The port
+  reaches only the names in the site list, on ports 80 and 443, and refuses
+  everything else, so apps that send a password use the main port. Any app on
+  the phone can use this port. The status shows its port and counters, and
+  the site list line says it applies on the main port.
+- Android: if the saved routes can no longer be read, the app now starts
+  without them instead of crashing, keeps a copy of the damaged data (the last
+  three) and tells you; the original is not overwritten until you change
+  something.
+- `passage-cli`: new `-state-dir` option (and `PASSAGE_STATE_DIR`) keeps the
+  subscription state, the router's state and the iroh files in another
+  directory. When the state directory cannot be written, the error now names
+  the directory and the reason instead of "subscription state not saved":
+  a directory you chose stops the start, the default one only warns unless a
+  subscription needs saving, and a later save failure is printed once. When
+  the default directory falls back to the temp directory, it says so.
+- `passage-cli`: a saved subscription file that cannot be read is no longer
+  replaced by an empty one. A damaged or undecryptable file is kept as a copy
+  next to it (the last three stay) and one line names the directory and the
+  copy; the list stays empty until you add the link again. A file that
+  cannot be opened because of its permissions is left alone and not saved over.
+- `passage-cli` shows a short status block on a terminal (state, routes,
+  tunnel, traffic) that updates in place; `NO_COLOR` and `TERM=dumb` are
+  honoured. Without a terminal it still prints the JSON status line to stderr
+  this release, with one notice at start that the next release prints plain
+  text there; `-status-format json` keeps the JSON line, `-status-format
+  human` or `auto` (the default) choose the text.
+- `passage-cli -status-json <file>` writes the whole status as JSON, replaced
+  atomically each interval, for scripts and wrappers; `auto` uses
+  `status.json` in the state directory and `-` writes one JSON line per
+  interval to stdout.
+- `passage-cli -log-file <path>` (or `auto`: `passage.log` in the state
+  directory) writes a redacted log with the events and a status line, mode
+  0600, rotated by `-log-max-size` (5MB) keeping `-log-keep` files (3). A log
+  that cannot be written is reported once and does not stop the proxy.
+  `-quiet` shows only errors on the terminal, `-verbose` adds the resolver path
+  lines; they cannot be used together.
+- The desktop app and `passage-cli` now share one status text (route,
+  channel and health wording); the app looks and behaves as before.
 
 ## 0.9.17
 
