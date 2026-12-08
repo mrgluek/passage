@@ -68,7 +68,7 @@ func classifyDNSErr(err error) string {
 		return rcodeName(rc.code)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), netTimeout(err):
 		return "timeout"
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case isConnRefused(err):
 		return "refused"
 	case errors.Is(err, syscall.ECONNRESET):
 		return "reset"
