@@ -140,6 +140,10 @@ func traffic(s tunnel.Status) (open int, conns, up, down int64) {
 		up += st.Up
 		down += st.Down
 	}
+	if b := s.Browser; b != nil { // site-list connections are counted apart
+		open += int(b.Open)
+		conns += b.Total
+	}
 	return
 }
 

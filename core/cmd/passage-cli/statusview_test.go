@@ -213,3 +213,12 @@ func TestDeprecationLineIsNotAStatusLine(t *testing.T) {
 		t.Error(deprecation)
 	}
 }
+
+func TestTrafficCountsSiteListConnections(t *testing.T) {
+	s := sampleStatus()
+	s.Browser = &tunnel.BrowserStatus{Open: 2, Total: 10}
+	open, conns, _, _ := traffic(s)
+	if open != 5 || conns != 158 {
+		t.Errorf("open %d, conns %d; want 5, 158", open, conns)
+	}
+}
