@@ -55,14 +55,19 @@ func TestOrderByRating(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		data map[string][2]int // ok, fail
+		prev []string
 		want string
 	}{
-		{"no data keeps the default order", nil, "a b:sni c d e"},
-		{"best first", map[string][2]int{"c": {9, 0}, "d": {5, 0}}, "c d a b:sni e"},
-		{"ties and no data keep their place", map[string][2]int{"a": {1, 1}, "d": {2, 2}}, "a b:sni c d e"},
-		{"worse than no data goes last", map[string][2]int{"a": {0, 5}, "b:sni": {0, 2}}, "c d e b:sni a"},
-		{"equal ratings keep the default order", map[string][2]int{"e": {3, 0}, "c": {3, 0}}, "c e a b:sni d"},
-		{"few samples do not jump", map[string][2]int{"e": {1, 0}, "a": {10, 1}}, "a e b:sni c d"},
+		{"no data keeps the default order", nil, nil, "a b:sni c d e"},
+		{"best first", map[string][2]int{"c": {9, 0}, "d": {5, 0}, "e": {0, 6}}, nil, "a b:sni c d e"},
+		{"participants fill their own slots", map[string][2]int{"a": {0, 9}, "e": {9, 0}}, nil, "e b:sni c d a"},
+		{"below five results never moves", map[string][2]int{"a": {0, 4}, "e": {4, 0}}, nil, "a b:sni c d e"},
+		{"five results may move", map[string][2]int{"a": {0, 5}, "e": {5, 0}}, nil, "e b:sni c d a"},
+		{"ok and fail count together", map[string][2]int{"a": {1, 4}, "e": {3, 2}}, nil, "e b:sni c d a"},
+		{"equal ratings keep the default order", map[string][2]int{"e": {6, 0}, "c": {6, 0}, "a": {6, 0}}, nil, "a b:sni c d e"},
+		{"a few results do not outrank many", map[string][2]int{"c": {4, 0}, "e": {10, 1}, "a": {5, 5}}, nil, "e b:sni c d a"},
+		{"near ratings keep the previous order", map[string][2]int{"a": {20, 10}, "c": {21, 10}, "e": {20, 9}}, []string{"c", "a", "e"}, "c b:sni a d e"},
+		{"a clear lead moves ahead", map[string][2]int{"a": {10, 10}, "c": {18, 2}}, []string{"a", "c"}, "c b:sni a d e"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetKnownStrategies()
@@ -70,13 +75,36 @@ func TestOrderByRating(t *testing.T) {
 			for n, c := range tc.data {
 				record("", "net", n, c[0], c[1], now)
 			}
-			if got := ratingNames(orderByRating("", "net", list, now)); got != tc.want {
+			if got := ratingNames(orderByRating("", "net", list, tc.prev, now)); got != tc.want {
 				t.Errorf("order %q, want %q", got, tc.want)
 			}
-			if got := ratingNames(orderByRating("", "other", list, now)); got != "a b:sni c d e" {
+			if got := ratingNames(orderByRating("", "other", list, tc.prev, now)); got != "a b:sni c d e" {
 				t.Errorf("another network is affected: %q", got)
 			}
 		})
+	}
+}
+
+func TestOrderMarginIsBounded(t *testing.T) {
+	resetKnownStrategies()
+	defer resetKnownStrategies()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	list := ratingList("a", "b")
+	// 11/22 = 0.50 against 17/32 = 0.53: closer than the margin.
+	record("", "n", "a", 10, 10, now)
+	record("", "n", "b", 16, 14, now)
+	if got := ratingNames(orderByRating("", "n", list, nil, now)); got != "a b" {
+		t.Errorf("inside the margin: %q", got)
+	}
+	// 0.50 against 0.60 (21/32 with 20 ok, 10 fail): beyond it.
+	record("", "n", "b", 5, 0, now)
+	if got := ratingNames(orderByRating("", "n", list, nil, now)); got != "b a" {
+		t.Errorf("beyond the margin: %q", got)
+	}
+	// And not back again for a small change.
+	record("", "n", "a", 2, 0, now)
+	if got := ratingNames(orderByRating("", "n", list, []string{"b", "a"}, now)); got != "b a" {
+		t.Errorf("flipped back: %q", got)
 	}
 }
 
@@ -170,7 +198,7 @@ func TestRatingPersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	now := time.Now()
 	record(path, "net1", "tlsfrag:1", 4, 1, now)
-	record(path, "net1", "split:2", 0, 3, now)
+	record(path, "net1", "split:2", 0, 6, now)
 	record(path, "net2", "tlsfrag:1", 1, 0, now)
 	rememberStrategy(Config{StateFile: path}, "split:2")
 	flushKnownState(path)
@@ -180,7 +208,7 @@ func TestRatingPersists(t *testing.T) {
 	}
 	resetKnownStrategies()
 	list := ratingList("split:2", "tlsfrag:1")
-	if got := ratingNames(orderByRating(path, "net1", list, now)); got != "tlsfrag:1 split:2" {
+	if got := ratingNames(orderByRating(path, "net1", list, nil, now)); got != "tlsfrag:1 split:2" {
 		t.Errorf("after a reload: %q", got)
 	}
 	knownStrategies.Lock()
@@ -306,7 +334,7 @@ func TestStrategyOrderUsesRatingAndLogsChanges(t *testing.T) {
 		t.Fatalf("default: %q, log %q", first, logText(tun))
 	}
 	record("", tun.ratingNetwork(), "c", 5, 0, now)
-	record("", tun.ratingNetwork(), "a", 0, 3, now)
+	record("", tun.ratingNetwork(), "a", 0, 5, now)
 	for range 3 {
 		tun.mu.Lock()
 		got := ratingNames(tun.siteStrategiesLocked())
@@ -315,8 +343,45 @@ func TestStrategyOrderUsesRatingAndLogsChanges(t *testing.T) {
 			t.Fatalf("order %q", got)
 		}
 	}
-	if n := strings.Count(logText(tun), "smart order: c 0.86, b 0.50, a 0.20"); n != 1 {
+	if n := strings.Count(logText(tun), "smart order: c 0.86, b 0.50, a 0.14"); n != 1 {
 		t.Errorf("order line logged %d times: %q", n, logText(tun))
+	}
+	// A change of first place inside the minute is held back, then logged.
+	record("", tun.ratingNetwork(), "a", 30, 0, now)
+	record("", tun.ratingNetwork(), "c", 0, 30, now)
+	tun.mu.Lock()
+	got := ratingNames(tun.siteStrategiesLocked())
+	tun.mu.Unlock()
+	if got != "a b c" || strings.Count(logText(tun), "smart order") != 1 {
+		t.Errorf("inside the minute: %q, log %q", got, logText(tun))
+	}
+	now = now.Add(61 * time.Second)
+	record("", tun.ratingNetwork(), "b", 1, 0, now) // any change makes a new pass
+	tun.mu.Lock()
+	tun.siteStrategiesLocked()
+	tun.mu.Unlock()
+	if strings.Count(logText(tun), "smart order") != 2 || !strings.Contains(logText(tun), "smart order: a 0.") {
+		t.Errorf("after the minute: %q", logText(tun))
+	}
+	// A change that keeps the first place is not logged.
+	now = now.Add(2 * time.Minute)
+	record("", tun.ratingNetwork(), "b", 0, 5, now)
+	tun.mu.Lock()
+	got = ratingNames(tun.siteStrategiesLocked())
+	tun.mu.Unlock()
+	if got != "a b c" || strings.Count(logText(tun), "smart order") != 2 {
+		t.Errorf("second place: %q, log %q", got, logText(tun))
+	}
+	tun.mu.Lock()
+	tun.ordered, tun.orderVer = nil, 0
+	tun.mu.Unlock()
+	record("", tun.ratingNetwork(), "a", 0, 80, now)
+	record("", tun.ratingNetwork(), "c", 100, 0, now)
+	tun.mu.Lock()
+	tun.siteStrategiesLocked()
+	tun.mu.Unlock()
+	if strings.Count(logText(tun), "smart order") != 3 {
+		t.Errorf("a new first place after the minute: %q", logText(tun))
 	}
 	// A site's own fresh winner and bad marks still come first.
 	entry := &siteEntry{name: "one.example"}
@@ -329,12 +394,13 @@ func TestStrategyOrderUsesRatingAndLogsChanges(t *testing.T) {
 	tun.mu.Lock()
 	list := tun.siteStrategiesLocked()
 	tun.mu.Unlock()
-	if s, _ := tun.pickSiteStrategy(entry, list, now); s.name != "b" {
+	if s, _ := tun.pickSiteStrategy(entry, list, now); s.name != list[1].name {
 		t.Errorf("own bad mark: %q", s.name)
 	}
 	// The app search skips the name-cutting strategies, in rating order.
 	tun.strategies = ratingList("x:sni", "y", "z")
-	record("", tun.ratingNetwork(), "z", 3, 0, now)
+	record("", tun.ratingNetwork(), "z", 6, 0, now)
+	record("", tun.ratingNetwork(), "y", 0, 6, now)
 	if got := ratingNames(tun.appOrder()); got != "z y" {
 		t.Errorf("app order %q", got)
 	}

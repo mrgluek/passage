@@ -245,26 +245,55 @@ func mergeBucketLocked(network, name string, x ratingBucket, day int32) {
 	strats[name] = append(b, x)
 }
 
-// orderByRating returns list sorted by rating on network, best first. Ties
-// and strategies with no data keep their place in list.
-func orderByRating(path, network string, list []strategy, now time.Time) []strategy {
+// Ordering rule. Only strategies with at least ratingMinResults results
+// (successes + failures) on this network in the last 7 days take part; all
+// others stay exactly where they are in list. The participants are put in
+// rating order (best first) and fill, in that order, the slots the
+// participants have in list. To keep the order from flipping on small
+// differences, the participants start in their previous relative order (prev,
+// the last order returned; list order when there is none) and a participant
+// moves ahead of its neighbour only when its rating is higher by at least
+// ratingMargin; this repeats until no neighbours swap.
+const (
+	ratingMinResults = 5
+	ratingMargin     = 0.05
+)
+
+func orderByRating(path, network string, list []strategy, prev []string, now time.Time) []strategy {
 	knownStrategies.Lock()
 	loadKnownLocked(path)
 	day := ratingDayOf(now)
 	strats := knownStrategies.ratings[network]
 	rates := make([]float64, len(list))
+	var rated []int // indices into list, in list order
 	for i, s := range list {
-		rates[i] = rateBuckets(s.name, strats[s.name], day).Rating
+		r := rateBuckets(s.name, strats[s.name], day)
+		rates[i] = r.Rating
+		if r.OK+r.Fail >= ratingMinResults {
+			rated = append(rated, i)
+		}
 	}
 	knownStrategies.Unlock()
-	idx := make([]int, len(list))
-	for i := range idx {
-		idx[i] = i
+	slots := slices.Clone(rated)
+	at := func(i int) int {
+		if j := slices.Index(prev, list[i].name); j >= 0 {
+			return j
+		}
+		return len(prev) + i
 	}
-	sort.SliceStable(idx, func(a, b int) bool { return rates[idx[a]] > rates[idx[b]] })
-	out := make([]strategy, len(list))
-	for i, j := range idx {
-		out[i] = list[j]
+	sort.SliceStable(rated, func(a, b int) bool { return at(rated[a]) < at(rated[b]) })
+	for changed := true; changed; {
+		changed = false
+		for k := 1; k < len(rated); k++ {
+			if rates[rated[k]]-rates[rated[k-1]] >= ratingMargin-1e-9 {
+				rated[k], rated[k-1] = rated[k-1], rated[k]
+				changed = true
+			}
+		}
+	}
+	out := slices.Clone(list)
+	for k, slot := range slots {
+		out[slot] = list[rated[k]]
 	}
 	return out
 }
@@ -286,21 +315,23 @@ func (t *Tunnel) orderedStrategiesLocked(now time.Time) []strategy {
 			return t.ordered
 		}
 	}
-	out := orderByRating(t.cfg.StateFile, t.ratingNetwork(), t.strategies, now)
+	var prev []string
+	for _, x := range t.ordered {
+		prev = append(prev, x.name)
+	}
+	out := orderByRating(t.cfg.StateFile, t.ratingNetwork(), t.strategies, prev, now)
 	t.orderSrc = t.orderSrc[:0]
 	for _, s := range t.strategies {
 		t.orderSrc = append(t.orderSrc, s.name)
 	}
 	t.ordered, t.orderVer, t.orderDay = out, ver, day
-	if t.orderLogged == nil {
-		t.orderLogged = slices.Clone(t.orderSrc)
+	// The line is for a change of the first place, at most once a minute;
+	// a change held back is logged by a later pass.
+	if t.orderFirst == "" {
+		t.orderFirst = t.strategies[0].name
 	}
-	names := make([]string, len(out))
-	for i, s := range out {
-		names[i] = s.name
-	}
-	if !slices.Equal(names, t.orderLogged) {
-		t.orderLogged = names
+	if out[0].name != t.orderFirst && (t.orderLogAt.IsZero() || now.Sub(t.orderLogAt) >= time.Minute) {
+		t.orderFirst, t.orderLogAt = out[0].name, now
 		t.log.add("smart order: %s", t.orderText(out, now))
 	}
 	return out

@@ -248,15 +248,16 @@ type Tunnel struct {
 	strategies []strategy
 	// ordered is strategies in rating order for this network, cached by
 	// the rating version and day; guarded by mu.
-	ordered     []strategy
-	orderSrc    []string
-	orderLogged []string
-	orderVer    uint64
-	orderDay    int32
-	ratingOnce  sync.Once
-	ratingKey   string
-	smartProbe  func(ctx context.Context, dial dialFunc, hostport, sni string) error // nil: probeTLSVia
-	probeTLS    func(ctx context.Context, hostport, sni string) error
+	ordered    []strategy
+	orderSrc   []string
+	orderFirst string
+	orderLogAt time.Time
+	orderVer   uint64
+	orderDay   int32
+	ratingOnce sync.Once
+	ratingKey  string
+	smartProbe func(ctx context.Context, dial dialFunc, hostport, sni string) error // nil: probeTLSVia
+	probeTLS   func(ctx context.Context, hostport, sni string) error
 	// probeTunnel is probeTLS through the tunnel. established reports a live
 	// soar session: only then does a relay failing through the tunnel prove
 	// the relay is down (see confirmViaTunnel).
