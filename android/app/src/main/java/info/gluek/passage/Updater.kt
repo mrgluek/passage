@@ -203,8 +203,10 @@ object Updater {
         if (file != null && out.optString("version").isNotEmpty() && (out.getString("version") != offer.version || file.getString("sha256") != offer.sha256)) {
             val fresh = Offer(out.getString("version"), file.getString("name"), file.getLong("size"), file.getString("sha256"))
             val moved = File(dir, fresh.name)
-            moved.delete()
-            check(dest.renameTo(moved)) { "Invalid update file" }
+            if (moved != dest) { // same name, new hash: the file is already in place
+                moved.delete()
+                check(dest.renameTo(moved)) { "Invalid update file" }
+            }
             this.offer = fresh
             Settings(context).availableVersion = fresh.version
             check(whileVerifying { verified(moved, fresh) }) { "Invalid update file" }
