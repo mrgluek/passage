@@ -179,7 +179,7 @@ class MainActivity : ThemedActivity() {
     private fun buildUi(): View {
         val col = Ui.column(this)
         routesNotice = Ui.hint(this, "")
-        routesNoticeBox = Ui.bubble(this, routesNotice) { settings.routesNotice = ""; refresh() }.apply {
+        routesNoticeBox = Ui.bubble(this, routesNotice) { settings.routesNotice = ""; settings.routesCorruptNotice = false; refresh() }.apply {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@MainActivity, 12) }
         }
@@ -560,8 +560,10 @@ class MainActivity : ThemedActivity() {
         subscriptionHint.visibility = if (HomeSetup.subscriptionHintVisible(settings.subscriptions.size)) View.VISIBLE else View.GONE
         manualBox.visibility = if (settings.mode == "auto") View.GONE else View.VISIBLE
         val notice = Subscriptions.decodeNotice(settings.routesNotice)?.takeUnless { it.stale(System.currentTimeMillis()) }
-        routesNoticeBox.visibility = if (notice == null) View.GONE else View.VISIBLE
-        if (notice != null) routesNotice.text = notice.clock()?.let {
+        val corrupt = settings.routesCorruptNotice
+        routesNoticeBox.visibility = if (notice == null && !corrupt) View.GONE else View.VISIBLE
+        if (corrupt) routesNotice.setText(R.string.routes_corrupt)
+        else if (notice != null) routesNotice.text = notice.clock()?.let {
             getString(R.string.sub_routes_timed, notice.added, notice.removed, it)
         } ?: getString(R.string.sub_routes_updated, notice.added, notice.removed)
         batteryCard.visibility = if (hasLink && active && !Ui.batteryExempt(this)) View.VISIBLE else View.GONE

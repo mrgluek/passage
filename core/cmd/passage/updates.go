@@ -19,7 +19,7 @@ import (
 
 type updateTransport interface {
 	Check(context.Context, string, string) (*update.Offer, error)
-	Download(context.Context, *update.Offer, string, func(int64, int64)) error
+	DownloadFresh(context.Context, *update.Offer, string, string, func(update.File) string, func(int64, int64)) (*update.Offer, error)
 }
 
 type desktopUpdate struct {
@@ -143,9 +143,9 @@ func (a *App) updateDetail(err error) string {
 	if errors.Is(err, tunnel.ErrDestinationRefused) && !update.IsManifestError(err) {
 		switch a.settings.Mode { // callers hold a.mu
 		case "", tunnel.ModeAuto, tunnel.ModeAlways, tunnel.ModeOff:
-			return a.t.f("update_refused_routes")
+			return a.t.F("update_refused_routes")
 		}
-		return a.t.f("update_refused")
+		return a.t.F("update_refused")
 	}
 	return err.Error()
 }
@@ -179,7 +179,7 @@ func (a *App) beginCheckLocked(now time.Time) {
 			a.updater.state = "cancelled"
 		case err != nil:
 			a.event("update check failed: %v", err)
-			a.updater.state, a.updater.err, a.updater.detail, a.updater.checkFailed = "error", a.t.f("update_check_failed"), a.updateDetail(err), true
+			a.updater.state, a.updater.err, a.updater.detail, a.updater.checkFailed = "error", a.t.F("update_check_failed"), a.updateDetail(err), true
 		default:
 			keep := offer != nil && a.updater.offer != nil && offer.Version == a.updater.offer.Version && offer.File == a.updater.offer.File
 			a.updater.offer = offer
@@ -222,13 +222,13 @@ func (a *App) downloadUpdate() error {
 	if err = os.MkdirAll(cache, 0700); err != nil {
 		return err
 	}
-	offer, client := a.updater.offer, a.updateClientLocked()
-	dest := filepath.Join(cache, offer.File.SHA256+".zip")
+	offer, client, target := a.updater.offer, a.updateClientLocked(), a.os.updateTarget()
+	dest := func(f update.File) string { return filepath.Join(cache, f.SHA256+".zip") }
 	ctx, cancel := context.WithCancel(context.Background())
 	a.updater.state, a.updater.err, a.updater.detail, a.updater.cancel, a.updater.checkFailed = "downloading", "", "", cancel, false
 	a.updater.done, a.updater.total = 0, offer.File.Size
 	go func() {
-		err := client.Download(ctx, offer, dest, func(done, total int64) {
+		got, err := client.DownloadFresh(ctx, offer, a.version, target, dest, func(done, total int64) {
 			a.mu.Lock()
 			a.updater.done, a.updater.total = done, total
 			a.mu.Unlock()
@@ -236,14 +236,20 @@ func (a *App) downloadUpdate() error {
 		cancel()
 		a.mu.Lock()
 		a.updater.cancel = nil
+		if got != nil && (got.Version != offer.Version || got.File != offer.File) {
+			a.event("update offer changed: %s", got.Version)
+			a.updater.offer = got
+			a.updater.archive = "" // the old archive belongs to the old offer
+			a.updater.total = got.File.Size
+		}
 		switch {
 		case errors.Is(err, context.Canceled):
 			a.updater.state = "cancelled"
 		case err != nil:
 			a.event("update download failed: %v", err)
-			a.updater.state, a.updater.err, a.updater.detail = "error", a.t.f("update_download_failed"), a.updateDetail(err)
+			a.updater.state, a.updater.err, a.updater.detail = "error", a.t.F("update_download_failed"), a.updateDetail(err)
 		default:
-			a.updater.state, a.updater.archive = "ready", dest
+			a.updater.state, a.updater.archive = "ready", dest(got.File)
 		}
 		a.mu.Unlock()
 		a.changed()

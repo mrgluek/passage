@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/tunnel"
 	"github.com/mrgluek/passage/core/update"
 )
@@ -66,7 +67,7 @@ func TestTrayHealthTitle(t *testing.T) {
 	} {
 		t.Run(tt.state+"/"+tt.reason, func(t *testing.T) {
 			h := tunnel.Health{State: tt.state, Reason: tt.reason}
-			if got := strings.TrimPrefix(captionTitle(table("en"), healthTitleKey(h)), "Passage: "); got != tt.title {
+			if got := strings.TrimPrefix(captionTitle(table("en"), statustext.HealthTitleKey(h)), "Passage: "); got != tt.title {
 				t.Fatalf("title = %q, want %q", got, tt.title)
 			}
 		})
@@ -206,7 +207,7 @@ func TestModeMigratesToRoutes(t *testing.T) {
 
 func TestOnlyTypeFollowsChosenRoute(t *testing.T) {
 	s := tunnel.Status{Mode: "route:b", Tunnels: []tunnel.RouteState{{ID: "a", Type: "iroh"}, {ID: "b", Type: "wss"}}}
-	if got := onlyType(s); got != "wss" {
+	if got := statustext.OnlyType(s); got != "wss" {
 		t.Fatal(got)
 	}
 }
@@ -237,7 +238,7 @@ func TestAppLinkFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, iniName)); err != nil {
 		t.Fatal("passage.ini not written:", err)
 	}
-	if a.hasLink() || a.linkView(false).Info != a.t.f("link_empty") {
+	if a.hasLink() || a.linkView(false).Info != a.t.F("link_empty") {
 		t.Fatal("link without a file")
 	}
 	if err := a.saveLink("bad"); err == nil {
@@ -309,7 +310,7 @@ func TestStrings(t *testing.T) {
 			t.Errorf("ru has %q, en does not", key)
 		}
 	}
-	if got := tr(table("ru")).f("status_open_conns", 2, 3); got != "Открытые соединения: напрямую 2, через туннель 3" {
+	if got := tr(table("ru")).F("status_open_conns", 2, 3); got != "Открытые соединения: напрямую 2, через туннель 3" {
 		t.Fatal(got)
 	}
 }
@@ -450,10 +451,10 @@ func TestSettingsEmptySections(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		t.Run(lang, func(t *testing.T) {
 			a := newApp(t.TempDir(), "test", "", lang, &fakePlatform{})
-			if got := a.linkView(false); len(got.Routes) != 0 || got.RoutesEmpty != a.t.f("saved_routes_empty") {
+			if got := a.linkView(false); len(got.Routes) != 0 || got.RoutesEmpty != a.t.F("saved_routes_empty") {
 				t.Fatalf("empty routes: %+v", got)
 			}
-			if got := a.view(); len(got.Subscriptions) != 0 || got.SubscriptionsEmpty != a.t.f("subscriptions_empty") || got.SubscriptionHint != a.t.f("sub_none_hint") || got.SubscriptionHint == "" {
+			if got := a.view(); len(got.Subscriptions) != 0 || got.SubscriptionsEmpty != a.t.F("subscriptions_empty") || got.SubscriptionHint != a.t.F("sub_none_hint") || got.SubscriptionHint == "" {
 				t.Fatalf("empty subscriptions: %+v", got)
 			}
 			a.linkCfg.Routes = []links.Route{{ID: "example", Type: "wss", Priority: 10}}
@@ -534,11 +535,11 @@ func TestLanguageSnapshotsDuringChanges(t *testing.T) {
 			}
 			v := payload.(map[string]any)
 			lang := v["lang"].(string)
-			if v["strings"].(tr).f("action_start") != tr(table(lang)).f("action_start") {
+			if v["strings"].(tr).F("action_start") != tr(table(lang)).F("action_start") {
 				t.Error("mixed language snapshot")
 			}
 			st := a.trayState()
-			if st.Text.f("action_start") != tr(table(st.Lang)).f("action_start") {
+			if st.Text.F("action_start") != tr(table(st.Lang)).F("action_start") {
 				t.Error("mixed tray language")
 			}
 		}

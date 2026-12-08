@@ -221,6 +221,7 @@
     <string name="sub_current">Уже обновлено</string>
     <string name="sub_failed">Не удалось обновить: %1$s</string>
     <string name="sub_routes_timed">Маршруты обновлены: +%1$d, −%2$d · %3$s</string>
+    <string name="routes_corrupt">Сохранённые настройки не удалось прочитать. Копия сохранена, приложение запущено без них.</string>
     <string name="sub_routes_updated">Маршруты обновлены: +%1$d, −%2$d</string>
     <string name="sub_error_network">Не удалось подключиться</string>
     <string name="sub_error_http">Ошибка по адресу подписки</string>
@@ -359,6 +360,15 @@
     <string name="whatsapp_check">Если WhatsApp пишет «Нет подключения», проверьте хост, оба порта и что TLS выключен.</string>
     <string name="whatsapp_ports_help">Эти два порта не требуют пароля, поэтому ими может пользоваться любое приложение на этом телефоне, но через них доступны только серверы WhatsApp.</string>
     <string name="whatsapp_ports_busy">Нет свободного порта; попробуйте позже</string>
+    <string name="browser_heading">Порт для браузеров с PAC</string>
+    <string name="browser_switch">Порт для браузеров с PAC (Firefox, IronFox)</string>
+    <string name="browser_help">Для браузера с автоматической настройкой прокси (PAC): укажите адрес PAC ниже в сетевых настройках браузера. Порт открывает только имена из списка сайтов, на портах 80 и 443, и отказывает всему остальному, поэтому он не для приложений. Приложения с паролем используют главный порт: он тоже применяет список сайтов. Этот порт не просит пароль, поэтому им может пользоваться любое приложение на этом телефоне.</string>
+    <string name="browser_copy">Скопировать адрес PAC</string>
+    <string name="browser_copied">Адрес скопирован</string>
+    <string name="browser_not_listening">Порт пока не открыт. Запустите прокси и проверьте список сайтов.</string>
+    <string name="status_browser">Порт PAC для браузеров 127.0.0.1:%1$d: сайтов в списке: %2$d, соединений: %3$d, последний ответ: %4$s</string>
+    <string name="status_browser_none">пока нет</string>
+    <string name="status_sites">Список сайтов (главный порт): сайтов: %1$d, соединений: %2$d, последний ответ: %3$s</string>
     <string name="whatsapp_no_ports">Нет свободных локальных портов. Попробуйте ещё раз.</string>
     <string name="channel_my">через мой маршрут</string>
     <string name="start_on_boot">Запускать после перезагрузки телефона</string>

@@ -186,21 +186,21 @@ func TestDesktopSubscriptionResults(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
 		before := tunnel.Subscription{Revision: 1}
-		if got := refreshResult(tr, before, tunnel.Subscription{Revision: 2}); got != tr.f("sub_updated") {
+		if got := refreshResult(tr, before, tunnel.Subscription{Revision: 2}); got != tr.F("sub_updated") {
 			t.Fatal(got)
 		}
 		for _, code := range []string{"", "unchanged"} {
-			if got := refreshResult(tr, before, tunnel.Subscription{Revision: 1, LastError: code}); got != tr.f("sub_current") {
+			if got := refreshResult(tr, before, tunnel.Subscription{Revision: 1, LastError: code}); got != tr.F("sub_current") {
 				t.Fatal(got)
 			}
 			a := newSubscriptionTestApp(t, lang)
 			a.linkCfg.Subscriptions = []tunnel.Subscription{{Name: "Example", Revision: 1, LastOK: time.Now().Unix(), LastError: code}}
-			if got := a.view().Subscriptions[0].Detail; !strings.Contains(got, tr.f("sub_just_now")) {
+			if got := a.view().Subscriptions[0].Detail; !strings.Contains(got, tr.F("sub_just_now")) {
 				t.Fatal(got)
 			}
 		}
 		for _, code := range []string{"network", "http", "size", "decrypt", "signature", "rollback", "collision", "required"} {
-			if got := refreshResult(tr, before, tunnel.Subscription{LastError: code}); got != tr.f("sub_failed", tr.f("sub_error_"+code)) {
+			if got := refreshResult(tr, before, tunnel.Subscription{LastError: code}); got != tr.F("sub_failed", tr.F("sub_error_"+code)) {
 				t.Fatal(got)
 			}
 		}
@@ -285,7 +285,7 @@ func TestClosedSubscriptionRow(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		a := &App{t: tr(table(lang)), linkCfg: tunnel.Config{Subscriptions: []tunnel.Subscription{{ID: "example", Name: "Example", Closed: true, Revision: 2, LastError: "network", LastOK: 1}}}, subscriptionRefreshing: true, subscriptionResults: map[string]string{"example": "old result"}}
 		rows := a.subscriptionRowsLocked()
-		if len(rows) != 1 || !rows[0].Closed || rows[0].Detail != a.t.f("sub_closed") || rows[0].Busy || rows[0].Result != "" {
+		if len(rows) != 1 || !rows[0].Closed || rows[0].Detail != a.t.F("sub_closed") || rows[0].Busy || rows[0].Result != "" {
 			t.Fatal(rows)
 		}
 	}
@@ -301,10 +301,10 @@ func TestRoutesNoticeTimeAndLegacy(t *testing.T) {
 	}
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
-		if got := noticeText(tr, value, stamp.Add(time.Hour)); got != tr.f("sub_routes_timed", 1, 1, "07:05") {
+		if got := noticeText(tr, value, stamp.Add(time.Hour)); got != tr.F("sub_routes_timed", 1, 1, "07:05") {
 			t.Fatal(got)
 		}
-		if got := noticeText(tr, "1,2", stamp); got != tr.f("sub_routes_updated", 1, 2) {
+		if got := noticeText(tr, "1,2", stamp); got != tr.F("sub_routes_updated", 1, 2) {
 			t.Fatal(got)
 		}
 		if got := noticeText(tr, value, stamp.Add(25*time.Hour)); got != "" {
@@ -490,11 +490,11 @@ func TestFreshNetworkFailureIsNotShownAsAProblem(t *testing.T) {
 		sub := tunnel.Subscription{ID: "example", Name: "Example", Revision: 2, LastError: "network", LastOK: now - 3*3600}
 		a := &App{t: tr(table(lang)), linkCfg: tunnel.Config{Subscriptions: []tunnel.Subscription{sub}}}
 		detail := a.subscriptionRowsLocked()[0].Detail
-		if strings.Contains(detail, a.t.f("sub_error_network")) || !strings.Contains(detail, a.t.f("sub_check_failed")) || !strings.Contains(detail, a.t.f("sub_hours", 3)) {
+		if strings.Contains(detail, a.t.F("sub_error_network")) || !strings.Contains(detail, a.t.F("sub_check_failed")) || !strings.Contains(detail, a.t.F("sub_hours", 3)) {
 			t.Fatal(detail)
 		}
 		a.linkCfg.Subscriptions[0].LastOK = now - 30*3600
-		if detail = a.subscriptionRowsLocked()[0].Detail; !strings.Contains(detail, a.t.f("sub_error_network")) {
+		if detail = a.subscriptionRowsLocked()[0].Detail; !strings.Contains(detail, a.t.F("sub_error_network")) {
 			t.Fatal(detail)
 		}
 	}
@@ -538,7 +538,7 @@ func TestSubscriptionRowSaysRoutesAreShared(t *testing.T) {
 		a := &App{t: tr(table(lang)), linkCfg: cfg}
 		rows := a.subscriptionRowsLocked()
 		want := a.sharedText(2)
-		if !strings.Contains(rows[1].Detail, want) || strings.Contains(rows[1].Detail, a.t.f("sub_error_collision")) || strings.Contains(rows[0].Detail, want) {
+		if !strings.Contains(rows[1].Detail, want) || strings.Contains(rows[1].Detail, a.t.F("sub_error_collision")) || strings.Contains(rows[0].Detail, want) {
 			t.Fatal(lang, rows)
 		}
 	}
@@ -595,7 +595,7 @@ func TestDesktopShareKeepsInviteAndHidesItFromView(t *testing.T) {
 		if rows := c.subscriptionRowsLocked(); rows[0].CanShare {
 			t.Fatal("legacy row can share")
 		}
-		if _, err := c.shareSubscription(id); err == nil || err.Error() != c.t.f("sub_share_relink") {
+		if _, err := c.shareSubscription(id); err == nil || err.Error() != c.t.F("sub_share_relink") {
 			t.Fatal(lang, err)
 		}
 	}

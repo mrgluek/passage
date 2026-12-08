@@ -341,6 +341,11 @@ class SettingsActivity : ThemedActivity() {
             addView(WhatsAppUi.controls(this@SettingsActivity, settings, false) {})
         })
 
+        col.addView(Ui.card(this).apply {
+            addView(Ui.heading(this@SettingsActivity, getString(R.string.browser_heading)))
+            addView(BrowserPortUi.controls(this@SettingsActivity, settings))
+        })
+
         val themeCard = Ui.card(this)
         col.addView(themeCard)
         themeCard.addView(Ui.heading(this, getString(R.string.theme_label)).apply { setPadding(0, 0, 0, Ui.dp(this@SettingsActivity, 8)) })

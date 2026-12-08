@@ -176,6 +176,11 @@ type siteEntry struct {
 	// entries, so what failed for one host does not decide for the others.
 	hosts map[string]*siteEntry
 	used  time.Time // the last connection of a child, for eviction
+
+	parent *siteEntry // a child's listed entry
+	// kin is the route that last carried this entry or one of its children;
+	// a new child starts from it while it is fresh. RAM only.
+	kin siteWin
 }
 
 const (
@@ -216,7 +221,10 @@ func (e *siteEntry) forHost(host string, now time.Time) *siteEntry {
 			delete(e.hosts, oldest)
 		}
 	}
-	k := &siteEntry{name: e.name, num: e.num, group: e.group, tunnel: e.tunnel, only: e.only, used: now}
+	k := &siteEntry{name: e.name, num: e.num, group: e.group, tunnel: e.tunnel, only: e.only, used: now, parent: e}
+	if now.Before(e.kin.until) {
+		k.win = e.kin // a new host of a listed domain tries what worked for its kin first
+	}
 	e.hosts[host] = k
 	return k
 }
@@ -274,7 +282,16 @@ func (e *siteEntry) remember(r Route, exit string, now time.Time, strategy ...st
 	if len(strategy) > 0 {
 		e.win.strategy = strategy[0]
 	}
+	win, parent := e.win, e.parent
+	if parent == nil {
+		e.kin = win
+	}
 	e.mu.Unlock()
+	if parent != nil {
+		parent.mu.Lock()
+		parent.kin = win
+		parent.mu.Unlock()
+	}
 }
 
 func (e *siteEntry) strategyBadUntil(name string) time.Time {
@@ -362,7 +379,7 @@ func (s *siteSet) resetMemory() {
 	}
 	for _, e := range s.entries {
 		e.mu.Lock()
-		e.win, e.bad, e.badStrategy, e.tunnelOnly, e.lastStall = siteWin{}, [numRoutes]time.Time{}, nil, time.Time{}, time.Time{}
+		e.win, e.kin, e.bad, e.badStrategy, e.tunnelOnly, e.lastStall = siteWin{}, siteWin{}, [numRoutes]time.Time{}, nil, time.Time{}, time.Time{}
 		e.hosts = nil
 		e.mu.Unlock()
 	}

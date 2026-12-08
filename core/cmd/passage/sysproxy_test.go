@@ -320,7 +320,7 @@ func TestBrowserSectionOnlyWithSitesAndNoListenerWithout(t *testing.T) {
 	if !strings.HasPrefix(cfg.BrowserListen, "127.0.0.1:") {
 		t.Fatalf("%q", cfg.BrowserListen)
 	}
-	if strings.Contains(a.t.f("browser_text")+a.t.f("browser_system_help"), "example.org") {
+	if strings.Contains(a.t.F("browser_text")+a.t.F("browser_system_help"), "example.org") {
 		t.Fatal("site names in strings")
 	}
 }
@@ -359,7 +359,7 @@ func TestBrowserStringsInBothLanguages(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
 		for _, k := range []string{"browser_title", "browser_text_system", "browser_text_manual", "browser_manual_system", "browser_manual_only", "tab_browser", "h_browser_done", "h_step_connected", "browser_pac", "browser_sites", "browser_system", "browser_system_help", "browser_wsl", "browser_refuse_pac", "browser_refuse_manual", "browser_refuse_policy"} {
-			if tr.f(k) == "" || tr.f(k) == k {
+			if tr.F(k) == "" || tr.F(k) == k {
 				t.Errorf("%s %s missing", lang, k)
 			}
 		}
@@ -487,13 +487,13 @@ func TestHomeTabsRule(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
 		for _, k := range append(slices.Clone(with), "tab_other", "other_app_toggle") {
-			if tr.f(k) == "" || tr.f(k) == k {
+			if tr.F(k) == "" || tr.F(k) == k {
 				t.Errorf("%s: no text for %s", lang, k)
 			}
 		}
 		for _, k := range []string{"h_step_app", "h_waiting", "h_reason_wait", "h_reason_ok", "h_reason_off", "h_step_app_done", "autostart_offer_text"} {
-			if strings.Contains(strings.ToLower(tr.f(k)), "мессенджер") || strings.Contains(strings.ToLower(tr.f(k)), "chat app") {
-				t.Errorf("%s %s still names messengers: %s", lang, k, tr.f(k))
+			if strings.Contains(strings.ToLower(tr.F(k)), "мессенджер") || strings.Contains(strings.ToLower(tr.F(k)), "chat app") {
+				t.Errorf("%s %s still names messengers: %s", lang, k, tr.F(k))
 			}
 		}
 	}
@@ -530,12 +530,12 @@ func TestRefusalTextsPointDownToTheAddress(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		tr := tr(table(lang))
 		for _, k := range []string{"browser_refuse_pac", "browser_refuse_manual", "browser_refuse_policy"} {
-			if s := tr.f(k, "x"); strings.Contains(s, "above") || strings.Contains(s, "выше") {
+			if s := tr.F(k, "x"); strings.Contains(s, "above") || strings.Contains(s, "выше") {
 				t.Errorf("%s %s: %q", lang, k, s)
 			}
 		}
 	}
-	if s := tr(table("ru")).f("h_browser_done"); strings.HasPrefix(s, "Я ") {
+	if s := tr(table("ru")).F("h_browser_done"); strings.HasPrefix(s, "Я ") {
 		t.Errorf("gendered: %q", s)
 	}
 }

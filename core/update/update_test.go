@@ -525,3 +525,145 @@ func TestTrustedKeys(t *testing.T) {
 		}
 	}
 }
+
+// moving is a server whose release can change while clients hold an offer.
+type moving struct {
+	t        *testing.T
+	private  ed25519.PrivateKey
+	public   ed25519.PublicKey
+	manifest atomic.Value // []byte
+	files    atomic.Value // map[string][]byte
+	hits     atomic.Int32
+	url      string
+}
+
+func newMoving(t *testing.T) *moving {
+	t.Helper()
+	m := &moving{t: t}
+	var err error
+	if m.public, m.private, err = ed25519.GenerateKey(nil); err != nil {
+		t.Fatal(err)
+	}
+	m.files.Store(map[string][]byte{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/update.json", func(w http.ResponseWriter, _ *http.Request) {
+		m.hits.Add(1)
+		w.Write(m.manifest.Load().([]byte))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
+		name := strings.TrimPrefix(req.URL.Path, "/")
+		content, ok := m.files.Load().(map[string][]byte)[name]
+		if !ok {
+			http.NotFound(w, req)
+			return
+		}
+		http.ServeContent(w, req, name, time.Time{}, bytes.NewReader(content))
+	})
+	s := httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	m.url = s.URL
+	return m
+}
+
+// publish serves version with its file and returns the offer; only the files
+// named in keep stay from before.
+func (m *moving) publish(version string, content []byte, keep ...string) *Offer {
+	m.t.Helper()
+	sum := sha256.Sum256(content)
+	name := "app-" + version + ".apk"
+	file := File{Name: name, Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}
+	body, err := Sign(Manifest{Version: version, Files: map[string]File{"arm64": file}}, m.private)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	old := m.files.Load().(map[string][]byte)
+	files := map[string][]byte{name: content}
+	for _, k := range keep {
+		files[k] = old[k]
+	}
+	m.files.Store(files)
+	m.manifest.Store(body)
+	return &Offer{Version: version, File: file, Sources: []string{m.url}}
+}
+
+func (m *moving) client() *Client {
+	return &Client{Keys: []ed25519.PublicKey{m.public}, Sources: []string{m.url}}
+}
+
+func destIn(dir string) func(File) string {
+	return func(f File) string { return filepath.Join(dir, f.SHA256+".apk") }
+}
+
+func TestDownloadFreshReplacesStaleOffer(t *testing.T) {
+	m := newMoving(t)
+	stale := m.publish("0.9.14", bytes.Repeat([]byte("a"), 3000))
+	c := m.client()
+	offer, err := c.Check(context.Background(), "0.9.10", "arm64")
+	if err != nil || offer == nil || offer.Version != "0.9.14" {
+		t.Fatal(offer, err)
+	}
+	fresh := m.publish("0.9.15", bytes.Repeat([]byte("b"), 4000)) // 0.9.14's file is gone
+	dir := t.TempDir()
+	if err := c.Download(context.Background(), stale, destIn(dir)(stale.File), nil); err == nil || !isGone(err) {
+		t.Fatalf("plain download of the stale offer: %v", err)
+	}
+	got, err := c.DownloadFresh(context.Background(), offer, "0.9.10", "arm64", destIn(dir), nil)
+	if err != nil || got.Version != "0.9.15" || got.File != fresh.File {
+		t.Fatal(got, err)
+	}
+	if b, err := os.ReadFile(destIn(dir)(fresh.File)); err != nil || len(b) != 4000 {
+		t.Fatal(len(b), err)
+	}
+}
+
+func TestDownloadFreshRechecksAfterNotFound(t *testing.T) {
+	m := newMoving(t)
+	old := m.publish("0.9.14", bytes.Repeat([]byte("a"), 3000))
+	c := m.client()
+	var once atomic.Bool
+	// Pre-check sees 0.9.14, the switch happens when the file is requested.
+	c.Dials = func() []Dial {
+		return []Dial{func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if m.hits.Load() >= 1 && !once.Swap(true) {
+				m.publish("0.9.15", bytes.Repeat([]byte("b"), 4000))
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}}
+	}
+	dir := t.TempDir()
+	got, err := c.DownloadFresh(context.Background(), old, "0.9.10", "arm64", destIn(dir), nil)
+	if err != nil || got.Version != "0.9.15" {
+		t.Fatal(got, err)
+	}
+	if hits := m.hits.Load(); hits != 2 {
+		t.Fatalf("%d manifest requests, want a pre-check and one re-check", hits)
+	}
+}
+
+func TestDownloadFreshStopsAfterOneRecheck(t *testing.T) {
+	m := newMoving(t)
+	offer := m.publish("0.9.14", bytes.Repeat([]byte("a"), 3000))
+	m.files.Store(map[string][]byte{}) // the manifest stays, the file is never there
+	c := m.client()
+	got, err := c.DownloadFresh(context.Background(), offer, "0.9.10", "arm64", destIn(t.TempDir()), nil)
+	if err == nil || !isGone(err) || got.Version != "0.9.14" {
+		t.Fatal(got, err)
+	}
+	if hits := m.hits.Load(); hits != 2 {
+		t.Fatalf("%d manifest requests, want 2 (pre-check and one re-check)", hits)
+	}
+}
+
+func TestDownloadFreshKeepsOfferWhenCheckFails(t *testing.T) {
+	m := newMoving(t)
+	content := bytes.Repeat([]byte("a"), 2000)
+	offer := m.publish("0.9.14", content)
+	c := m.client()
+	c.Sources = []string{m.url, "http://127.0.0.1:1"}
+	offer.Sources = []string{m.url}
+	m.manifest.Store([]byte("garbage")) // every manifest is unusable; the file is there
+	got, err := c.DownloadFresh(context.Background(), offer, "0.9.10", "arm64", destIn(t.TempDir()), nil)
+	if err != nil || got.Version != "0.9.14" {
+		t.Fatal(got, err)
+	}
+}

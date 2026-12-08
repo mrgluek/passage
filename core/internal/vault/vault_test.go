@@ -338,3 +338,59 @@ func TestMigrateLeftoverCopyIsNotAFailure(t *testing.T) {
 		t.Fatal("key not in the store in use")
 	}
 }
+
+func TestResetNeverReplacesAnEarlierLostFile(t *testing.T) {
+	_, dir := newTest(t)
+	lost := filepath.Join(dir, "subscription.bin.lost")
+	var firstSealed []byte
+	for i := 0; i < 6; i++ {
+		v := New(dir, PortableIn(dir))
+		if err := v.Write("subscription.bin", []byte{byte('a' + i)}); err != nil {
+			t.Fatal(err)
+		}
+		blob, _ := os.ReadFile(filepath.Join(dir, "subscription.bin"))
+		if i == 0 {
+			firstSealed = blob
+		}
+		os.Remove(filepath.Join(dir, PortableName)) // key lost
+		fresh := New(dir, PortableIn(dir))
+		kept, err := fresh.ResetKept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(kept["subscription.bin"]); !bytes.Equal(got, blob) {
+			t.Fatalf("round %d: kept copy differs", i)
+		}
+	}
+	if got, _ := os.ReadFile(lost); !bytes.Equal(got, firstSealed) {
+		t.Fatal("first .lost was replaced")
+	}
+	m, _ := filepath.Glob(lost + "-*")
+	if len(m) != KeptCopies {
+		t.Fatalf("%d extra copies, want %d", len(m), KeptCopies)
+	}
+}
+
+// Glob characters in the directory name must not change which files match.
+func TestPruneCopiesWithGlobCharactersInPath(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "st[1]")
+	sibling := filepath.Join(root, "st1")
+	for _, d := range []string{dir, sibling} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{"a", "b", "c"} {
+		os.WriteFile(filepath.Join(dir, "x.lost-"+n), nil, 0o600)
+		os.WriteFile(filepath.Join(sibling, "x.lost-"+n), nil, 0o600)
+	}
+	PruneCopies(filepath.Join(dir, "x.lost-"), 1)
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 || left[0].Name() != "x.lost-c" {
+		t.Errorf("state dir has %v", left)
+	}
+	if other, _ := os.ReadDir(sibling); len(other) != 3 {
+		t.Errorf("sibling directory was touched: %v", other)
+	}
+}

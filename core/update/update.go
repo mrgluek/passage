@@ -45,6 +45,8 @@ func IsManifestError(err error) bool {
 // way that timed out after it.
 func moreInformative(last, err error) error {
 	switch {
+	case isGone(last) && !isGone(err) && !IsManifestError(err):
+		return last
 	case IsManifestError(err):
 		return err
 	case last != nil && IsManifestError(last):
@@ -53,6 +55,20 @@ func moreInformative(last, err error) error {
 		return last
 	}
 	return err
+}
+
+// statusError is a file request the server refused with an HTTP status.
+type statusError struct {
+	address, status string
+	code            int
+}
+
+func (e *statusError) Error() string { return e.address + ": " + e.status }
+
+// isGone reports whether err says the file is not on the server any more.
+func isGone(err error) bool {
+	var s *statusError
+	return errors.As(err, &s) && (s.code == http.StatusNotFound || s.code == http.StatusGone)
 }
 
 // Set by the release build.
@@ -460,6 +476,44 @@ func (c *Client) Download(ctx context.Context, offer *Offer, dest string, progre
 	return os.Rename(part, dest)
 }
 
+// recheckTimeout bounds a re-check that runs before or during a download.
+const recheckTimeout = 30 * time.Second
+
+// refresh asks the manifests again and returns the release to download: the
+// newest one, or offer when the check fails or finds nothing newer than
+// current. A changed file drops the partial download at its destination.
+func (c *Client) refresh(ctx context.Context, offer *Offer, current, target string, dest func(File) string) *Offer {
+	ctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+	defer cancel()
+	fresh, err := c.Check(ctx, current, target)
+	if err != nil || fresh == nil {
+		return offer
+	}
+	if fresh.File != offer.File {
+		os.Remove(dest(fresh.File) + ".part")
+	}
+	return fresh
+}
+
+// DownloadFresh is Download for an offer that may be stale: the manifests are
+// checked again first, since the offered file may be gone by the time the user
+// asks, and when the file is still reported gone (404 or 410) they are checked
+// once more. Each download attempt re-checks at most twice. It returns the
+// offer it downloaded or last tried, which differs from offer when a newer
+// release came out. dest gives the path for a file.
+func (c *Client) DownloadFresh(ctx context.Context, offer *Offer, current, target string, dest func(File) string, progress func(done, total int64)) (*Offer, error) {
+	used := c.refresh(ctx, offer, current, target, dest)
+	err := c.Download(ctx, used, dest(used.File), progress)
+	if err == nil || !isGone(err) || ctx.Err() != nil {
+		return used, err
+	}
+	fresh := c.refresh(ctx, used, current, target, dest)
+	if fresh.Version == used.Version && fresh.File == used.File {
+		return used, err
+	}
+	return fresh, c.Download(ctx, fresh, dest(fresh.File), progress)
+}
+
 var errMismatch = errors.New("downloaded file does not match the manifest")
 
 func verify(f *os.File, want File) error {
@@ -552,7 +606,7 @@ func fetchChunk(ctx context.Context, dial Dial, address string, f *os.File, offs
 			return 0, err
 		}
 	default:
-		return 0, fmt.Errorf("%s: %s", address, resp.Status)
+		return 0, &statusError{address, resp.Status, resp.StatusCode}
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return 0, err

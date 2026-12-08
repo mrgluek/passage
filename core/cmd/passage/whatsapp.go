@@ -88,7 +88,7 @@ func (a *App) ensureWhatsAppPortsLocked() {
 	a.whatsappPortsTried = true
 	previous := a.settings
 	if err := a.settings.ensureWhatsAppPorts(localPortBindable); err != nil {
-		a.whatsappError = a.t.f("whatsapp_ports_busy")
+		a.whatsappError = a.t.F("whatsapp_ports_busy")
 		a.settings.WhatsApp = false
 	} else {
 		a.whatsappError = ""
@@ -127,17 +127,17 @@ type whatsappStatus struct {
 func formatWhatsAppStatus(t tr, forwards []tunnel.ForwardStatus) whatsappStatus {
 	var result whatsappStatus
 	for _, kind := range []string{"chat", "media"} {
-		label, text := t.f("whatsapp_"+kind), t.f("whatsapp_waiting")
+		label, text := t.F("whatsapp_"+kind), t.F("whatsapp_waiting")
 		for _, f := range forwards {
 			if f.Name != "whatsapp-"+kind {
 				continue
 			}
 			if f.LastConn != nil && !f.LastConn.IsZero() {
 				result.Connected = true
-				text = t.f("whatsapp_last", f.LastConn.Local().Format("15:04"))
+				text = t.F("whatsapp_last", f.LastConn.Local().Format("15:04"))
 			}
 			if !f.Up {
-				warning := label + ": " + t.f("whatsapp_down")
+				warning := label + ": " + t.F("whatsapp_down")
 				detail := strings.SplitN(f.Error, "\n", 2)[0]
 				if len([]rune(detail)) > 120 {
 					detail = string([]rune(detail)[:120])

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mrgluek/passage/core/internal/about"
+	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/internal/sysdns"
 	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
@@ -520,34 +521,16 @@ func (a *App) trayTitleKey() string {
 	case a.tun == nil:
 		return "h_title_connecting"
 	}
-	return healthTitleKey(a.tun.Status(0).Health)
+	return statustext.HealthTitleKey(a.tun.Status(0).Health)
 }
 
 func captionTitle(t tr, key string) string {
-	title := strings.ToLower(t.f(key))
+	title := strings.ToLower(t.F(key))
 	switch key {
 	case "h_title_working", "h_title_server_down", "h_title_checking":
-		title = t.f(strings.Replace(key, "h_title_", "h_caption_", 1))
+		title = t.F(strings.Replace(key, "h_title_", "h_caption_", 1))
 	}
 	return "Passage: " + title
-}
-
-func healthTitleKey(health tunnel.Health) string {
-	switch health.State {
-	case "starting":
-		return "h_title_connecting"
-	case "problem":
-		switch health.Reason {
-		case "no_internet", "server_down", "no_route", "slow":
-			return "h_title_" + health.Reason
-		default:
-			return "h_title_slow"
-		}
-	case "working", "limited":
-		return "h_title_working"
-	default:
-		return "h_title_on"
-	}
 }
 
 // view is the home screen's state.
@@ -610,7 +593,7 @@ type view struct {
 // startHint asks to start the proxy when routes exist but it is not running.
 func startHint(t tr, running bool, routes int) string {
 	if !running && routes > 0 {
-		return t.f("start_hint")
+		return t.F("start_hint")
 	}
 	return ""
 }
@@ -635,9 +618,9 @@ func (a *App) viewLocked() (view, bool) {
 		// or why nothing can be saved (a link.txt may be loaded meanwhile).
 		switch {
 		case a.storeBusy:
-			v.Error = a.t.f("store_busy")
+			v.Error = a.t.F("store_busy")
 		case a.storeLost && !v.HasLink:
-			v.Error = a.t.f("store_lost")
+			v.Error = a.t.F("store_lost")
 		}
 	}
 	v.WhatsApp, v.WhatsAppChatPort, v.WhatsAppMediaPort = s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort
@@ -647,13 +630,13 @@ func (a *App) viewLocked() (view, bool) {
 	}
 	switch {
 	case s.Running && time.Now().Before(a.checking):
-		v.Head = a.t.f("checking")
+		v.Head = a.t.F("checking")
 	case s.Running:
-		v.Head = a.t.f("proxy_running")
+		v.Head = a.t.F("proxy_running")
 	default:
-		v.Head = a.t.f("proxy_stopped")
+		v.Head = a.t.F("proxy_stopped")
 	}
-	v.Title = a.t.f(a.trayTitleKey())
+	v.Title = a.t.F(a.trayTitleKey())
 	v.Caption = captionTitle(a.t, a.trayTitleKey())
 	v.StartHint = startHint(a.t, v.Running, len(v.Routes))
 	var full string
@@ -663,7 +646,7 @@ func (a *App) viewLocked() (view, bool) {
 		if len(st.Events) > 30 {
 			st.Events = st.Events[len(st.Events)-30:]
 		}
-		v.Line = oneLine(a.t, st)
+		v.Line = statustext.OneLine(a.t, st)
 		v.Channels = statusDetail(a.t, st.Health, a.channels.sample(a.t, st, time.Now()))
 		v.Limited = st.NetworkLimited
 		v.Health = st.Health
@@ -683,24 +666,24 @@ func (a *App) viewLocked() (view, bool) {
 			a.saveSettings()
 		}
 	} else {
-		full = a.t.f("proxy_not_running") + "\n"
+		full = a.t.F("proxy_not_running") + "\n"
 	}
 	if a.lastErr != "" {
 		full = "⚠ " + a.lastErr + "\n\n" + full
 	}
 	if a.linkErr != "" {
-		full = "⚠ " + a.t.f("link_error", a.linkErr) + "\n\n" + full
+		full = "⚠ " + a.t.F("link_error", a.linkErr) + "\n\n" + full
 	}
 	if !a.lastTest.Time.IsZero() {
-		v.LocalTest = a.t.f("test_last") + "\n" + diagnosisLocal(a.t, a.lastTest)
+		v.LocalTest = a.t.F("test_last") + "\n" + diagnosisLocal(a.t, a.lastTest)
 	}
 	if events := a.log.text(32); events != "" {
-		full += "\n" + a.t.f("app_events") + "\n" + events
+		full += "\n" + a.t.F("app_events") + "\n" + events
 	}
 	v.Subscriptions = a.subscriptionRowsLocked()
 	if len(v.Subscriptions) == 0 {
-		v.SubscriptionsEmpty = a.t.f("subscriptions_empty")
-		v.SubscriptionHint = a.t.f("sub_none_hint")
+		v.SubscriptionsEmpty = a.t.F("subscriptions_empty")
+		v.SubscriptionHint = a.t.F("sub_none_hint")
 	}
 	v.SubscriptionNotice = noticeText(a.t, a.settings.RoutesNotice, time.Now())
 	if a.subscriptionNotice != "" {
@@ -741,21 +724,21 @@ func (a *App) linkView(withText bool) linkView {
 	v := linkView{Has: a.hasLink()}
 	v.Routes = savedRoutes(a.linkCfg)
 	if len(v.Routes) == 0 {
-		v.RoutesEmpty = a.t.f("saved_routes_empty")
+		v.RoutesEmpty = a.t.F("saved_routes_empty")
 	}
 	switch {
 	case a.linkErr != "":
-		v.Error = a.t.f("link_invalid", a.linkErr)
+		v.Error = a.t.F("link_invalid", a.linkErr)
 	case v.Has:
 		v.Info = describeLink(a.t, a.linkCfg)
 	default:
-		v.Info = a.t.f("link_empty")
+		v.Info = a.t.F("link_empty")
 	}
 	if a.storeLost && a.linkErr == "" && !v.Has {
-		v.Error = a.t.f("store_lost")
+		v.Error = a.t.F("store_lost")
 	}
 	if a.storeBusy && a.linkErr == "" {
-		v.Error = a.t.f("store_busy")
+		v.Error = a.t.F("store_busy")
 	}
 	if withText || a.linkErr != "" {
 		v.Text = a.linkText()
@@ -806,7 +789,7 @@ func (a *App) combineLink(incoming string) (text string, replaced bool, err erro
 // confirmation.
 func (a *App) importPreview(text string) (string, error) {
 	if strings.TrimSpace(text) == "" {
-		return a.t.f("import_clear"), nil
+		return a.t.F("import_clear"), nil
 	}
 	combined, replaced, err := a.combineLink(text)
 	if err != nil {
@@ -821,18 +804,18 @@ func (a *App) importPreview(text string) (string, error) {
 		ids = append(ids, r.IDs...)
 		collision = collision || r.Collision
 	}
-	parts := []string{a.t.f("import_untrusted"), a.t.f("import_merge")}
+	parts := []string{a.t.F("import_untrusted"), a.t.F("import_merge")}
 	if replaced {
-		parts[1] = a.t.f("import_replace")
+		parts[1] = a.t.F("import_replace")
 	}
 	if trusted {
-		parts[0] = a.t.f("import_trusted")
+		parts[0] = a.t.F("import_trusted")
 	}
 	if collision {
-		parts[1] += "\n" + a.t.f("import_collision")
+		parts[1] += "\n" + a.t.F("import_collision")
 	}
 	parts[1] += "\n" + strings.Join(ids, ", ")
-	parts = append(parts, a.t.f("import_personal"))
+	parts = append(parts, a.t.F("import_personal"))
 	return strings.Join(parts, "\n\n"), nil
 }
 
@@ -879,7 +862,7 @@ func (a *App) saveLink(text string) error {
 		text += "\n"
 	}
 	if err := a.writeLinkText(text); err != nil {
-		return errors.New(a.t.f("sub_save_failed"))
+		return errors.New(a.t.F("sub_save_failed"))
 	}
 	// Sealed now: a link.txt or link.txt.txt must not shadow it.
 	for _, p := range []string{path, path + ".txt"} {
@@ -889,7 +872,7 @@ func (a *App) saveLink(text string) error {
 	}
 	if persistSubscriptions {
 		if err := tunnel.SaveSubscriptionStateTo(a.stateFile(), pending); err != nil {
-			return errors.New(a.t.f("sub_save_failed"))
+			return errors.New(a.t.F("sub_save_failed"))
 		}
 	}
 	a.clearStoreLost()
@@ -944,7 +927,7 @@ func (a *App) saveMy(text string) (string, error) {
 	if text = strings.TrimSpace(text); text != "" {
 		cfg, err := tunnel.Config{My: text}.Normalize()
 		if err != nil {
-			return "", errors.New(a.t.f("my_route_invalid"))
+			return "", errors.New(a.t.F("my_route_invalid"))
 		}
 		value = cfg.My
 	}

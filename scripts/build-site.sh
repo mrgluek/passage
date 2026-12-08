@@ -55,12 +55,12 @@ test ${#fingerprint} -eq 64 || { echo "cannot read the repository key" >&2; exit
 rm -rf "$out"
 mkdir -p "$out/fdroid"
 cp -R "$work/repo" "$out/fdroid/repo"
-# The app's own update check reads this, here and on the mirrors.
+# The app's own update check reads this, here and on the mirrors: update.json
+# of the latest release, and the desktop ZIPs of the latest and the previous
+# releases (see desktop-zips.sh).
 if [ -f "$apks/update.json" ]; then
   cp "$apks/update.json" "$out/fdroid/repo/"
-  for target in windows-amd64 darwin-arm64 darwin-amd64; do
-    cp "$apks/passage-$version-$target.zip" "$out/fdroid/repo/"
-  done
+  "$root/scripts/desktop-zips.sh" "$version" "$apks" "$out/fdroid/repo"
 fi
 du -sh "$out/fdroid/repo"
 # Scoop installs and updates from this manifest: scoop install $site_url/scoop/passage.json

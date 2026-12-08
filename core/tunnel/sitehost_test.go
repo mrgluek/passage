@@ -25,7 +25,6 @@ func TestSiteSubdomainKeepsItsOwnState(t *testing.T) {
 	tt := newBrowserTunnel(t, tunnelOnlySites, echoDialer("d:", &d), echoDialer("t:", &tu))
 	apex := tt.sites.match("example.net")
 	apex.useTunnelOnly(time.Now())
-	apex.remember(RouteTunnel, "", time.Now())
 	c, rep := browserSocks(t, tt, "s.example.net", nil)
 	if got := roundTrip(t, c); rep != 0 || got != "d:hi" {
 		t.Fatalf("subdomain: reply %d %q", rep, got)

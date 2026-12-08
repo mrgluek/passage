@@ -1,8 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/mrgluek/passage/core/internal/statustext"
 )
 
 // texts has the UI strings, the Android app's where they fit. Formats are
@@ -111,33 +112,11 @@ var texts = map[string]map[string]string{
 		"starting":                   "Starting…",
 		"not_running":                "not running",
 		"proxy_not_running":          "Proxy is not running.",
-		"group_other":                "Other: %[1]s",
-		"group_app":                  "%[1]s: %[2]s",
-		"group_whatsapp":             "WA: %[1]s",
-		"group_signal":               "Molly: %[1]s",
-		"channel_and":                " and ",
-		"channel_smart":              "smart",
-		"channel_tunnel":             "via %[1]s tunnel (%[2]s)",
-		"channel_tunnel_type":        "via %[1]s tunnel",
-		"channel_tunnel_id":          "via tunnel (%[1]s)",
-		"channel_tunnel_plain":       "via tunnel",
-		"channel_my":                 "via my route",
-		"group_mail":                 "Mail: %[1]s",
-		"group_telegram":             "Tg: %[1]s",
-		"route_direct":               "direct",
-		"route_tunnel":               "tunnel",
-		"route_smart":                "direct (tuned)",
-		"route_my":                   "My",
 		"state_direct":               "open (probe hosts answer directly)",
 		"state_blocked":              "restricted (probe hosts fail, other sites answer)",
 		"state_relays_down":          "probe hosts down (they fail through the tunnel too)",
 		"state_offline":              "offline (nothing answers)",
 		"state_unknown":              "not checked yet (only Auto checks it)",
-		"net_open":                   "Network: open",
-		"net_restricted":             "Network: restricted",
-		"net_relays_down":            "Network: probe hosts down",
-		"net_offline":                "Network: offline",
-		"net_unchecked":              "Network: not checked yet",
 		"status_route":               "Route: %[1]s since %[2]s (mode %[3]s)",
 		"status_network":             "Network: %[1]s",
 		"status_last_check":          "Last check %[1]s: probe hosts %[2]d/%[3]d OK%[4]s",
@@ -161,15 +140,6 @@ var texts = map[string]map[string]string{
 		"status_paths":               "Resolver paths (working first):",
 		"status_events":              "Events (newest last):",
 		"app_events":                 "App history (passage.log):",
-		"tunnel_no_link":             "no link",
-		"tunnel_label":               "tunnel: %[1]s",
-		"tunnel_route":               "%[1]s: %[2]s",
-		"route_state_up":             "connected",
-		"route_state_failed":         "not answering",
-		"route_state_pinned":         "pinned",
-		"route_state_not_used":       "not used",
-		"route_state_idle":           "standby",
-		"notification_route":         "Route: %[1]s",
 		"settings":                   "Settings",
 		"back":                       "Back",
 		"action_start":               "Start proxy",
@@ -247,23 +217,16 @@ var texts = map[string]map[string]string{
 		"webview_missing":            "Passage needs the Microsoft Edge WebView2 Runtime to show its window. The proxy keeps working from the notification area.\n\nOpen the download page?",
 		"inside_archive":             "Passage is running from inside the zip archive, so it can't keep its settings and key next to it.\n\nRight-click the archive, choose \"Extract All…\", and start passage.exe from the extracted folder.",
 		"h_title_nolink":             "Add your link",
-		"h_title_working":            "Proxy works",
-		"h_title_connecting":         "Connecting…",
 		"h_reason_connecting":        "This can take up to a minute.",
 		"h_reason_limited":           "Using a backup route. It may be slower.",
 		"net_limited":                "Network limited",
-		"h_title_no_internet":        "No internet",
 		"h_reason_no_internet":       "Check Wi‑Fi or mobile data. Passage will retry by itself.",
-		"h_title_server_down":        "Server isn't answering",
 		"h_reason_server_down":       "It may be down. Passage keeps trying.",
-		"h_title_no_route":           "Can't connect",
 		"h_reason_no_route":          "No route works on this network right now.",
-		"h_title_slow":               "Still connecting",
 		"h_reason_slow":              "This is taking longer than usual.",
 		"h_reason_nolink":            "Passage needs the link you were sent to start working.",
 		"h_title_off":                "Proxy is off",
 		"h_reason_off":               "Turn it on to use it in your apps.",
-		"h_title_on":                 "Proxy is on",
 		"h_reason_wait":              "Now add it to an app (step 3 below).",
 		"h_reason_ok":                "Apps connect through Passage.",
 		"h_title_error":              "Couldn't turn on",
@@ -379,7 +342,6 @@ var texts = map[string]map[string]string{
 		"link_hint":           "Вставьте ссылку Passage, чтобы добавить или заменить маршруты",
 		"app_name":            "Passage",
 		"status_relay":        "  %[1]s: %[2]s, %[3]s",
-		"tunnel_route":        "%[1]s: %[2]s",
 		"my_route_hint":       "127.0.0.1:9050",
 		"sub_one":             "Вставьте одну ссылку подписки и нажмите «Подписаться».",
 		"subscriptions":       "Подписки",
@@ -487,33 +449,11 @@ var texts = map[string]map[string]string{
 		"starting":                   "Запуск…",
 		"not_running":                "не запущен",
 		"proxy_not_running":          "Прокси не запущен.",
-		"group_other":                "Другое: %[1]s",
-		"group_app":                  "%[1]s: %[2]s",
-		"group_whatsapp":             "WA: %[1]s",
-		"group_signal":               "Molly: %[1]s",
-		"channel_and":                " и ",
-		"channel_smart":              "с подстройкой",
-		"channel_tunnel":             "через %[1]s-туннель (%[2]s)",
-		"channel_tunnel_type":        "через %[1]s-туннель",
-		"channel_tunnel_id":          "через туннель (%[1]s)",
-		"channel_tunnel_plain":       "через туннель",
-		"channel_my":                 "через мой маршрут",
-		"group_mail":                 "Почта: %[1]s",
-		"group_telegram":             "Tg: %[1]s",
-		"route_direct":               "напрямую",
-		"route_tunnel":               "туннель",
-		"route_smart":                "напрямую (с подстройкой)",
-		"route_my":                   "Мой",
 		"state_direct":               "открыта (проверочные хосты отвечают напрямую)",
 		"state_blocked":              "ограничена (проверочные хосты не отвечают, другие сайты отвечают)",
 		"state_relays_down":          "проверочные хосты недоступны (и через туннель тоже)",
 		"state_offline":              "нет сети (ничего не отвечает)",
 		"state_unknown":              "ещё не проверялась (проверяет только Авто)",
-		"net_open":                   "Сеть: открыта",
-		"net_restricted":             "Сеть: ограничена",
-		"net_relays_down":            "Сеть: проверочные хосты недоступны",
-		"net_offline":                "Сеть: нет связи",
-		"net_unchecked":              "Сеть: ещё не проверялась",
 		"status_route":               "Маршрут: %[1]s с %[2]s (режим %[3]s)",
 		"status_network":             "Сеть: %[1]s",
 		"status_last_check":          "Проверка %[1]s: проверочные хосты %[2]d/%[3]d OK%[4]s",
@@ -536,14 +476,6 @@ var texts = map[string]map[string]string{
 		"status_paths":               "Пути через резолверы (рабочие сверху):",
 		"status_events":              "События (новые внизу):",
 		"app_events":                 "История приложения (passage.log):",
-		"tunnel_no_link":             "нет ссылки",
-		"tunnel_label":               "туннель: %[1]s",
-		"route_state_up":             "подключён",
-		"route_state_failed":         "не отвечает",
-		"route_state_pinned":         "закреплён",
-		"route_state_not_used":       "не используется",
-		"route_state_idle":           "ожидает",
-		"notification_route":         "Маршрут: %[1]s",
 		"settings":                   "Настройки",
 		"back":                       "Назад",
 		"action_start":               "Запустить прокси",
@@ -620,23 +552,16 @@ var texts = map[string]map[string]string{
 		"webview_missing":            "Чтобы показать окно, Passage нужен Microsoft Edge WebView2 Runtime. Прокси продолжает работать из области уведомлений.\n\nОткрыть страницу загрузки?",
 		"inside_archive":             "Passage запущен прямо из zip-архива, поэтому не может хранить рядом с собой настройки и ключ.\n\nЩёлкните архив правой кнопкой, выберите «Извлечь все…» и запустите passage.exe из распакованной папки.",
 		"h_title_nolink":             "Добавьте ссылку",
-		"h_title_working":            "Прокси работает",
-		"h_title_connecting":         "Подключение…",
 		"h_reason_connecting":        "Это может занять до минуты.",
 		"h_reason_limited":           "Используется запасной маршрут. Может работать медленнее.",
 		"net_limited":                "Сеть ограничена",
-		"h_title_no_internet":        "Нет интернета",
 		"h_reason_no_internet":       "Проверьте Wi‑Fi или мобильные данные. Passage повторит сам.",
-		"h_title_server_down":        "Сервер не отвечает",
 		"h_reason_server_down":       "Возможно, он не работает. Passage продолжает попытки.",
-		"h_title_no_route":           "Не удаётся подключиться",
 		"h_reason_no_route":          "Сейчас в этой сети не работает ни один маршрут.",
-		"h_title_slow":               "Всё ещё подключается",
 		"h_reason_slow":              "Это занимает больше времени, чем обычно.",
 		"h_reason_nolink":            "Чтобы Passage заработал, нужна ссылка, которую вам прислали.",
 		"h_title_off":                "Прокси выключен",
 		"h_reason_off":               "Включите его, чтобы приложения работали через него.",
-		"h_title_on":                 "Прокси включён",
 		"h_reason_wait":              "Теперь добавьте его в приложение (шаг 3 ниже).",
 		"h_reason_ok":                "Приложения подключаются через Passage.",
 		"h_title_error":              "Не удалось включить",
@@ -768,32 +693,13 @@ func language(locale string) string {
 	return "en"
 }
 
-type tr map[string]string
+type tr = statustext.Tr
 
-func (t tr) f(key string, args ...any) string {
-	s, ok := t[key]
-	if !ok {
-		s = key
-	}
-	if len(args) == 0 {
-		return s
-	}
-	return fmt.Sprintf(s, args...)
-}
-
-func (t tr) quantity(key string, count int64, args ...any) string {
-	form := "other"
-	if _, russian := t[key+"_few"]; russian {
-		switch {
-		case count%10 == 1 && count%100 != 11:
-			form = "one"
-		case count%10 >= 2 && count%10 <= 4 && (count%100 < 12 || count%100 > 14):
-			form = "few"
-		default:
-			form = "many"
+// The status strings live in statustext, shared with passage-cli.
+func init() {
+	for lang, m := range statustext.Texts() {
+		for k, v := range m {
+			texts[lang][k] = v
 		}
-	} else if count == 1 {
-		form = "one"
 	}
-	return t.f(key+"_"+form, args...)
 }

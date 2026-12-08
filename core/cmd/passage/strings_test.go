@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/mrgluek/passage/core/internal/statustext"
 )
 
 func TestSubscriptionQuantities(t *testing.T) {
@@ -28,9 +30,9 @@ func TestSubscriptionQuantities(t *testing.T) {
 					route, address, days = "route", "address", "day"
 				}
 				for _, check := range []struct{ got, want string }{
-					{tr.quantity("sub_detail", tc.count, 1, tc.count), fmt.Sprintf(detail, tc.count, route)},
-					{tr.quantity("sub_addresses", tc.count, tc.count), fmt.Sprintf("%d %s", tc.count, address)},
-					{tr.quantity("sub_days", tc.count, tc.count), fmt.Sprintf(age, tc.count, days)},
+					{tr.Quantity("sub_detail", tc.count, 1, tc.count), fmt.Sprintf(detail, tc.count, route)},
+					{tr.Quantity("sub_addresses", tc.count, tc.count), fmt.Sprintf("%d %s", tc.count, address)},
+					{tr.Quantity("sub_days", tc.count, tc.count), fmt.Sprintf(age, tc.count, days)},
 				} {
 					if check.got != check.want {
 						t.Errorf("got %q, want %q", check.got, check.want)
@@ -60,7 +62,7 @@ func TestSettingsEmptyStrings(t *testing.T) {
 		for _, check := range []struct{ key, want string }{
 			{"saved_routes_empty", tc.routes}, {"subscriptions_empty", tc.subscriptions}, {"link_hint", tc.link},
 		} {
-			if got := tr.f(check.key); got != check.want {
+			if got := tr.F(check.key); got != check.want {
 				t.Errorf("%s/%s = %q, want %q", tc.lang, check.key, got, check.want)
 			}
 		}
@@ -109,7 +111,7 @@ func TestRouteStateWords(t *testing.T) {
 				if lang == "ru" {
 					want = tc.ru
 				}
-				if got := routeStateName(tr(table(lang)), tc.state, tc.id, tc.mode); got != want {
+				if got := statustext.RouteStateName(tr(table(lang)), tc.state, tc.id, tc.mode); got != want {
 					t.Fatalf("got %q, want %q", got, want)
 				}
 			})
@@ -132,11 +134,11 @@ func TestStandaloneHomeTitles(t *testing.T) {
 		if lang == "ru" {
 			want = "Прокси работает"
 		}
-		if got := tr.f("h_title_working"); got != want {
+		if got := tr.F("h_title_working"); got != want {
 			t.Errorf("%s working = %q", lang, got)
 		}
 		for _, key := range []string{"tab_delta", "tab_tg", "tab_velta_text"} {
-			if tr.f(key) == "" {
+			if tr.F(key) == "" {
 				t.Errorf("%s missing %s", lang, key)
 			}
 		}

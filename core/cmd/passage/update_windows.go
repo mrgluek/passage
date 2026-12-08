@@ -53,7 +53,7 @@ func (p winPlatform) applyUpdate(archive, version string) error {
 	programDir := filepath.Dir(exe)
 	manual := func(key string) error {
 		p.open(filepath.Dir(archive))
-		return errors.New(winApp.t.f(key))
+		return errors.New(winApp.t.F(key))
 	}
 	if insideArchive(programDir, os.TempDir()) {
 		return manual("update_manual_archive_windows")
@@ -130,13 +130,13 @@ func eventNamed(name string) (windows.Handle, error) {
 
 func restoreUpdate(u *windowsUpdate, t tr) {
 	if err := rollbackUpdate(u.programDir); err != nil {
-		messageBox(t.f("update_restore_failed", u.programDir), windows.MB_OK|windows.MB_ICONERROR)
+		messageBox(t.F("update_restore_failed", u.programDir), windows.MB_OK|windows.MB_ICONERROR)
 		return
 	}
 	if cmd, err := startPassage(u); err == nil {
 		cmd.Process.Release()
 	}
-	messageBox(t.f("update_rolled_back"), windows.MB_OK|windows.MB_ICONWARNING)
+	messageBox(t.F("update_rolled_back"), windows.MB_OK|windows.MB_ICONWARNING)
 }
 
 // confirmUpdate tells the old process this version works, then removes what

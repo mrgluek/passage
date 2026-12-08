@@ -45,7 +45,7 @@ func TestFirstRelayUseKicksProbeOnce(t *testing.T) {
 
 func TestFirstRelayBurstCoalescesProbe(t *testing.T) {
 	tt := firstProbeTunnel(t)
-	for i := range maxRelayGroups {
+	for i := range maxRelayProbes {
 		tt.testGroup(fmt.Sprintf("r%d.example.org:443", i))
 	}
 	if got := len(tt.kick); got != 1 {
@@ -85,15 +85,15 @@ func TestFirstRelayBurstRespectsMinProbeGap(t *testing.T) {
 		calls.Add(1)
 		return nil
 	}
-	for i := range maxRelayGroups {
+	for i := range maxRelayProbes {
 		tt.testGroup(fmt.Sprintf("r%d.example.org:443", i))
 	}
 	tt.wg.Add(1)
 	go tt.monitor()
-	for i := range maxRelayGroups {
+	for i := range maxRelayProbes {
 		waitFirstProbeStatus(t, tt, fmt.Sprintf("r%d.example.org", i))
 	}
-	if got := calls.Load(); got != int32(maxRelayGroups) {
+	if got := calls.Load(); got != int32(maxRelayProbes) {
 		t.Fatalf("probe calls = %d, want one per group in one round", got)
 	}
 	if len(tt.kick) != 0 || tt.urgent.Load() {

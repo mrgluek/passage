@@ -166,8 +166,21 @@ const (
 	// maxTelegramHosts bounds the destinations remembered for the Telegram group.
 	maxTelegramHosts = 32
 	// maxRelayGroups bounds the relays tracked at once; the least recently
-	// used one without connections goes first.
-	maxRelayGroups = 8
+	// used one without connections or first dials goes first. The limit is
+	// soft: groups in use are never dropped.
+	maxRelayGroups = 32
+	// maxRelayProbes bounds the unpinned relay groups one monitor round
+	// probes (one TLS handshake each). Rounds are at least minProbeGap apart,
+	// so at most 6 rounds a minute give 48 relay probes a minute however many
+	// groups there are: the same worst case as the old limit of 8 groups
+	// probed every round. Pinned groups are probed on top of the budget.
+	// Over budget, groups in trouble go first, then groups in use, then the
+	// least recently probed; relayFairProbes of the slots always go to the
+	// least recently probed so a healthy group is never starved.
+	maxRelayProbes  = 8
+	relayFairProbes = 2
+	// evictLogGap is the least time between two "relay group evicted" lines.
+	evictLogGap = time.Minute
 )
 
 // way is how a route dials; a nil dial means the route isn't set up here.
@@ -263,8 +276,13 @@ type Tunnel struct {
 	pending     int
 	conns       map[*tracked]struct{}
 	lastProbe   time.Time // the monitor's last round
-	lastCanary  string    // the canary that answered last; tried first next time
-	lastRef     string    // the reference that answered last; tried first next time
+	// Relay group eviction: total, since the last log line, and when it was written.
+	evictions, evictedUnlogged int
+	evictLogAt                 time.Time
+	// Test overrides of maxRelayGroups and maxRelayProbes; zero means the constants.
+	groupLimit, probeBudget int
+	lastCanary              string // the canary that answered last; tried first next time
+	lastRef                 string // the reference that answered last; tried first next time
 	// The cached reference verdict (see refreshReferences); refGen is bumped to drop it.
 	refSet, refLimited, refRunning bool
 	refAt                          time.Time
@@ -628,7 +646,7 @@ func (t *Tunnel) relayLocked(host string) *group {
 		rememberTunnel(t.cfg, g.name, g.route == RouteTunnel, t.timeNow())
 	}
 	t.relays[host] = g
-	for len(t.relays) > maxRelayGroups {
+	for len(t.relays) > t.relayLimit() {
 		var oldest *group
 		for _, r := range t.relays {
 			if r == g || r.pinned || r.settling > 0 || t.hasConnsLocked(r) {
@@ -642,8 +660,104 @@ func (t *Tunnel) relayLocked(host string) *group {
 			break
 		}
 		delete(t.relays, oldest.name)
+		t.noteEvictionLocked(oldest.name)
 	}
 	return g
+}
+
+// noteEvictionLocked counts an evicted relay group and logs at most one line
+// per evictLogGap, with the number evicted since the previous line. Caller
+// holds t.mu.
+func (t *Tunnel) noteEvictionLocked(name string) {
+	t.evictions++
+	t.evictedUnlogged++
+	now := t.timeNow()
+	if !t.evictLogAt.IsZero() && now.Sub(t.evictLogAt) < evictLogGap {
+		return
+	}
+	t.evictLogAt = now
+	t.log.addAt(now, "relay group evicted: %s, %d groups (%d evicted since the last line)",
+		name, len(t.relays), t.evictedUnlogged)
+	t.evictedUnlogged = 0
+}
+
+// limitRelayProbesLocked trims groups to the probe budget: all non-relay and
+// pinned groups, and at most the budget of the other relay groups that have
+// probe hosts, chosen as described at maxRelayProbes. Caller holds t.mu.
+func (t *Tunnel) limitRelayProbesLocked(groups []*group) []*group {
+	budget := t.probeBudget
+	if budget <= 0 {
+		budget = maxRelayProbes
+	}
+	var keep, cand []*group
+	for _, g := range groups {
+		if g == nil || g.kind != kindRelay || g.pinned || len(t.targetsLocked(g)) == 0 {
+			keep = append(keep, g)
+			continue
+		}
+		cand = append(cand, g)
+	}
+	if len(cand) <= budget {
+		return groups
+	}
+	busy := map[*group]bool{}
+	for c := range t.conns {
+		busy[c.group] = true
+	}
+	tier := func(g *group) int {
+		switch {
+		case g.route != RouteDirect || g.state == "offline" || g.state == stateRelaysDown || g.failStreak > 0:
+			return 0
+		case g.settling > 0 || busy[g]:
+			return 1
+		}
+		return 2
+	}
+	older := func(a, b *group) int {
+		switch {
+		case a.lastProbe.Equal(b.lastProbe):
+			return 0
+		case a.lastProbe.Before(b.lastProbe):
+			return -1
+		}
+		return 1
+	}
+	byAge := slices.Clone(cand) // cand is in name order, so ties are stable
+	slices.SortStableFunc(byAge, older)
+	byTier := slices.Clone(cand)
+	slices.SortStableFunc(byTier, func(a, b *group) int {
+		if d := tier(a) - tier(b); d != 0 {
+			return d
+		}
+		return older(a, b)
+	})
+	fair := min(relayFairProbes, budget)
+	chosen := map[*group]bool{}
+	for _, g := range byTier {
+		if len(chosen) == budget-fair {
+			break
+		}
+		chosen[g] = true
+	}
+	for _, g := range byAge {
+		if len(chosen) == budget {
+			break
+		}
+		chosen[g] = true
+	}
+	for _, g := range cand {
+		if chosen[g] {
+			keep = append(keep, g)
+		}
+	}
+	return keep
+}
+
+func (t *Tunnel) relayLimit() int {
+	if t.groupLimit > 0 {
+		return t.groupLimit
+	}
+	return maxRelayGroups
 }
 
 func (t *Tunnel) hasConnsLocked(g *group) bool {
@@ -689,6 +803,21 @@ func (t *Tunnel) groupForLocked(addr string) *group {
 	default:
 		return t.other
 	}
+}
+
+// listedSiteLocked is the site-list entry for a SOCKS destination by name on
+// port 80 or 443, unless an app group claims it. IPs, other ports and
+// unlisted names give nil. Caller holds t.mu.
+func (t *Tunnel) listedSiteLocked(addr string) (*siteEntry, string) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port != "443" && port != "80" || kindOf(addr) != kindRelay {
+		return nil, ""
+	}
+	entry := t.sites.match(host)
+	if entry == nil || t.appGroupLocked(addr) != nil {
+		return nil, ""
+	}
+	return entry, host
 }
 
 // appGroupLocked returns the app group addr belongs to, making it on first
@@ -1095,6 +1224,15 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	if t.clients[c] {
 		t.clients[c] = false
 		t.pending--
+	}
+	if socks && len(forward) == 0 {
+		// A listed name on a web port goes the site way: no group, no probe,
+		// no stall statistic. Telegram (IP only) and app groups come first.
+		if entry, host := t.listedSiteLocked(addr); entry != nil {
+			t.mu.Unlock()
+			t.connectSite(c, entry, host, addr, true)
+			return
+		}
 	}
 	g := t.groupForLocked(addr)
 	settle := g.kind == kindRelay && !g.carried
@@ -1893,6 +2031,7 @@ func (t *Tunnel) probe() map[*group]probeResult {
 	groups = slices.DeleteFunc(groups, func(g *group) bool {
 		return g != nil && g.probeBlind && !g.lastProbe.IsZero() && now.Sub(g.lastProbe) < g.probeIn()
 	})
+	groups = t.limitRelayProbesLocked(groups)
 	auto := t.mode == ModeAuto
 	t.mu.Unlock()
 	res := make(map[*group]probeResult, len(groups))
@@ -2623,6 +2762,8 @@ type Status struct {
 	// top-level route, state and last probe are the most recently used
 	// relay's, or Telegram's when there are no relays.
 	Groups map[string]GroupStatus `json:"groups"`
+	// RelayEvictions counts relay groups dropped to stay under the limit.
+	RelayEvictions int `json:"relay_evictions,omitempty"`
 	// OtherNetworks sums up the "other" group by network and port, never by address.
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
 	// Frozen counts connections that stopped inside a TLS record early on.
@@ -2719,6 +2860,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Helper:         t.helper.Load(),
 		Memory:         readMemory(),
 		Groups:         map[string]GroupStatus{},
+		RelayEvictions: t.evictions,
 		OtherNetworks:  t.others.summary(otherReportTop),
 		Frozen:         t.freezes.summary(),
 	}

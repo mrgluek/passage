@@ -37,6 +37,7 @@ func (p *updatePlatform) applyUpdate(archive, version string) error {
 
 type fakeUpdateTransport struct {
 	offer   *update.Offer
+	fresh   *update.Offer // what a download finds after a re-check
 	failure error
 	wait    bool
 }
@@ -48,16 +49,22 @@ func (f fakeUpdateTransport) Check(ctx context.Context, current, target string) 
 	}
 	return f.offer, f.failure
 }
-func (f fakeUpdateTransport) Download(ctx context.Context, offer *update.Offer, dest string, progress func(int64, int64)) error {
+func (f fakeUpdateTransport) DownloadFresh(ctx context.Context, offer *update.Offer, current, target string, dest func(update.File) string, progress func(int64, int64)) (*update.Offer, error) {
 	if f.wait {
 		<-ctx.Done()
-		return ctx.Err()
+		return offer, ctx.Err()
 	}
 	if f.failure != nil {
-		return f.failure
+		if f.fresh != nil {
+			return f.fresh, f.failure
+		}
+		return offer, f.failure
+	}
+	if f.fresh != nil {
+		offer = f.fresh
 	}
 	progress(3, 3)
-	return os.WriteFile(dest, []byte("zip"), 0600)
+	return offer, os.WriteFile(dest(offer.File), []byte("zip"), 0600)
 }
 
 func waitUpdate(t *testing.T, a *App, state string) updateView {
@@ -279,14 +286,14 @@ func TestUpdateFlowAndFailures(t *testing.T) {
 	if err := a.checkUpdate(); err != nil {
 		t.Fatal(err)
 	}
-	if v := waitUpdate(t, a, "error"); v.Error != a.t.f("update_check_failed") || v.Detail != "check failed" || v.HomeAction != "updateCheck" {
+	if v := waitUpdate(t, a, "error"); v.Error != a.t.F("update_check_failed") || v.Detail != "check failed" || v.HomeAction != "updateCheck" {
 		t.Fatal(v)
 	}
 	a.updateTransport = fakeUpdateTransport{failure: errors.New("download failed")}
 	if err := a.downloadUpdate(); err != nil {
 		t.Fatal(err)
 	}
-	if v := waitUpdate(t, a, "error"); v.Error != a.t.f("update_download_failed") || v.Detail != "download failed" || v.HomeAction != "updateDownload" {
+	if v := waitUpdate(t, a, "error"); v.Error != a.t.F("update_download_failed") || v.Detail != "download failed" || v.HomeAction != "updateDownload" {
 		t.Fatal(v)
 	}
 	a.updateTransport = fakeUpdateTransport{wait: true}
@@ -402,7 +409,7 @@ func TestUpdateDetailSaysRouteRefused(t *testing.T) {
 	a, _ := testUpdateApp(t)
 	a.settings.Mode = "route:example"
 	err := errors.Join(errors.New("download failed"), tunnel.ErrDestinationRefused)
-	if got := a.updateDetail(err); got != a.t.f("update_refused") || strings.Contains(got, "destination") {
+	if got := a.updateDetail(err); got != a.t.F("update_refused") || strings.Contains(got, "destination") {
 		t.Fatalf("detail %q", got)
 	}
 	if got := a.updateDetail(errors.New("timeout")); got != "timeout" {
@@ -418,11 +425,11 @@ func TestUpdateDetailRefusalWordingPerMode(t *testing.T) {
 		"route:example": "update_refused", "soar": "update_refused",
 	} {
 		a.settings.Mode = mode
-		if got, want := a.updateDetail(err), a.t.f(key); got != want {
+		if got, want := a.updateDetail(err), a.t.F(key); got != want {
 			t.Errorf("mode %q: %q, want %q", mode, got, want)
 		}
 	}
-	if a.t.f("update_refused") == a.t.f("update_refused_routes") || strings.Contains(a.t.f("update_refused_routes"), "selected") {
+	if a.t.F("update_refused") == a.t.F("update_refused_routes") || strings.Contains(a.t.F("update_refused_routes"), "selected") {
 		t.Error("auto wording still names a selected route")
 	}
 }
@@ -450,5 +457,56 @@ func TestUpdateDetailKeepsSignatureError(t *testing.T) {
 	_, err = c.Check(context.Background(), "1.0.0", "x")
 	if err == nil || !strings.Contains(a.updateDetail(err), "signature") {
 		t.Fatalf("%v / %q", err, a.updateDetail(err))
+	}
+}
+
+func TestDownloadShowsNewVersionAfterRecheck(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	sum := sha256.Sum256([]byte("zip"))
+	old := &update.Offer{Version: "1.0.1", File: update.File{Name: "old.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])}}
+	fresh := &update.Offer{Version: "1.0.2", File: update.File{Name: "new.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])[:63] + "0"}}
+	a.updateTransport = fakeUpdateTransport{offer: old}
+	if err := a.checkUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "available")
+	a.updateTransport = fakeUpdateTransport{fresh: fresh}
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	v := waitUpdate(t, a, "ready")
+	t.Cleanup(func() { os.Remove(a.updater.archive) })
+	if v.Version != "1.0.2" || !strings.HasSuffix(a.updater.archive, fresh.File.SHA256+".zip") {
+		t.Fatalf("%+v %s", v, a.updater.archive)
+	}
+}
+
+// A download that switches to a newer release and then fails must not leave
+// the older release's archive marked as ready for the new offer.
+func TestFailedDownloadOfNewerReleaseDropsOldArchive(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	sum := sha256.Sum256([]byte("zip"))
+	old := &update.Offer{Version: "1.0.1", File: update.File{Name: "old.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])}}
+	fresh := &update.Offer{Version: "1.0.2", File: update.File{Name: "new.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])[:63] + "0"}}
+	a.updateTransport = fakeUpdateTransport{offer: old}
+	if err := a.checkUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "available")
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "ready")
+	a.mu.Lock()
+	t.Cleanup(func() { os.Remove(a.updater.archive) })
+	a.updater.state = "error" // an install that failed leaves the archive in place
+	a.mu.Unlock()
+	a.updateTransport = fakeUpdateTransport{fresh: fresh, failure: errors.New("download failed")}
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	v := waitUpdate(t, a, "error")
+	if v.Version != "1.0.2" || v.Ready {
+		t.Fatalf("%+v", v)
 	}
 }

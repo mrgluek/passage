@@ -33,7 +33,7 @@ func runDesktop(dir string, autostart bool) {
 	os.Unsetenv(updateHealthEnv)
 	t := tr(table(language(uiLanguage())))
 	if insideArchive(dir, os.TempDir()) {
-		messageBox(t.f("inside_archive"), windows.MB_OK|windows.MB_ICONWARNING)
+		messageBox(t.F("inside_archive"), windows.MB_OK|windows.MB_ICONWARNING)
 		return
 	}
 	if err := registerPassageScheme(); err != nil {
@@ -144,9 +144,9 @@ func (d *desktop) update() {
 	}
 	t := st.Text
 	if st.Running {
-		d.toggle.SetTitle(t.f("action_stop"))
+		d.toggle.SetTitle(t.F("action_stop"))
 	} else {
-		d.toggle.SetTitle(t.f("action_start"))
+		d.toggle.SetTitle(t.F("action_start"))
 	}
 	for mode, item := range d.routes {
 		if mode == st.Mode {
@@ -167,30 +167,30 @@ func (d *desktop) buildMenu(st trayState) {
 	done := d.menuDone
 	onMenuClick := func(item *systray.MenuItem, f func()) { go listenMenu(done, item.ClickedCh, f) }
 	systray.ResetMenu()
-	onMenuClick(systray.AddMenuItem(t.f("tray_open"), ""), d.openWindow)
+	onMenuClick(systray.AddMenuItem(t.F("tray_open"), ""), d.openWindow)
 	if st.Update != "" {
-		onMenuClick(systray.AddMenuItem(t.f("update_available", st.Update), ""), d.openWindow)
+		onMenuClick(systray.AddMenuItem(t.F("update_available", st.Update), ""), d.openWindow)
 	}
 	systray.AddSeparator()
-	d.toggle = systray.AddMenuItem(t.f("action_start"), "")
+	d.toggle = systray.AddMenuItem(t.F("action_start"), "")
 	onMenuClick(d.toggle, func() { d.app.setRunning(!d.app.trayState().Running) })
-	route := systray.AddMenuItem(t.f("route_label"), "")
+	route := systray.AddMenuItem(t.F("route_label"), "")
 	d.routes = map[string]*systray.MenuItem{}
 	add := func(mode, label string) {
 		item := route.AddSubMenuItemCheckbox(label, "", false)
 		d.routes[mode] = item
 		onMenuClick(item, func() { d.app.setMode(mode) })
 	}
-	add(tunnel.ModeAuto, t.f("mode_auto"))
+	add(tunnel.ModeAuto, t.F("mode_auto"))
 	if st.My {
-		add("my", t.f("route_my"))
+		add("my", t.F("route_my"))
 	}
 	for _, r := range st.Routes {
 		add(r.Mode, r.Label)
 	}
-	add(tunnel.ModeOff, t.f("mode_off"))
+	add(tunnel.ModeOff, t.F("mode_off"))
 	systray.AddSeparator()
-	onMenuClick(systray.AddMenuItem(t.f("tray_quit"), ""), systray.Quit)
+	onMenuClick(systray.AddMenuItem(t.F("tray_quit"), ""), systray.Quit)
 }
 
 // openWindow shows the window, creating it on its own thread: closing it
@@ -253,7 +253,7 @@ func (d *desktop) runWindow() {
 	d.mu.Unlock()
 	if w == nil {
 		_, text := d.app.localization()
-		if messageBox(text.f("webview_missing"), windows.MB_YESNO|windows.MB_ICONWARNING) == 6 { // IDYES
+		if messageBox(text.F("webview_missing"), windows.MB_YESNO|windows.MB_ICONWARNING) == 6 { // IDYES
 			winPlatform{}.open(webviewDownload)
 		}
 		return

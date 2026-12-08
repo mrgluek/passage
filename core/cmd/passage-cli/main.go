@@ -11,10 +11,16 @@
 // -my adds your own SOCKS5 proxy as the "my" route, tried before the link's.
 // -browser-listen 127.0.0.1:18001 serves a proxy.pac for the sites a
 // subscription lists; point a browser's auto-config at the printed address.
+// On a terminal the status is a short block redrawn in place; elsewhere it is
+// the JSON line (see -status-format). -status-json writes the whole status to
+// a file or to stdout (-).
+// -log-file writes the log to a file (auto: passage.log in the state
+// directory), rotated by size; -quiet and -verbose set the terminal's detail.
 // -test runs the network test once, prints it as JSON and exits.
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,11 +30,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/getlantern/soar"
 	"github.com/mrgluek/passage/core/internal/about"
+	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/internal/sysdns"
 	"github.com/mrgluek/passage/core/internal/vault"
 	"github.com/mrgluek/passage/core/tunnel"
@@ -59,14 +68,47 @@ func main() {
 	})
 	pass := flag.String("pass", "", "SOCKS5 password")
 	every := flag.Duration("status", time.Minute, "print a status line this often (0 = never)")
+	statusFormat := flag.String("status-format", formatAuto, "status on stderr: auto (human text on a terminal, the JSON line otherwise), human or json")
+	statusJSONFlag := flag.String("status-json", "", "write the whole status as JSON to this file, replaced each -status interval (or once a minute); auto: status.json in the state directory; -: one JSON line per interval on stdout")
 	paths := flag.Bool("paths", false, "also print one line per resolver path with each status")
+	logFlag := flag.String("log-file", "", "write the log to this file, mode 0600, with the normal detail and links, keys and addresses redacted (auto: passage.log in the state directory)")
+	logMaxFlag := flag.String("log-max-size", defaultLogMax, "with -log-file: rotate when the file would pass this size (examples: 512KB, 5MB)")
+	logKeep := flag.Int("log-keep", defaultLogKeep, "with -log-file: rotated files kept besides the current one (passage.log.1 ... passage.log.N, the oldest is dropped)")
+	quiet := flag.Bool("quiet", false, "terminal: only errors, warnings and what you need to act (no status, no events); -log-file keeps the normal detail")
+	verbose := flag.Bool("verbose", false, "terminal: also one line per resolver path (as -paths); -log-file also gets the JSON status line")
 	iroh := flag.String("iroh", "", "iroh helper binary (default: passage-iroh next to passage-cli)")
 	remove := flag.String("subscribe-remove", "", "remove a subscription by ID and exit")
+	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
 
+	if *quiet && *verbose {
+		fmt.Fprintln(os.Stderr, "passage-cli: -quiet and -verbose cannot be used together")
+		os.Exit(2)
+	}
+	logMax, err := parseSize(*logMaxFlag)
+	if err == nil && logMax < minLogMax {
+		err = fmt.Errorf("-log-max-size must be at least 64KB")
+	} else if err != nil {
+		err = fmt.Errorf("-log-max-size: %w", err)
+	}
+	if err == nil && *logKeep < 0 {
+		err = fmt.Errorf("-log-keep must not be negative")
+	}
+	if err == nil && *every < 0 {
+		err = fmt.Errorf("-status must not be negative")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", err)
+		os.Exit(2)
+	}
+	view, viewErr := chooseView(*statusFormat, os.Stderr, os.Getenv)
+	if viewErr != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", viewErr)
+		os.Exit(2)
+	}
 	if *showVersion {
 		fmt.Print(about.Version(cliLanguage(), about.FromHelper(version, 0, irohHelper(*iroh))))
 		return
@@ -80,12 +122,48 @@ func main() {
 		}
 		*link = strings.TrimSpace(string(b))
 	}
-	state, cfg, stateExists, fatal := loadState(privateDir(), os.Stderr)
+	stateDir, customDir, err := resolveStateDir(*stateDirFlag, os.Getenv(stateDirEnv))
+	if err == nil {
+		err = checkStateDir(stateDir)
+	}
+	dirErr := err
+	if dirErr != nil && customDir {
+		fmt.Fprintln(os.Stderr, stateDirFatal(stateDir, dirErr))
+		os.Exit(2)
+	}
+	if _, cacheErr := os.UserCacheDir(); cacheErr != nil && dirErr == nil {
+		if n := noCacheDirNotice(stateDir, customDir, cacheErr); n != "" {
+			fmt.Fprintln(os.Stderr, n)
+		}
+	}
+	logger := &cliLog{term: os.Stderr, quiet: *quiet, version: version, pid: os.Getpid()}
+	if logPath := logTarget(*logFlag, stateDir); logPath != "" {
+		file, err := openRotating(logPath, logMax, *logKeep, func(err error) {
+			fmt.Fprintf(os.Stderr, "passage-cli: log not written to \"%s\": %s\n", logPath, reasonText(err))
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, logFileFatal(logPath, err))
+			os.Exit(2)
+		}
+		defer file.Close()
+		logger.file = file
+	}
+	var (
+		state       tunnel.StateFile
+		cfg         tunnel.Config
+		stateExists bool
+		fatal       error
+	)
+	if dirErr != nil && !hasStateFile(stateDir) {
+		// Nothing to read from a directory that cannot be used.
+		state = vault.File{V: vault.New(stateDir, vault.PortableIn(stateDir)), Name: stateName}
+	} else {
+		state, cfg, stateExists, fatal = loadState(stateDir, logger)
+	}
 	if fatal != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
 		os.Exit(1)
 	}
-	var err error
 	if *link != "" {
 		result, importErr := tunnel.ImportLink(cfg, *link, false)
 		if importErr == nil && result.Mode == "subscribe" {
@@ -110,9 +188,9 @@ func main() {
 	cfg.Operator = *operator
 	cfg.My = *my
 	cfg.IrohBinary = irohHelper(*iroh)
-	cfg.PrivateDir = privateDir()
+	cfg.PrivateDir = stateDir
 	// What the router learns per network, kept across runs.
-	if os.MkdirAll(cfg.PrivateDir, 0o700) == nil {
+	if dirErr == nil {
 		cfg.StateFile = filepath.Join(cfg.PrivateDir, "router-state.json")
 	}
 
@@ -127,10 +205,12 @@ func main() {
 		}
 		return
 	}
-	for _, r := range cfg.Routes {
-		if r.Type == "iroh" && cfg.IrohBinary == "" {
-			fmt.Fprintln(os.Stderr, "passage-cli: no passage-iroh helper found, iroh routes will fail")
-			break
+	if hasIrohRoute(cfg) {
+		if cfg.IrohBinary == "" {
+			logger.Always("passage-cli: no passage-iroh helper found, iroh routes will fail")
+		}
+		if w := longPathWarning(stateDir, runtime.GOOS); w != "" {
+			logger.Always(w)
 		}
 	}
 	if *systemDNS {
@@ -140,28 +220,36 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(2)
 	}
+	saver := &stateSaver{file: state, dir: stateDir, warn: logger}
 	if len(cfg.Subscriptions) > 0 || stateExists {
-		if err := tunnel.SaveSubscriptionStateTo(state, cfg); err != nil {
-			fmt.Fprintln(os.Stderr, "passage-cli: subscription state not saved")
+		if err := tunnel.SaveSubscriptionStateTo(state, cfg); errors.Is(err, errStateHeld) {
+			fmt.Fprintf(os.Stderr, "passage-cli: subscription state not saved to \"%s\": %s\n", stateDir, errStateHeld)
+		} else if err != nil {
+			if dirErr != nil {
+				err = dirErr
+			}
+			fmt.Fprintln(os.Stderr, stateDirNeeded(stateDir, err))
 			os.Exit(1)
 		}
+	} else if dirErr != nil {
+		logger.Always(stateDirWarning(stateDir, dirErr))
 	}
 	t, err := tunnel.Start(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "Passage %s: SOCKS5 on %s, mode %s, %d resolvers (%d system, %d from the link)\n",
-		version, t.Addr(), cfg.Mode, len(cfg.Effective()), len(cfg.SystemResolvers), len(cfg.Resolvers))
+	logger.Info(fmt.Sprintf("Passage %s: SOCKS5 on %s, mode %s, %d resolvers (%d system, %d from the link)",
+		version, t.Addr(), cfg.Mode, len(cfg.Effective()), len(cfg.SystemResolvers), len(cfg.Resolvers)))
 
 	if w := about.Warning(cliLanguage(), tunnel.ReadHelper(cfg.IrohBinary)); w != "" {
-		fmt.Fprintln(os.Stderr, "Warning:", w)
+		logger.Always("Warning: " + w)
 	}
 	if *browserListen != "" {
 		if url := t.PACURL(); url != "" {
-			fmt.Fprintf(os.Stderr, "Browser PAC: %s (%d sites)\n", url, cfg.SiteCount())
+			logger.Always(fmt.Sprintf("Browser PAC: %s (%d sites)", url, cfg.SiteCount()))
 		} else {
-			fmt.Fprintln(os.Stderr, "passage-cli: -browser-listen needs a loopback address that is free")
+			logger.Always("passage-cli: -browser-listen needs a loopback address that is free")
 		}
 	}
 	if *test {
@@ -183,22 +271,107 @@ func main() {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	var tick <-chan time.Time
+	out := &printer{w: os.Stderr, mode: view}
+	lang := cliLanguage()
+	words := statustext.CLITable(lang)
+	statusFile := &statusWriter{path: statusTarget(*statusJSONFlag, stateDir), stdout: os.Stdout, warn: os.Stderr}
+	statusFile.clean()
+	termOn := *every > 0 && !*quiet // status block or line on the terminal
+	if view.Notice && termOn {
+		fmt.Fprintln(os.Stderr, deprecation)
+	}
+	// The status goes out every -status; a terminal's block is redrawn more often.
+	var tick, fileTick, logTick <-chan time.Time
+	step := *every
 	if *every > 0 {
-		tk := time.NewTicker(*every)
+		if view.Redraw {
+			step = min(step, redrawEvery)
+		}
+		tk := time.NewTicker(step)
 		defer tk.Stop()
 		tick = tk.C
 	}
-	printed := time.Time{}
+	if statusFile.path != "" {
+		fileEvery := cmp.Or(*every, time.Minute)
+		tk := time.NewTicker(fileEvery)
+		defer tk.Stop()
+		fileTick = tk.C
+		statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
+	}
+	if logger.file != nil {
+		tk := time.NewTicker(logEvery)
+		defer tk.Stop()
+		logTick = tk.C
+	}
+	printed, logged, loggedStatus := time.Time{}, time.Time{}, time.Time{}
+	showPaths := *paths || *verbose
+	pathLine := func(p soar.PathStat) string {
+		return fmt.Sprintf("  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d",
+			p.Resolver, p.Transport, p.Verified, p.Suspended, p.RTT.Round(time.Millisecond), p.Loss, p.Window, p.NameLen, p.AnswerLimit, p.Successes)
+	}
+	show := func() {
+		s := t.Status(50)
+		for _, e := range s.Events {
+			if e.Time.After(printed) {
+				if !*quiet || isErrorEvent(e.Msg) {
+					out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
+				}
+				printed = e.Time
+			}
+		}
+		if *quiet {
+			return
+		}
+		now := time.Now()
+		if view.JSON {
+			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", now.Format("15:04:05"), statusJSON(s), s.Session)
+			if showPaths {
+				for _, p := range s.Paths {
+					fmt.Fprintln(os.Stderr, pathLine(p))
+				}
+			}
+			return
+		}
+		lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, view)
+		if showPaths {
+			for _, p := range s.Paths {
+				lines = append(lines, cut(pathLine(p), view.Width))
+			}
+		}
+		out.Block(lines)
+	}
+	// toLog writes the events not yet in the file and, every -status interval
+	// (a minute if that is 0), a one-line status.
+	toLog := func() {
+		s := t.Status(50)
+		for _, e := range s.Events {
+			if e.Time.After(logged) {
+				logger.File(e.Time, e.Msg)
+				logged = e.Time
+			}
+		}
+		if now := time.Now(); now.Sub(loggedStatus) >= cmp.Or(*every, time.Minute) {
+			loggedStatus = now
+			lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, viewMode{})
+			logger.File(now, "status "+strings.Join(strings.Fields(strings.Join(lines[1:], " | ")), " "))
+			if *verbose {
+				logger.File(now, fmt.Sprintf("status %s session=%v", statusJSON(s), s.Session))
+			}
+		}
+	}
+	if logger.file != nil {
+		toLog()
+	}
+	if termOn && view.Redraw && !*quiet {
+		show()
+	}
 	for {
 		select {
 		case <-sig:
 			t.Close()
 			return
 		case update := <-t.SubscriptionUpdates():
-			if err := tunnel.SaveSubscriptionStateTo(state, update.Config); err != nil {
-				fmt.Fprintln(os.Stderr, "passage-cli: subscription state not saved")
-			}
+			saver.save(update.Config)
 			if update.Changed {
 				cfg = update.Config
 				cfg.Listen = t.Addr()
@@ -208,26 +381,16 @@ func main() {
 				t.Close()
 				t, err = tunnel.Start(cfg)
 				if err != nil {
-					fmt.Fprintln(os.Stderr, "passage-cli: subscription restart failed")
+					logger.Always("passage-cli: subscription restart failed")
 					return
 				}
 			}
+		case <-fileTick:
+			statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
 		case <-tick:
-			s := t.Status(50)
-			for _, e := range s.Events {
-				if e.Time.After(printed) {
-					fmt.Fprintf(os.Stderr, "%s %s\n", e.Time.Local().Format("15:04:05"), e.Msg)
-					printed = e.Time
-				}
-			}
-			line := statusJSON(s)
-			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", time.Now().Format("15:04:05"), line, s.Session)
-			if *paths {
-				for _, p := range s.Paths {
-					fmt.Fprintf(os.Stderr, "  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d\n",
-						p.Resolver, p.Transport, p.Verified, p.Suspended, p.RTT.Round(time.Millisecond), p.Loss, p.Window, p.NameLen, p.AnswerLimit, p.Successes)
-				}
-			}
+			show()
+		case <-logTick:
+			toLog()
 		}
 	}
 }
@@ -254,14 +417,14 @@ func irohHelper(path string) string {
 	return path
 }
 
-// privateDir is where iroh keeps its socket and session key. The user cache
-// directory keeps the socket path short; macOS limits it to 104 bytes.
-func privateDir() string {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		base = os.TempDir()
+// hasStateFile reports whether dir holds a subscription state, sealed or plain.
+func hasStateFile(dir string) bool {
+	for _, name := range []string{stateName, "subscriptions.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
 	}
-	return filepath.Join(base, "passage")
+	return false
 }
 
 const stateName = "subscription.bin"
@@ -276,10 +439,13 @@ func openState(dir string) (vault.File, error) {
 }
 
 // loadState opens the sealed state in dir and reads it. A key that does not
-// open it sets the file aside and starts empty, after adopting a plain
-// subscriptions.json that was skipped meanwhile. A key store that does not
-// answer is fatal: nothing is changed.
-func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, error) {
+// open it sets the file aside (.lost) and starts empty, after adopting a
+// plain subscriptions.json that was skipped meanwhile. A file that opens but
+// is damaged is copied aside and the start is empty. A file that cannot be
+// read at all is held: nothing is written over it. A key store that does not
+// answer is fatal: nothing is changed. In every case the file on disk keeps
+// its bytes until a good subscription is saved.
+func loadState(dir string, warn io.Writer) (tunnel.StateFile, tunnel.Config, bool, error) {
 	state, err := openState(dir)
 	if err != nil && !errors.Is(err, vault.ErrKeyLost) && !errors.Is(err, vault.ErrKeyUnavailable) {
 		fmt.Fprintln(warn, "passage-cli: old subscription state not moved:", err)
@@ -292,9 +458,22 @@ func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, err
 	}
 	switch {
 	case errors.Is(err, vault.ErrKeyLost):
-		fmt.Fprintln(warn, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
-		if e := state.V.Reset(); e != nil {
+		kept, e := state.V.ResetKept()
+		if e != nil {
 			return state, tunnel.Config{}, false, e
+		}
+		path := kept[stateName]
+		if _, e := os.Stat(filepath.Join(dir, stateName)); path == "" && os.IsNotExist(e) {
+			fmt.Fprintln(warn, "passage-cli: the stored subscription cannot be decrypted (its key is missing or changed); import the link again")
+		} else if path == "" {
+			// Not a sealed file at all (garbage), so Reset left it in place.
+			if path, e = keepCopy(filepath.Join(dir, stateName), time.Now()); e != nil {
+				fmt.Fprintln(warn, stateUnreadableNoCopy(dir, e))
+				return heldState{state}, tunnel.Config{}, false, nil
+			}
+		}
+		if path != "" {
+			fmt.Fprintln(warn, stateUnreadable(dir, "it cannot be decrypted, its key is missing or changed", path))
 		}
 		if _, e := state.V.Adopt(filepath.Join(dir, "subscriptions.json"), stateName); e != nil {
 			if errors.Is(e, vault.ErrKeyUnavailable) {
@@ -306,13 +485,16 @@ func loadState(dir string, warn io.Writer) (vault.File, tunnel.Config, bool, err
 		if errors.Is(err, vault.ErrKeyUnavailable) {
 			return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
 		}
+		if errors.Is(err, errStateDamaged) || errors.Is(err, vault.ErrKeyLost) {
+			return state, tunnel.Config{}, false, nil // already copied and said
+		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
+			return afterBadRead(state, dir, err, warn)
 		}
 	case errors.Is(err, vault.ErrKeyUnavailable):
 		return state, tunnel.Config{}, false, errors.New("the key store did not answer; nothing was changed")
 	case err != nil:
-		fmt.Fprintln(warn, "passage-cli: subscription state not loaded")
+		return afterBadRead(state, dir, err, warn)
 	}
 	return state, cfg, exists, nil
 }
@@ -327,11 +509,11 @@ func loadSubscriptions(file tunnel.StateFile) (tunnel.Config, bool, error) {
 		return cfg, true, err
 	}
 	if err = json.Unmarshal(raw, &cfg); err != nil {
-		return tunnel.Config{}, true, err
+		return tunnel.Config{}, true, errStateDamaged
 	}
 	normalized, err := cfg.Normalize()
 	if err != nil {
-		return tunnel.Config{}, true, err
+		return tunnel.Config{}, true, errStateDamaged
 	}
 	return normalized, true, nil
 }
