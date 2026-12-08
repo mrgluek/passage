@@ -62,7 +62,7 @@ func chooseView(format string, stderr *os.File, getenv func(string) string) (vie
 	return m, nil
 }
 
-func isWindows() bool { return runtime.GOOS == "windows" }
+var isWindows = func() bool { return runtime.GOOS == "windows" }
 
 // viewInfo is what the block shows besides the router's status.
 type viewInfo struct {

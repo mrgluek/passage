@@ -137,22 +137,27 @@ func TestChooseView(t *testing.T) {
 		env          func(string) string
 		want         viewMode
 		errSubstring string
+		windows      bool
 	}{
-		{"auto tty", "auto", true, true, xterm, viewMode{Redraw: true, Color: true, Width: 100}, ""},
-		{"auto non-tty", "auto", false, true, xterm, viewMode{JSON: true, Notice: true}, ""},
-		{"json tty", "json", true, true, xterm, viewMode{JSON: true}, ""},
-		{"json non-tty", "json", false, true, xterm, viewMode{JSON: true}, ""},
-		{"human non-tty", "human", false, true, xterm, viewMode{}, ""},
-		{"human tty", "human", true, true, xterm, viewMode{Redraw: true, Color: true, Width: 100}, ""},
-		{"no colour", "auto", true, true, env("TERM", "xterm", "NO_COLOR", "1"), viewMode{Redraw: true, Width: 100}, ""},
-		{"dumb", "auto", true, true, env("TERM", "dumb"), viewMode{}, ""},
-		{"no term", "auto", true, true, env(), viewMode{}, ""},
-		{"no vt", "auto", true, false, xterm, viewMode{}, ""},
-		{"bad format", "fancy", true, true, xterm, viewMode{}, "-status-format"},
+		{"auto tty", "auto", true, true, xterm, viewMode{Redraw: true, Color: true, Width: 100}, "", false},
+		{"auto non-tty", "auto", false, true, xterm, viewMode{JSON: true, Notice: true}, "", false},
+		{"json tty", "json", true, true, xterm, viewMode{JSON: true}, "", false},
+		{"json non-tty", "json", false, true, xterm, viewMode{JSON: true}, "", false},
+		{"human non-tty", "human", false, true, xterm, viewMode{}, "", false},
+		{"human tty", "human", true, true, xterm, viewMode{Redraw: true, Color: true, Width: 100}, "", false},
+		{"no colour", "auto", true, true, env("TERM", "xterm", "NO_COLOR", "1"), viewMode{Redraw: true, Width: 100}, "", false},
+		{"dumb", "auto", true, true, env("TERM", "dumb"), viewMode{}, "", false},
+		{"no term", "auto", true, true, env(), viewMode{}, "", false},
+		{"no vt", "auto", true, false, xterm, viewMode{}, "", false},
+		{"bad format", "fancy", true, true, xterm, viewMode{}, "-status-format", false},
+		{"no term windows", "auto", true, true, env(), viewMode{Redraw: true, Color: true, Width: 100}, "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			stubTerm(t, tc.tty, tc.vt, 100)
+			oldWin := isWindows
+			isWindows = func() bool { return tc.windows }
+			t.Cleanup(func() { isWindows = oldWin })
 			got, err := chooseView(tc.format, os.Stderr, tc.env)
 			if tc.errSubstring != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.errSubstring) {
