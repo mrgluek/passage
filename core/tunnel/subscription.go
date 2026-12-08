@@ -301,12 +301,18 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	if trustedAuthor && len(bundle.Updates) > 0 {
 		cfg.UpdateSources = slices.Clone(bundle.Updates)
 	}
+	if trustedAuthor && len(bundle.DoT) > 0 {
+		cfg.DoT = slices.Clone(bundle.DoT)
+	}
+	if trustedAuthor && len(bundle.DoH) > 0 {
+		cfg.DoH = slices.Clone(bundle.DoH)
+	}
 	return claimFreed(cfg).Normalize()
 }
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 4
+const subscriptionSchema = 5
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -557,6 +563,7 @@ func sameApplied(a, b Config, index int) bool {
 		x.RefsCleared == y.RefsCleared && x.Name == y.Name && sameSites(x.Sites, y.Sites) && sameApps(x.Apps, y.Apps) &&
 		slices.Equal(a.Canaries, b.Canaries) && slices.Equal(a.References, b.References) &&
 		slices.Equal(a.UpdateSources, b.UpdateSources) &&
+		slices.Equal(a.DoT, b.DoT) && sameJSON(a.DoH, b.DoH) &&
 		(len(a.Routes) == 0 && len(b.Routes) == 0 || sameJSON(a.Routes, b.Routes)) &&
 		(len(a.RouteEdits) == 0 && len(b.RouteEdits) == 0 || sameJSON(a.RouteEdits, b.RouteEdits))
 }

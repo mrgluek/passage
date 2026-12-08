@@ -326,6 +326,17 @@ func writeKnownState(path string, w *knownStateWriter) {
 	}
 }
 
+// flushRatings starts a write of the ratings that are still waiting for the
+// hour or the 200 results; the router calls it before it closes.
+func flushRatings(path string) {
+	knownStrategies.Lock()
+	defer knownStrategies.Unlock()
+	if knownStrategies.ratingPending > 0 {
+		knownStrategies.ratingPending = 0
+		dirtyKnownLocked(path)
+	}
+}
+
 // flushKnownState waits for pending writes without holding the router lock.
 func flushKnownState(path string) {
 	knownStrategies.Lock()

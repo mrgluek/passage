@@ -215,8 +215,11 @@ func (d *siteDNS) encrypted(ctx context.Context, host string) ([]string, error) 
 		traces = attemptsOf(err)
 	}
 	addrs, err := raceLookups(ctx, host, d.dot, d.doh)
-	if err == nil {
+	if err == nil && (len(addrs) > 0 || len(traces) == 0) {
 		return addrs, nil
+	}
+	if err == nil { // the public tier is empty: keep what the own servers did
+		err = errors.New("no addresses")
 	}
 	if len(traces) > 0 {
 		return nil, &lookupTrace{append(traces, attemptsOf(err)...), err}

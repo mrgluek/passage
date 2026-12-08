@@ -10,7 +10,8 @@
   first; the built-in ones follow. The lookup starts afresh on a network
   change, and the plain system resolver, the last resort, always gets at
   least one second. When a listed name has to go to it, the report log says
-  so with what the other servers answered, at most once a minute.
+  so with what the other servers answered, at most once in ten minutes for a
+  name.
 - Smart ways: the app keeps a 7-day score of how often each way worked on
   each network and tries the better ones first on new sites; the scores,
   without site names, are in the report.

@@ -147,8 +147,16 @@ func dohExchange(ctx context.Context, client *http.Client, endpoint, host string
 	var stage atomic.Value
 	stage.Store("dial")
 	trace := &httptrace.ClientTrace{
-		ConnectDone:      func(_, _ string, err error) { stage.Store("handshake") },
-		TLSHandshakeDone: func(_ tls.ConnectionState, err error) { stage.Store("query") },
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				stage.Store("handshake")
+			}
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				stage.Store("query")
+			}
+		},
 	}
 	ctx = httptrace.WithClientTrace(ctx, trace)
 	var body []byte

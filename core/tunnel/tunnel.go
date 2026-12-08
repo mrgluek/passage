@@ -988,6 +988,7 @@ func (t *Tunnel) Close() {
 		t.client.Close()
 	}
 	t.wg.Wait()
+	flushRatings(t.cfg.StateFile)
 	flushKnownState(t.cfg.StateFile)
 }
 

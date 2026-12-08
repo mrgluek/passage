@@ -213,3 +213,41 @@ func TestSmartSiteDNSFailureRetriesOnceThroughTheTunnel(t *testing.T) {
 		})
 	}
 }
+
+func TestSmartSiteDNSFallbackThroughTheTunnelIsNotRememberedOnReply(t *testing.T) {
+	var d, tu atomic.Int32
+	direct := func(context.Context, string, string) (net.Conn, error) {
+		d.Add(1)
+		return nil, &net.DNSError{Err: "no such host", Name: "example.org", IsNotFound: true}
+	}
+	tt := newBrowserTunnel(t, testSites, direct, echoDialer("t:", &tu))
+	tt.ways[RouteSmart] = way{}
+	tt.mode = ModeAuto
+	entry := tt.sites.match("example.org")
+	browser, local := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		tt.connectSite(local, entry, "example.org", "example.org:443", false)
+		close(done)
+	}()
+	browser.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := browser.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	if n, err := browser.Read(buf); err != nil || n == 0 {
+		t.Fatalf("no reply: %v", err)
+	}
+	browser.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection did not end")
+	}
+	if tu.Load() != 1 {
+		t.Fatalf("tunnel calls %d", tu.Load())
+	}
+	if w, ok := entry.winner(time.Now()); ok {
+		t.Fatalf("remembered %v", w)
+	}
+}

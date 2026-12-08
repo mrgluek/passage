@@ -469,3 +469,14 @@ func TestSiteResolverLogsFallbackOnce(t *testing.T) {
 		t.Fatalf("rebuilt resolver: %d lines: %+v", count(), tt.log.last(10))
 	}
 }
+
+func TestSiteDNSOwnFailureKeptWhenPublicTierIsEmpty(t *testing.T) {
+	failed := func(context.Context, string) ([]string, error) {
+		return nil, traceOf([]dnsAttempt{{Proto: "dot", Server: "own1", Stage: "dial", Result: "refused"}})
+	}
+	d := &siteDNS{ownDot: failed, system: failed, now: time.Now}
+	addrs, err := d.encrypted(context.Background(), "example.net")
+	if len(addrs) != 0 || err == nil || len(attemptsOf(err)) != 1 {
+		t.Fatalf("%v %v", addrs, err)
+	}
+}

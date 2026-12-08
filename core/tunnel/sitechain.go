@@ -441,7 +441,11 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 					cur, _, _ := r.current()
 					exit = routeIDOf(cur)
 				}
-				entry.remember(w.route, exit, t.timeNow(), w.strategy)
+				// A smart-listed site that got the tunnel only after its
+				// name failed to resolve keeps what it knew (see dialSiteRoutes).
+				if w.route != RouteTunnel || entry.tunnel {
+					entry.remember(w.route, exit, t.timeNow(), w.strategy)
+				}
 				if w.route == RouteSmart {
 					t.rateStrategy(entry, w.strategy, true)
 				}
@@ -515,7 +519,8 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			conn, err := t.dialWay(entry, nw, addr)
 			if err != nil {
 				t.siteDialFailed(entry, nw.route, err, t.timeNow())
-				if nw.route == RouteSmart && !errors.Is(err, errSiteDoT) && !errors.Is(err, errDestinationRefused) {
+				var dnsErr *net.DNSError
+				if nw.route == RouteSmart && !errors.Is(err, errSiteDoT) && !errors.Is(err, errDestinationRefused) && !errors.As(err, &dnsErr) {
 					entry.markStrategyBad(nw.strategy, t.timeNow().Add(siteBadFor))
 				}
 				continue

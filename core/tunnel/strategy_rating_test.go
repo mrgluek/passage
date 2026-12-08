@@ -386,7 +386,13 @@ func TestStrategyOrderUsesRatingAndLogsChanges(t *testing.T) {
 	// A site's own fresh winner and bad marks still come first.
 	entry := &siteEntry{name: "one.example"}
 	entry.remember(RouteSmart, "", now, "a")
-	if s, bad := tun.pickSiteStrategy(entry, tun.strategies, now); s.name != "a" || bad {
+	tun.mu.Lock()
+	ordered := tun.siteStrategiesLocked()
+	tun.mu.Unlock()
+	if ordered[0].name == "a" {
+		t.Fatalf("rating order puts the winner first anyway: %q", ordered[0].name)
+	}
+	if s, bad := tun.pickSiteStrategy(entry, ordered, now); s.name != "a" || bad {
 		t.Errorf("own winner: %q %v", s.name, bad)
 	}
 	entry.forget()
@@ -455,4 +461,24 @@ func logText(t *Tunnel) string {
 		out = append(out, e.Msg)
 	}
 	return strings.Join(out, "\n")
+}
+
+func TestRatingFlushedOnClose(t *testing.T) {
+	resetKnownStrategies()
+	defer resetKnownStrategies()
+	path := filepath.Join(t.TempDir(), "state.json")
+	now := time.Now()
+	record(path, "net1", "tlsfrag:1", 1, 0, now) // the first result writes
+	flushKnownState(path)
+	record(path, "net1", "tlsfrag:1", 2, 0, now) // these wait for an hour or 200 results
+	flushRatings(path)
+	flushKnownState(path)
+	resetKnownStrategies()
+	knownStrategies.Lock()
+	loadKnownLocked(path)
+	r := rateBuckets("tlsfrag:1", knownStrategies.ratings["net1"]["tlsfrag:1"], ratingDayOf(now))
+	knownStrategies.Unlock()
+	if r.OK != 3 {
+		t.Fatalf("after a reload: %+v", r)
+	}
 }
