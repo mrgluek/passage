@@ -501,6 +501,23 @@ func TestReportMasksOwnIPv6Prefix(t *testing.T) {
 	}
 }
 
+func TestReportKeepsStrategyRatings(t *testing.T) {
+	var report map[string]any
+	status := map[string]any{"strategies": tunnel.StrategyReport{Networks: []tunnel.StrategyNetwork{{
+		Network: "deadbeef", Current: true,
+		Lines: []string{"tlsfrag:1 ok=12 fail=1 rating=0.87 days=3", "split:2 ok=0 fail=2 rating=0.25 days=1"},
+	}}}, "operator": "Example Operator"}
+	raw, _ := json.Marshal(status)
+	json.Unmarshal(raw, &report)
+	delete(report, "operator")
+	maskReportAddresses(report, []netip.Prefix{netip.MustParsePrefix("192.0.2.4/32")})
+	got, _ := json.Marshal(report)
+	want := `{"strategies":{"networks":[{"current":true,"lines":["tlsfrag:1 ok=12 fail=1 rating=0.87 days=3","split:2 ok=0 fail=2 rating=0.25 days=1"],"network":"deadbeef"}]}}`
+	if string(got) != want {
+		t.Fatalf("report: %s", got)
+	}
+}
+
 func TestReportRedactsEveryString(t *testing.T) {
 	report := map[string]any{
 		"error":        "token=private-value",

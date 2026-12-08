@@ -52,7 +52,7 @@ func SaveSubscriptionState(path string, cfg Config) error {
 
 // SaveSubscriptionStateTo writes the state to file.
 func SaveSubscriptionStateTo(file StateFile, cfg Config) error {
-	state := Config{Subscriptions: slices.Clone(cfg.Subscriptions), UpdateSources: cfg.UpdateSources}
+	state := Config{Subscriptions: slices.Clone(cfg.Subscriptions), UpdateSources: cfg.UpdateSources, DoT: cfg.DoT, DoH: cfg.DoH}
 	for i := range state.Subscriptions {
 		state.Subscriptions[i].SourceStats = state.Subscriptions[i].retainedSourceStats()
 	}
@@ -208,6 +208,14 @@ func RestoreSubscriptionStateFrom(cfg Config, file StateFile) (Config, error) {
 			}
 			if keys, e := authorKeys(); e == nil && len(keys) > 0 && bytes.Equal(saved.Signer, keys[0]) && len(stored.UpdateSources) > 0 {
 				cfg.UpdateSources = slices.Clone(stored.UpdateSources)
+			}
+			if keys, e := authorKeys(); e == nil && len(keys) > 0 && bytes.Equal(saved.Signer, keys[0]) {
+				if len(stored.DoT) > 0 {
+					cfg.DoT = slices.Clone(stored.DoT)
+				}
+				if len(stored.DoH) > 0 {
+					cfg.DoH = slices.Clone(stored.DoH)
+				}
 			}
 			break
 		}

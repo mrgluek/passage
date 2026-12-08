@@ -166,7 +166,8 @@ type siteEntry struct {
 	bad    [numRoutes]time.Time
 	// badStrategy: smart strategies that got no reply for this site lately.
 	badStrategy map[string]time.Time
-	win         siteWin // the route that carried the last connection
+	rated       map[string]time.Time // strategy+outcome -> when counted in the rating
+	win         siteWin              // the route that carried the last connection
 	// tunnelOnly: a tunnel site whose direct or smart way stalled goes
 	// straight to the tunnel until then.
 	tunnelOnly time.Time
@@ -380,7 +381,7 @@ func (s *siteSet) resetMemory() {
 	for _, e := range s.entries {
 		e.mu.Lock()
 		e.win, e.kin, e.bad, e.badStrategy, e.tunnelOnly, e.lastStall = siteWin{}, siteWin{}, [numRoutes]time.Time{}, nil, time.Time{}, time.Time{}
-		e.hosts = nil
+		e.hosts, e.rated = nil, nil
 		e.mu.Unlock()
 	}
 }

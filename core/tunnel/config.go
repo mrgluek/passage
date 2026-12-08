@@ -67,8 +67,12 @@ type Config struct {
 	Key           string   `json:"key"` // server Ed25519 public key, standard base64
 	Resolvers     []string `json:"resolvers"`
 	Canaries      []string `json:"canaries,omitempty"`
-	References    []string `json:"references,omitempty"`
-	TunnelIPv6    bool     `json:"tunnel_ipv6,omitempty"` // IPv6 destinations allowed by the server
+	// DoT and DoH are the publisher's own DNS servers for site names, asked
+	// before the built-in public ones. They come from a trusted-author bundle.
+	DoT        []string          `json:"dot,omitempty"`
+	DoH        []links.DoHServer `json:"doh,omitempty"`
+	References []string          `json:"references,omitempty"`
+	TunnelIPv6 bool              `json:"tunnel_ipv6,omitempty"` // IPv6 destinations allowed by the server
 	// ProbeTargets fixes the hosts the monitor TLS-probes to decide the route
 	// (host:port, bare host = :443). Empty = learn them from the hostnames
 	// that pass through the proxy.
@@ -251,6 +255,12 @@ func (c Config) Normalize() (Config, error) {
 		}
 	}
 	c.SystemResolvers = sys
+	if links.ValidateDoT(c.DoT) != nil {
+		c.DoT = nil
+	}
+	if links.ValidateDoH(c.DoH) != nil {
+		c.DoH = nil
+	}
 
 	cs, err := hostPorts(c.Canaries, "canaries")
 	if err != nil {

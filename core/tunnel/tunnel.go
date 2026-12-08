@@ -246,6 +246,16 @@ type Tunnel struct {
 	// guarded by mu.
 	ways       [numRoutes]way
 	strategies []strategy
+	// ordered is strategies in rating order for this network, cached by
+	// the rating version and day; guarded by mu.
+	ordered    []strategy
+	orderSrc   []string
+	orderFirst string
+	orderLogAt time.Time
+	orderVer   uint64
+	orderDay   int32
+	ratingOnce sync.Once
+	ratingKey  string
 	smartProbe func(ctx context.Context, dial dialFunc, hostport, sni string) error // nil: probeTLSVia
 	probeTLS   func(ctx context.Context, hostport, sni string) error
 	// probeTunnel is probeTLS through the tunnel. established reports a live
@@ -306,16 +316,19 @@ type Tunnel struct {
 	downBytes [numRoutes]atomic.Int64
 
 	// Browser listener (browser.go).
-	sites          *siteSet
-	browserLn      net.Listener
-	pac            []byte
-	browserOpen    atomic.Int64 // browser sockets, handshake included
-	siteOpen       atomic.Int64
-	siteRemotes    map[net.Conn]struct{}                                                       // guarded by mu
-	siteDNS        *siteDNS                                                                    // set in tests; else made on first use
-	siteDataProbe  func(ctx context.Context, dial dialFunc, hostport, sni string) (int, error) // replaces probeData in tests
-	siteOtherProbe func(ctx context.Context, dial dialFunc, addr, name string) error           // replaces probeOtherName in tests
-	siteDNSOnce    sync.Once
+	sites             *siteSet
+	browserLn         net.Listener
+	pac               []byte
+	browserOpen       atomic.Int64 // browser sockets, handshake included
+	siteOpen          atomic.Int64
+	siteRemotes       map[net.Conn]struct{}                                                       // guarded by mu
+	siteDNS           *siteDNS                                                                    // set in tests; else made on first use
+	siteDataProbe     func(ctx context.Context, dial dialFunc, hostport, sni string) (int, error) // replaces probeData in tests
+	siteOtherProbe    func(ctx context.Context, dial dialFunc, addr, name string) error           // replaces probeOtherName in tests
+	siteDNSMu         sync.Mutex
+	siteDNSBuilt      bool                 // siteDNS was made by siteResolver, not set from outside
+	siteFallbackAt    time.Time            // under mu
+	siteFallbackNames map[string]time.Time // under mu
 	// siteAfter replaces the tunnel's head-start timer of site dials in tests.
 	siteAfter    func(time.Duration) (<-chan time.Time, func())
 	siteDiagLog  *siteLog
@@ -975,6 +988,7 @@ func (t *Tunnel) Close() {
 		t.client.Close()
 	}
 	t.wg.Wait()
+	flushRatings(t.cfg.StateFile)
 	flushKnownState(t.cfg.StateFile)
 }
 
@@ -1078,6 +1092,7 @@ func (t *Tunnel) Recheck() {
 // tunnel anyway.
 func (t *Tunnel) NetworkChanged() {
 	t.sites.resetMemory()
+	t.rebuildSiteResolver()
 	if p, ok := t.client.(*routePool); ok {
 		p.resetIPv6()
 	}
@@ -2766,6 +2781,8 @@ type Status struct {
 	RelayEvictions int `json:"relay_evictions,omitempty"`
 	// OtherNetworks sums up the "other" group by network and port, never by address.
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
+	// Strategies rates the smart strategies per network over 7 days: names, counts, never sites.
+	Strategies *StrategyReport `json:"strategies,omitempty"`
 	// Frozen counts connections that stopped inside a TLS record early on.
 	Frozen *FreezeSummary `json:"frozen,omitempty"`
 	// Started is when the router started; Health is the plain verdict for the windows.
@@ -2862,6 +2879,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 		Groups:         map[string]GroupStatus{},
 		RelayEvictions: t.evictions,
 		OtherNetworks:  t.others.summary(otherReportTop),
+		Strategies:     t.strategyReport(t.timeNow()),
 		Frozen:         t.freezes.summary(),
 	}
 	for _, f := range t.forwards {

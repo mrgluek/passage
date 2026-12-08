@@ -375,6 +375,20 @@ func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route,
 			}
 			t.siteDialFailed(entry, r, err, now)
 		}
+		// A name no local route could resolve: one try through the tunnel
+		// with the host name, so the exit resolves it. Not remembered, and a
+		// failure here changes nothing.
+		var dnsErr *net.DNSError
+		if (errors.As(last, &dnsErr) || errors.Is(last, errSiteDoT)) && mode != ModeOff &&
+			ways[RouteTunnel].dial != nil && !slices.Contains(tried, RouteTunnel) {
+			tried = append(tried, RouteTunnel)
+			ctx, cancel := context.WithTimeout(t.ctx, ways[RouteTunnel].timeout)
+			c, err := t.siteDial(entry, RouteTunnel, ways, "")(ctx, "tcp", addr)
+			cancel()
+			if err == nil {
+				return c, RouteTunnel, "", tried, nil
+			}
+		}
 	}
 	if last == nil {
 		last = errors.New("no route available")
@@ -387,7 +401,7 @@ func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route,
 // installed smart route counts as one strategy.
 func (t *Tunnel) siteStrategiesLocked() []strategy {
 	if len(t.strategies) > 0 {
-		return t.strategies
+		return t.orderedStrategiesLocked(t.timeNow())
 	}
 	if d := t.ways[RouteSmart].dial; d != nil {
 		return []strategy{{"smart", d}}
@@ -436,8 +450,9 @@ func (t *Tunnel) siteDial(entry *siteEntry, r Route, ways [numRoutes]way, exit s
 }
 
 func (t *Tunnel) siteDialFailed(entry *siteEntry, r Route, err error, now time.Time) {
-	// A refused destination or a DoT failure says nothing about the route.
-	if !errors.Is(err, errDestinationRefused) && !errors.Is(err, errSiteDoT) && t.ctx.Err() == nil {
+	// A refused destination or a DNS failure says nothing about the route.
+	var dnsErr *net.DNSError
+	if !errors.Is(err, errDestinationRefused) && !errors.Is(err, errSiteDoT) && !errors.As(err, &dnsErr) && t.ctx.Err() == nil {
 		entry.markBad(r, now.Add(siteBadFor))
 	}
 }

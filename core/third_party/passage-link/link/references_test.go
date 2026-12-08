@@ -7,6 +7,15 @@ import (
 	"testing"
 )
 
+// repeat08 returns count copies of value.
+func repeat08(value string, count int) []string {
+	out := make([]string, count)
+	for i := range out {
+		out[i] = value
+	}
+	return out
+}
+
 func referencesBundle() Bundle {
 	return Bundle{V: 2, Kind: "routes", Mode: "replace", Sub: bytes.Repeat([]byte{1}, 16), Revision: 1, Routes: []Route{{ID: "web", Type: "wss", Wire: "wss-v1", Params: map[string]any{"endpoint": "wss://example.org/route", "key": bytes.Repeat([]byte{7}, 32)}}}}
 }

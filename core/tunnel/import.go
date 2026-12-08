@@ -121,6 +121,12 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 			clearRefsMarkers(result.Config.Subscriptions, -1)
 		}
 	}
+	if decoded.Signature == "trusted_author" && len(decoded.Bundle.DoT) > 0 {
+		result.Config.DoT = slices.Clone(decoded.Bundle.DoT)
+	}
+	if decoded.Signature == "trusted_author" && len(decoded.Bundle.DoH) > 0 {
+		result.Config.DoH = slices.Clone(decoded.Bundle.DoH)
+	}
 	if decoded.Signature == "trusted_author" && len(decoded.Bundle.Updates) > 0 {
 		result.Config.UpdateSources = decoded.Bundle.Updates
 	}
