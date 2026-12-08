@@ -84,6 +84,10 @@ type Bundle struct {
 	Required    []string   `json:"required,omitempty" cbor:"required,omitempty"`
 	// Updates lists more addresses where app releases are published.
 	Updates []string `json:"updates,omitempty" cbor:"updates,omitempty"`
+	// DoT and DoH are the publisher's own DNS servers for site names, tried
+	// before the built-in public ones; old apps ignore the keys.
+	DoT []string    `json:"dot,omitempty" cbor:"dot,omitempty"`
+	DoH []DoHServer `json:"doh,omitempty" cbor:"doh,omitempty"`
 }
 type Decoded struct {
 	Bundle      Bundle   `json:"bundle"`
@@ -480,7 +484,7 @@ func (b Bundle) Validate() ([]string, error) {
 	} else if b.Revision != 0 {
 		return nil, errors.New("revision requires subscription id")
 	}
-	if b.Closed && (b.Sub == nil || b.Mode != "replace" || len(b.Routes) != 0 || len(b.Updates) != 0 || len(b.Sources) != 0 || len(b.Canaries) != 0 || len(b.References) != 0 || len(b.Sites) != 0 || len(b.Apps) != 0) {
+	if b.Closed && (b.Sub == nil || b.Mode != "replace" || len(b.Routes) != 0 || len(b.Updates) != 0 || len(b.Sources) != 0 || len(b.Canaries) != 0 || len(b.References) != 0 || len(b.Sites) != 0 || len(b.Apps) != 0 || len(b.DoT) != 0 || len(b.DoH) != 0) {
 		return nil, errors.New("invalid closed subscription")
 	}
 	if b.V != 2 || b.Kind != "routes" || b.Mode != "merge" && b.Mode != "replace" || len(b.Name) > 128 || !b.Closed && len(b.Routes) < 1 || len(b.Routes) > limit {
@@ -505,6 +509,12 @@ func (b Bundle) Validate() ([]string, error) {
 		return nil, err
 	}
 	if err := ValidateUpdates(b.Updates); err != nil {
+		return nil, err
+	}
+	if err := ValidateDoT(b.DoT); err != nil {
+		return nil, err
+	}
+	if err := ValidateDoH(b.DoH); err != nil {
 		return nil, err
 	}
 	ids := map[string]bool{}

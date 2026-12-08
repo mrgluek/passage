@@ -93,3 +93,11 @@ func TestBundleReferencesExplicitEmpty(t *testing.T) {
 		t.Fatalf("absent list marshaled: %s", js)
 	}
 }
+
+func repeat08(value string, count int) []string {
+	out := make([]string, count)
+	for i := range out {
+		out[i] = value
+	}
+	return out
+}
