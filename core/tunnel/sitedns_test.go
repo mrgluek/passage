@@ -211,3 +211,55 @@ func TestNetworkChangeRebuildsSiteResolver(t *testing.T) {
 		t.Fatal("a resolver set from outside was replaced")
 	}
 }
+
+// hangLookup stands in for a DoT or DoH server that accepts and never answers.
+func hangLookup(ctx context.Context, _ string) ([]string, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestSystemFallbackKeepsItsOwnBudget(t *testing.T) {
+	cases := []struct {
+		name   string
+		caller func() (context.Context, context.CancelFunc)
+		max    time.Duration
+	}{
+		{"fresh caller", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 10*time.Second)
+		}, 3200 * time.Millisecond},
+		{"caller expires during DoT/DoH", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 300*time.Millisecond)
+		}, 1200 * time.Millisecond},
+		{"caller already spent", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		}, 500 * time.Millisecond},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			system := func(ctx context.Context, _ string) ([]string, error) {
+				select {
+				case <-time.After(20 * time.Millisecond):
+					return []string{"198.51.100.1"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			d := fakeSiteDNS(hangLookup, system)
+			d.doh = hangLookup
+			ctx, cancel := c.caller()
+			defer cancel()
+			start := time.Now()
+			addrs, err := d.lookup(ctx, "example.org", true)
+			took := time.Since(start)
+			if err != nil || len(addrs) != 1 || addrs[0] != "198.51.100.1" {
+				t.Fatalf("addrs %v err %v after %v", addrs, err, took)
+			}
+			if took > c.max {
+				t.Fatalf("took %v, want under %v", took, c.max)
+			}
+			t.Logf("took %v", took)
+		})
+	}
+}

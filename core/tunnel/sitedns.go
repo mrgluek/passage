@@ -22,6 +22,10 @@ const (
 // siteAddrMin is the least time one of several addresses gets.
 const siteAddrMin = time.Second
 
+// siteSystemMin is the least time the system-resolver fallback gets, even
+// when the caller's time ran out while DoT and DoH were still being tried.
+const siteSystemMin = time.Second
+
 // errSiteDoT: DoT gave no answer for a listed site.
 var errSiteDoT = errors.New("DoT lookup failed")
 
@@ -120,7 +124,13 @@ func (d *siteDNS) lookup(ctx context.Context, host string, fallback bool) ([]str
 		return nil, fmt.Errorf("%w: %w", errSiteDoT, err)
 	}
 	start := time.Now()
-	addrs, serr := d.system(ctx, host)
+	sctx := ctx
+	if dl, ok := ctx.Deadline(); ctx.Err() != nil || ok && time.Until(dl) < siteSystemMin {
+		var cancel context.CancelFunc
+		sctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), siteSystemMin)
+		defer cancel()
+	}
+	addrs, serr := d.system(sctx, host)
 	if d.onFallback != nil {
 		d.onFallback(host, attemptsOf(err), fallbackResult{n: len(addrs), err: serr, ms: time.Since(start).Milliseconds()})
 	}
