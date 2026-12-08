@@ -151,9 +151,18 @@ func dohExchange(ctx context.Context, client *http.Client, endpoint, host string
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) { stage.Store("query") },
 	}
 	ctx = httptrace.WithClientTrace(ctx, trace)
-	body, status, err := dohRequest(ctx, client, http.MethodPost, endpoint, q)
-	if err == nil && (status == http.StatusMethodNotAllowed || status == http.StatusUnsupportedMediaType) {
+	var body []byte
+	var status int
+	if dohGETFirst(endpoint) {
 		body, status, err = dohRequest(ctx, client, http.MethodGet, endpoint, q)
+	} else {
+		body, status, err = dohRequest(ctx, client, http.MethodPost, endpoint, q)
+		if err == nil && dohTryGET(status) {
+			body, status, err = dohRequest(ctx, client, http.MethodGet, endpoint, q)
+			if err == nil && status == http.StatusOK {
+				dohRememberGET(endpoint)
+			}
+		}
 	}
 	if err != nil {
 		return nil, stage.Load().(string), err
@@ -165,13 +174,65 @@ func dohExchange(ctx context.Context, client *http.Client, endpoint, host string
 	return a, "answer", err
 }
 
+// dohTryGET reports whether a POST answer means the server may still take GET:
+// any client error but not-found and rate limit, which GET would repeat, and
+// not-implemented.
+func dohTryGET(status int) bool {
+	return status != http.StatusNotFound && status != http.StatusTooManyRequests &&
+		(status >= 400 && status < 500 || status == http.StatusNotImplemented)
+}
+
+const (
+	dohGETMemory    = 24 * time.Hour
+	dohGETMemoryMax = 8
+)
+
+// dohGET remembers, in memory only, the endpoints where GET worked after POST
+// was refused. The key is the URL, which holds a secret: it is never logged.
+var dohGET struct {
+	sync.Mutex
+	until map[string]time.Time
+}
+
+func dohGETFirst(endpoint string) bool {
+	dohGET.Lock()
+	defer dohGET.Unlock()
+	t, ok := dohGET.until[endpoint]
+	if ok && !time.Now().Before(t) {
+		delete(dohGET.until, endpoint)
+		return false
+	}
+	return ok
+}
+
+func dohRememberGET(endpoint string) {
+	dohGET.Lock()
+	defer dohGET.Unlock()
+	if _, ok := dohGET.until[endpoint]; !ok && len(dohGET.until) >= dohGETMemoryMax {
+		clear(dohGET.until)
+	}
+	if dohGET.until == nil {
+		dohGET.until = map[string]time.Time{}
+	}
+	dohGET.until[endpoint] = time.Now().Add(dohGETMemory)
+}
+
+// noURL drops the request URL from a transport error: it holds the secret path.
+func noURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
 func dohRequest(ctx context.Context, client *http.Client, method, endpoint string, q []byte) ([]byte, int, error) {
 	var req *http.Request
 	var err error
 	if method == http.MethodGet {
 		u, perr := url.Parse(endpoint)
 		if perr != nil {
-			return nil, 0, perr
+			return nil, 0, noURL(perr)
 		}
 		v := u.Query()
 		v.Set("dns", base64.RawURLEncoding.EncodeToString(q))
@@ -184,16 +245,16 @@ func dohRequest(ctx context.Context, client *http.Client, method, endpoint strin
 		}
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, noURL(err)
 	}
 	req.Header.Set("Accept", "application/dns-message")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, noURL(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return body, resp.StatusCode, err
+	return body, resp.StatusCode, noURL(err)
 }
 
 // dnsQuery builds a query with a random id, recursion desired.

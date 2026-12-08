@@ -2,11 +2,14 @@ package tunnel
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -160,5 +163,102 @@ func TestSiteDNSResetDropsCache(t *testing.T) {
 	d.lookup(context.Background(), "example.net", false)
 	if n.Load() != 2 {
 		t.Fatalf("%d lookups", n.Load())
+	}
+}
+
+func TestDoHPostRefusedFallsBackToGet(t *testing.T) {
+	const secret = "/dns/s3cr3t-token"
+	tests := []struct {
+		name       string
+		postStatus int
+		wantOK     bool
+		wantGets   int32
+	}{
+		{"413", 413, true, 1},
+		{"405", 405, true, 1},
+		{"415", 415, true, 1},
+		{"400", 400, true, 1},
+		{"501", 501, true, 1},
+		{"404", 404, false, 0},
+		{"429", 429, false, 0},
+		{"500", 500, false, 0},
+		{"200", 200, true, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts, gets atomic.Int32
+			inner := dohTestServer(t, nil)
+			var logs strings.Builder
+			log.SetOutput(&logs)
+			defer log.SetOutput(os.Stderr)
+			front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					gets.Add(1)
+					dns, _ := base64.RawURLEncoding.DecodeString(r.URL.Query().Get("dns"))
+					r2 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(dns)))
+					r2.Header.Set("Content-Type", "application/dns-message")
+					inner.Config.Handler.ServeHTTP(w, r2)
+					return
+				}
+				posts.Add(1)
+				if tc.postStatus != 200 {
+					http.Error(w, "no", tc.postStatus)
+					return
+				}
+				inner.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			client := front.Client()
+			dohClient = func([]string) *http.Client { return client }
+			endpoint := front.URL + secret
+			defer func() {
+				dohGET.Lock()
+				clear(dohGET.until)
+				dohGET.Unlock()
+			}()
+
+			addrs, stage, err := dohExchange(context.Background(), client, endpoint, "www.example.net", 1)
+			if tc.wantOK != (err == nil && len(addrs) == 1) {
+				t.Fatalf("addrs %v stage %s err %v", addrs, stage, err)
+			}
+			if posts.Load() != 1 || gets.Load() != tc.wantGets {
+				t.Fatalf("posts %d gets %d", posts.Load(), gets.Load())
+			}
+			if err != nil && strings.Contains(err.Error(), "s3cr3t") {
+				t.Fatalf("secret in error: %v", err)
+			}
+			if tc.wantGets == 1 {
+				if _, _, err := dohExchange(context.Background(), client, endpoint, "www.example.net", 28); err != nil {
+					t.Fatal(err)
+				}
+				if posts.Load() != 1 || gets.Load() != 2 {
+					t.Fatalf("second call: posts %d gets %d", posts.Load(), gets.Load())
+				}
+			}
+			// A failed lookup must not leak the path in its error or the log.
+			front.Close()
+			_, lerr := dohLookup(context.Background(), "www.example.net", []dohServer{{URL: endpoint, Label: "own1"}})
+			if lerr == nil || strings.Contains(lerr.Error(), "s3cr3t") || strings.Contains(logs.String(), "s3cr3t") {
+				t.Fatalf("lookup err %v, log %q", lerr, logs.String())
+			}
+			_, _, derr := dohExchange(context.Background(), client, endpoint, "www.example.net", 1)
+			if derr == nil || strings.Contains(derr.Error(), "s3cr3t") {
+				t.Fatalf("exchange err %v", derr)
+			}
+		})
+	}
+}
+
+func TestDoHGetMemoryExpires(t *testing.T) {
+	const ep = "https://example.org/dns/x"
+	dohRememberGET(ep)
+	if !dohGETFirst(ep) {
+		t.Fatal("not remembered")
+	}
+	dohGET.Lock()
+	dohGET.until[ep] = time.Now().Add(-time.Second)
+	dohGET.Unlock()
+	if dohGETFirst(ep) {
+		t.Fatal("memory did not expire")
 	}
 }
