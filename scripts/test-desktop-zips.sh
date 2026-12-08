@@ -34,4 +34,10 @@ grep -q "passage-0.9.13-darwin-arm64.zip is missing" "$tmp/warn" || fail "no war
 rm "$tmp/src/passage-0.9.16-darwin-amd64.zip"
 if "$root/desktop-zips.sh" 0.9.16 "$tmp/src" "$tmp/dest2" 2> /dev/null; then fail "accepted a missing latest ZIP"; fi
 
+# A pre-release name and no numeric versions in the directory is not an error.
+mkdir "$tmp/rc" "$tmp/rcdest"
+for t in $targets; do : > "$tmp/rc/passage-0.9.18-rc1-$t.zip"; done
+"$root/desktop-zips.sh" 0.9.18-rc1 "$tmp/rc" "$tmp/rcdest" 2> /dev/null || fail "pre-release with no older versions"
+[ "$(names "$tmp/rcdest" | wc -l)" -eq 3 ] || fail "pre-release file count"
+
 echo ok

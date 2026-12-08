@@ -25,7 +25,7 @@ old_versions=$(
     for target in $targets; do
       if [[ $f == *-"$target".zip ]]; then echo "${f%-"$target".zip}"; fi
     done
-  done | grep -E '^[0-9][0-9.]*$' | sort -uV | awk -v v="$version" '$0 == v { exit } { print }' | tail -n "$keep_old"
+  done | { grep -E '^[0-9][0-9.]*$' || true; } | sort -uV | awk -v v="$version" '$0 == v { exit } { print }' | tail -n "$keep_old"
 )
 for old in $old_versions; do
   for target in $targets; do
