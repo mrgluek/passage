@@ -206,7 +206,10 @@ func TestStateDirCustomHoldsState(t *testing.T) {
 
 func TestResolveStateDir(t *testing.T) {
 	abs := t.TempDir()
-	rel, _ := filepath.Rel(mustWd(t), abs)
+	// A relative path needs a working directory on the same drive (Windows).
+	t.Chdir(t.TempDir())
+	rel := "state"
+	wantRel := filepath.Join(mustWd(t), rel)
 	tests := []struct {
 		name, flag, env, want string
 		custom                bool
@@ -214,7 +217,7 @@ func TestResolveStateDir(t *testing.T) {
 		{"flag beats env", abs, "/elsewhere", abs, true},
 		{"env", "", abs, abs, true},
 		{"blank values are unset", " ", "", defaultStateDir(), false},
-		{"relative becomes absolute", rel, "", abs, true},
+		{"relative becomes absolute", rel, "", wantRel, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -335,5 +338,16 @@ func TestNoCacheDirNotice(t *testing.T) {
 	}
 	if got := noCacheDirNotice("/home/u/.cache/passage", false, nil); got != "" {
 		t.Errorf("cache directory found: %q", got)
+	}
+}
+
+// A Windows path shows as typed, not with its backslashes doubled.
+func TestMessagesKeepBackslashes(t *testing.T) {
+	dir := `C:\Users\me\AppData\Local\passage`
+	err := errors.New("denied")
+	for _, msg := range []string{stateDirFatal(dir, err), stateDirWarning(dir, err), stateDirNeeded(dir, err), noCacheDirNotice(dir, false, err)} {
+		if !strings.Contains(msg, `"`+dir+`"`) {
+			t.Errorf("path changed: %s", msg)
+		}
 	}
 }

@@ -68,6 +68,12 @@ func TestStatusFileAtomic(t *testing.T) {
 			default:
 			}
 			b, err := os.ReadFile(path)
+			if err != nil && runtime.GOOS == "windows" && strings.Contains(err.Error(), "used by another process") {
+				// Windows: opening the file while it is replaced can fail for a
+				// moment. A reader retries; it never sees half a file.
+				time.Sleep(time.Millisecond)
+				continue
+			}
 			if err != nil {
 				bad = "read: " + err.Error()
 				return
@@ -76,6 +82,7 @@ func TestStatusFileAtomic(t *testing.T) {
 				bad = "invalid or truncated: " + string(b[:min(len(b), 40)])
 				return
 			}
+			time.Sleep(time.Millisecond) // leave the writer room to rename on Windows
 		}
 	}()
 	// Documents that grow and shrink: an in-place rewrite would be seen half done.
