@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.19
+
+- Site names: a name from the site list that no local resolver could answer
+  is tried once more through the tunnel, so the exit looks it up. A failed
+  lookup no longer marks a route as bad.
+- Site names are now looked up over both DNS-over-TLS and DNS-over-HTTPS. A
+  subscription can bring its own servers of both kinds, which are asked
+  first; the built-in ones follow. The lookup starts afresh on a network
+  change, and the plain system resolver, the last resort, always gets at
+  least one second. When a listed name has to go to it, the report log says
+  so with what the other servers answered, at most once a minute.
+- Smart ways: the app keeps a 7-day score of how often each way worked on
+  each network and tries the better ones first on new sites; the scores,
+  without site names, are in the report.
+- Older apps ignore the new subscription fields, so a subscription with
+  its own DNS servers still works for them.
+
 ## 0.9.18
 
 - Updates: pressing Update after the offered release has been replaced by a
