@@ -55,6 +55,9 @@ func (f fakeUpdateTransport) DownloadFresh(ctx context.Context, offer *update.Of
 		return offer, ctx.Err()
 	}
 	if f.failure != nil {
+		if f.fresh != nil {
+			return f.fresh, f.failure
+		}
 		return offer, f.failure
 	}
 	if f.fresh != nil {
@@ -475,5 +478,35 @@ func TestDownloadShowsNewVersionAfterRecheck(t *testing.T) {
 	t.Cleanup(func() { os.Remove(a.updater.archive) })
 	if v.Version != "1.0.2" || !strings.HasSuffix(a.updater.archive, fresh.File.SHA256+".zip") {
 		t.Fatalf("%+v %s", v, a.updater.archive)
+	}
+}
+
+// A download that switches to a newer release and then fails must not leave
+// the older release's archive marked as ready for the new offer.
+func TestFailedDownloadOfNewerReleaseDropsOldArchive(t *testing.T) {
+	a, _ := testUpdateApp(t)
+	sum := sha256.Sum256([]byte("zip"))
+	old := &update.Offer{Version: "1.0.1", File: update.File{Name: "old.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])}}
+	fresh := &update.Offer{Version: "1.0.2", File: update.File{Name: "new.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])[:63] + "0"}}
+	a.updateTransport = fakeUpdateTransport{offer: old}
+	if err := a.checkUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "available")
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "ready")
+	a.mu.Lock()
+	t.Cleanup(func() { os.Remove(a.updater.archive) })
+	a.updater.state = "error" // an install that failed leaves the archive in place
+	a.mu.Unlock()
+	a.updateTransport = fakeUpdateTransport{fresh: fresh, failure: errors.New("download failed")}
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	v := waitUpdate(t, a, "error")
+	if v.Version != "1.0.2" || v.Ready {
+		t.Fatalf("%+v", v)
 	}
 }

@@ -239,6 +239,7 @@ func (a *App) downloadUpdate() error {
 		if got != nil && (got.Version != offer.Version || got.File != offer.File) {
 			a.event("update offer changed: %s", got.Version)
 			a.updater.offer = got
+			a.updater.archive = "" // the old archive belongs to the old offer
 			a.updater.total = got.File.Size
 		}
 		switch {
