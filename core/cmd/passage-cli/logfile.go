@@ -61,6 +61,9 @@ type rotatingFile struct {
 	size    int64
 	retryAt time.Time // no reopen or rotation attempt before this
 	failed  bool
+	// rotateFailed: the last rotation failed, so a good write does not
+	// clear failed (the next retry would report it again).
+	rotateFailed bool
 }
 
 func openRotating(path string, max int64, keep int, onError func(error)) (*rotatingFile, error) {
@@ -119,6 +122,7 @@ func (r *rotatingFile) rotate() {
 			err = renameRetry(r.path, r.path+".1")
 		}
 	}
+	r.rotateFailed = err != nil
 	if err != nil {
 		r.fail(fmt.Errorf("log not rotated: %s", reasonText(err)))
 	}
@@ -153,7 +157,9 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 		r.fail(err)
 		return len(p), nil
 	}
-	r.failed = false
+	if !r.rotateFailed {
+		r.failed = false
+	}
 	return n, nil
 }
 

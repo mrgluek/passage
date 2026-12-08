@@ -344,3 +344,30 @@ func TestNoLogFileWithoutFlag(t *testing.T) {
 		t.Errorf("log file created without -log-file (err %v)", err)
 	}
 }
+
+// A rotation that keeps failing is reported once, not once a minute.
+func TestRotationFailureReportedOnceAcrossRetries(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs directory permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "logs")
+	path := filepath.Join(dir, "passage.log")
+	var errs []error
+	r, err := openRotating(path, 100, 2, func(err error) { errs = append(errs, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	r.Write([]byte(strings.Repeat("a", 59) + "\n"))
+	os.Chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	for i := 0; i < 5; i++ {
+		r.Write([]byte(strings.Repeat("b", 59) + "\n"))
+		now = now.Add(2 * logRetryAfter)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("want one report, got %d: %v", len(errs), errs)
+	}
+}
