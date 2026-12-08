@@ -97,6 +97,9 @@ func main() {
 	if err == nil && *logKeep < 0 {
 		err = fmt.Errorf("-log-keep must not be negative")
 	}
+	if err == nil && *every < 0 {
+		err = fmt.Errorf("-status must not be negative")
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(2)
