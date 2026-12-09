@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +222,42 @@ func TestTrafficCountsSiteListConnections(t *testing.T) {
 	open, conns, _, _ := traffic(s)
 	if open != 5 || conns != 158 {
 		t.Errorf("open %d, conns %d; want 5, 158", open, conns)
+	}
+}
+
+// screen applies the cursor-up and erase codes of a printer's output.
+func screen(out string) []string {
+	var lines []string
+	for _, part := range strings.SplitAfter(out, "\n") {
+		for strings.HasPrefix(part, "\x1b[") {
+			var n int
+			if _, err := fmt.Sscanf(part, "\x1b[%dA\x1b[J", &n); err != nil {
+				break
+			}
+			lines = lines[:max(0, len(lines)-n)]
+			part = part[strings.Index(part, "J")+1:]
+		}
+		if part != "" {
+			lines = append(lines, strings.TrimRight(part, "\n"))
+		}
+	}
+	return lines
+}
+
+func TestWarningsSurviveTheStatusRedraw(t *testing.T) {
+	var buf bytes.Buffer
+	p := &printer{w: &buf, mode: viewMode{Redraw: true}}
+	p.Block([]string{"a1", "a2"})
+	// A status file that cannot be written warns once, through the printer.
+	sw := &statusWriter{path: filepath.Join(t.TempDir(), "missing", "status.json"), warn: p}
+	sw.write([]byte("{}"))
+	p.Block([]string{"b1", "b2"})
+	p.Block([]string{"c1", "c2"})
+	got := strings.Join(screen(buf.String()), "\n")
+	if !strings.Contains(got, "status not written") {
+		t.Fatalf("warning erased by the redraw:\n%s", got)
+	}
+	if !strings.HasSuffix(got, "c1\nc2") {
+		t.Fatalf("block not at the bottom:\n%s", got)
 	}
 }

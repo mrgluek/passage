@@ -136,10 +136,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, n)
 		}
 	}
-	logger := &cliLog{term: os.Stderr, quiet: *quiet, version: version, pid: os.Getpid()}
+	out := &printer{w: os.Stderr, mode: view}
+	logger := &cliLog{term: out, quiet: *quiet, version: version, pid: os.Getpid()}
 	if logPath := logTarget(*logFlag, stateDir); logPath != "" {
 		file, err := openRotating(logPath, logMax, *logKeep, func(err error) {
-			fmt.Fprintf(os.Stderr, "passage-cli: log not written to \"%s\": %s\n", logPath, reasonText(err))
+			fmt.Fprintf(out, "passage-cli: log not written to \"%s\": %s\n", logPath, reasonText(err))
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, logFileFatal(logPath, err))
@@ -271,10 +272,9 @@ func main() {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	out := &printer{w: os.Stderr, mode: view}
 	lang := cliLanguage()
 	words := statustext.CLITable(lang)
-	statusFile := &statusWriter{path: statusTarget(*statusJSONFlag, stateDir), stdout: os.Stdout, warn: os.Stderr}
+	statusFile := &statusWriter{path: statusTarget(*statusJSONFlag, stateDir), stdout: os.Stdout, warn: out}
 	statusFile.clean()
 	termOn := *every > 0 && !*quiet // status block or line on the terminal
 	if view.Notice && termOn {

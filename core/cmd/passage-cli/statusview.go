@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -170,6 +171,7 @@ func cut(s string, width int) string {
 // printer writes the status block and the event lines to one stream. On a
 // terminal the block is redrawn in place; events print above it.
 type printer struct {
+	mu    sync.Mutex
 	w     io.Writer
 	mode  viewMode
 	last  []string // the block on screen, redrawn after an event line
@@ -194,6 +196,8 @@ func (p *printer) draw() {
 
 // Line prints one line above the block.
 func (p *printer) Line(line string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.erase()
 	fmt.Fprintln(p.w, line)
 	if p.mode.Redraw && len(p.last) > 0 {
@@ -201,9 +205,20 @@ func (p *printer) Line(line string) {
 	}
 }
 
+// Write takes warnings from components that write to an io.Writer: each line
+// goes above the block, so a redraw does not erase it.
+func (p *printer) Write(b []byte) (int, error) {
+	for _, line := range strings.Split(strings.TrimRight(string(b), "\r\n"), "\n") {
+		p.Line(line)
+	}
+	return len(b), nil
+}
+
 // Block replaces the block on screen; without escape codes it is printed
 // below the earlier ones, after an empty line.
 func (p *printer) Block(lines []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.erase()
 	if !p.mode.Redraw && len(p.last) > 0 {
 		fmt.Fprintln(p.w)
