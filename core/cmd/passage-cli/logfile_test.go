@@ -311,7 +311,10 @@ func TestQuietHidesBannerKeepsFileDetail(t *testing.T) {
 	state := t.TempDir()
 	r := startCLI(t, "", nil, "-state-dir", state, "-log-file", "auto", "-quiet")
 	logPath := filepath.Join(state, "passage.log")
-	got := waitFor(t, logPath, "SOCKS5 on")
+	got := waitFor(t, logPath, " status ") // written just after the banner
+	if !strings.Contains(got, "SOCKS5 on") {
+		t.Errorf("file has no banner:\n%s", got)
+	}
 	if !strings.Contains(got, " status ") {
 		t.Errorf("file has no status line:\n%s", got)
 	}
