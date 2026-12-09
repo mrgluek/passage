@@ -303,7 +303,8 @@ func main() {
 		defer tk.Stop()
 		logTick = tk.C
 	}
-	printed, logged, loggedStatus := time.Time{}, time.Time{}, time.Time{}
+	var printed, logged uint64 // last event Seq shown and logged
+	var loggedStatus time.Time
 	showPaths := *paths || *verbose
 	pathLine := func(p soar.PathStat) string {
 		return fmt.Sprintf("  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d",
@@ -311,12 +312,11 @@ func main() {
 	}
 	show := func() {
 		s := t.Status(50)
-		for _, e := range s.Events {
-			if e.Time.After(printed) {
-				if !*quiet || isErrorEvent(e.Msg) {
-					out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
-				}
-				printed = e.Time
+		var fresh []tunnel.Event
+		fresh, printed = newEvents(s.Events, printed)
+		for _, e := range fresh {
+			if !*quiet || isErrorEvent(e.Msg) {
+				out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
 			}
 		}
 		if *quiet {
@@ -344,11 +344,10 @@ func main() {
 	// (a minute if that is 0), a one-line status.
 	toLog := func() {
 		s := t.Status(50)
-		for _, e := range s.Events {
-			if e.Time.After(logged) {
-				logger.File(e.Time, e.Msg)
-				logged = e.Time
-			}
+		var fresh []tunnel.Event
+		fresh, logged = newEvents(s.Events, logged)
+		for _, e := range fresh {
+			logger.File(e.Time, e.Msg)
 		}
 		if now := time.Now(); now.Sub(loggedStatus) >= cmp.Or(*every, time.Minute) {
 			loggedStatus = now
@@ -393,6 +392,19 @@ func main() {
 			toLog()
 		}
 	}
+}
+
+// newEvents returns the events numbered after seen, and the new last number.
+// Events can share a timestamp, so the sequence number decides.
+func newEvents(events []tunnel.Event, seen uint64) ([]tunnel.Event, uint64) {
+	var fresh []tunnel.Event
+	for _, e := range events {
+		if e.Seq > seen {
+			fresh = append(fresh, e)
+			seen = e.Seq
+		}
+	}
+	return fresh, seen
 }
 
 // irohHelper returns the helper's absolute path, or "" if there is none.

@@ -14,6 +14,9 @@ import (
 type Event struct {
 	Time time.Time `json:"t"`
 	Msg  string    `json:"msg"`
+	// Seq numbers events in the order they were added, so readers can tell
+	// events that share a timestamp apart. 0 means unnumbered.
+	Seq uint64 `json:"seq,omitempty"`
 }
 
 // eventLog is a fixed-size ring of recent events for the diagnostics report.
@@ -21,6 +24,7 @@ type eventLog struct {
 	mu          sync.Mutex
 	buf         []Event
 	next        int
+	seq         uint64
 	full        bool
 	stallLogged map[*hold]time.Time
 	now         func() time.Time
@@ -41,7 +45,8 @@ func (l *eventLog) add(format string, args ...any) {
 func (l *eventLog) addAt(now time.Time, format string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.buf[l.next] = Event{Time: now.UTC(), Msg: reporttext.LocalEndpoints(reporttext.Secrets(fmt.Sprintf(format, args...)))}
+	l.seq++
+	l.buf[l.next] = Event{Time: now.UTC(), Msg: reporttext.LocalEndpoints(reporttext.Secrets(fmt.Sprintf(format, args...))), Seq: l.seq}
 	l.next = (l.next + 1) % len(l.buf)
 	if l.next == 0 {
 		l.full = true
