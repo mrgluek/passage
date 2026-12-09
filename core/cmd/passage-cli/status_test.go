@@ -30,18 +30,33 @@ func TestStatusWithoutConnectionEvidence(t *testing.T) {
 	}
 }
 
-func TestNewEventsKeepsEventsWithTheSameTimestamp(t *testing.T) {
+func TestEventCursorKeepsEventsWithTheSameTimestamp(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	events := []tunnel.Event{{Time: at, Msg: "a", Seq: 1}, {Time: at, Msg: "b", Seq: 2}, {Time: at, Msg: "c", Seq: 3}}
-	fresh, seen := newEvents(events[:1], 0)
-	if len(fresh) != 1 || seen != 1 {
-		t.Fatalf("first pass: %v %d", fresh, seen)
+	var c eventCursor
+	if fresh := c.fresh(events[:1]); len(fresh) != 1 {
+		t.Fatalf("first pass: %v", fresh)
 	}
-	fresh, seen = newEvents(events, seen)
-	if len(fresh) != 2 || fresh[0].Msg != "b" || fresh[1].Msg != "c" || seen != 3 {
-		t.Fatalf("second pass dropped events with an equal time: %v %d", fresh, seen)
+	fresh := c.fresh(events)
+	if len(fresh) != 2 || fresh[0].Msg != "b" || fresh[1].Msg != "c" {
+		t.Fatalf("second pass dropped events with an equal time: %v", fresh)
 	}
-	if fresh, _ = newEvents(events, seen); len(fresh) != 0 {
+	if fresh = c.fresh(events); len(fresh) != 0 {
 		t.Fatalf("repeated: %v", fresh)
+	}
+}
+
+// A restarted tunnel numbers its events from 1 again; after reset they show.
+func TestEventCursorAfterATunnelRestart(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	var c eventCursor
+	c.fresh([]tunnel.Event{{Time: at, Msg: "old 1", Seq: 1}, {Time: at, Msg: "old 2", Seq: 2}, {Time: at, Msg: "old 3", Seq: 3}})
+	restarted := []tunnel.Event{{Time: at, Msg: "new 1", Seq: 1}, {Time: at, Msg: "new 2", Seq: 2}}
+	if got := c.fresh(restarted); len(got) != 0 {
+		t.Fatalf("without a reset the cursor should still hide them: %v", got)
+	}
+	c.reset()
+	if got := c.fresh(restarted); len(got) != 2 {
+		t.Fatalf("new tunnel's events not shown after reset: %v", got)
 	}
 }

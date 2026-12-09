@@ -303,22 +303,28 @@ func main() {
 		defer tk.Stop()
 		logTick = tk.C
 	}
-	var printed, logged uint64 // last event Seq shown and logged
+	var printed, logged eventCursor // events shown on the terminal and written to the log file
 	var loggedStatus time.Time
 	showPaths := *paths || *verbose
 	pathLine := func(p soar.PathStat) string {
 		return fmt.Sprintf("  %-28s %-4s verified=%-5v susp=%-5v rtt=%-6v loss=%.2f win=%.1f name=%d ans=%d ok=%d",
 			p.Resolver, p.Transport, p.Verified, p.Suspended, p.RTT.Round(time.Millisecond), p.Loss, p.Window, p.NameLen, p.AnswerLimit, p.Successes)
 	}
-	show := func() {
-		s := t.Status(50)
-		var fresh []tunnel.Event
-		fresh, printed = newEvents(s.Events, printed)
-		for _, e := range fresh {
+	printEvents := func(s tunnel.Status) {
+		for _, e := range printed.fresh(s.Events) {
 			if !*quiet || isErrorEvent(e.Msg) {
 				out.Line(fmt.Sprintf("%s %s", e.Time.Local().Format("15:04:05"), e.Msg))
 			}
 		}
+	}
+	logEvents := func(s tunnel.Status) {
+		for _, e := range logged.fresh(s.Events) {
+			logger.File(e.Time, e.Msg)
+		}
+	}
+	show := func() {
+		s := t.Status(50)
+		printEvents(s)
 		if *quiet {
 			return
 		}
@@ -344,11 +350,7 @@ func main() {
 	// (a minute if that is 0), a one-line status.
 	toLog := func() {
 		s := t.Status(50)
-		var fresh []tunnel.Event
-		fresh, logged = newEvents(s.Events, logged)
-		for _, e := range fresh {
-			logger.File(e.Time, e.Msg)
-		}
+		logEvents(s)
 		if now := time.Now(); now.Sub(loggedStatus) >= cmp.Or(*every, time.Minute) {
 			loggedStatus = now
 			lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, viewMode{})
@@ -377,12 +379,20 @@ func main() {
 				if addr := t.BrowserAddr(); addr != "" {
 					cfg.BrowserListen = addr
 				}
+				// The old tunnel's last events, then its numbering ends.
+				old := t.Status(50)
+				if *every > 0 {
+					printEvents(old)
+				}
+				logEvents(old)
 				t.Close()
 				t, err = tunnel.Start(cfg)
 				if err != nil {
 					logger.Always("passage-cli: subscription restart failed")
 					return
 				}
+				printed.reset()
+				logged.reset()
 			}
 		case <-fileTick:
 			statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
@@ -394,18 +404,24 @@ func main() {
 	}
 }
 
-// newEvents returns the events numbered after seen, and the new last number.
-// Events can share a timestamp, so the sequence number decides.
-func newEvents(events []tunnel.Event, seen uint64) ([]tunnel.Event, uint64) {
-	var fresh []tunnel.Event
+// eventCursor remembers the last event a reader has seen. Events can share a
+// timestamp, so the sequence number decides.
+type eventCursor struct{ seen uint64 }
+
+// fresh returns the events numbered after the last one seen.
+func (c *eventCursor) fresh(events []tunnel.Event) []tunnel.Event {
+	var out []tunnel.Event
 	for _, e := range events {
-		if e.Seq > seen {
-			fresh = append(fresh, e)
-			seen = e.Seq
+		if e.Seq > c.seen {
+			out = append(out, e)
+			c.seen = e.Seq
 		}
 	}
-	return fresh, seen
+	return out
 }
+
+// reset is for a new tunnel, which numbers its events from 1 again.
+func (c *eventCursor) reset() { c.seen = 0 }
 
 // irohHelper returns the helper's absolute path, or "" if there is none.
 func irohHelper(path string) string {
