@@ -12,9 +12,8 @@
   switch goes back without restarting the running proxy. While the proxy
   restarts after the switch is turned on, the screen no longer flashes "not
   listening".
-- The Android Telegram tab now says that Telegram calls do not use the proxy
-  and points to Telegram X (FOSS). The desktop app no longer shows that link,
-  because Telegram X is Android-only.
+- Desktop: the Telegram tab no longer links Telegram X (FOSS), which is
+  Android-only. The note that Telegram calls do not use the proxy stays.
 
 ## 0.9.19
 
