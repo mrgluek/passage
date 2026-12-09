@@ -495,7 +495,7 @@ function render(v) {
 
 // ---- The home screen: status, setup steps with app tabs, help.
 const TICK = '<svg class="tick" viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
-const DOWNLOADS = { delta: "https://download.delta.chat", velta: "https://velta.cc/#download", tgx: "https://github.com/AmanoTeam/Telegram-X-FOSS" };
+const DOWNLOADS = { delta: "https://download.delta.chat", velta: "https://velta.cc/#download" };
 let tab = 0, otherOpen = false, tabsOpen = false, showPass = false, flowUntil = 0, lastTraffic = null, shownHome = "";
 function setHidden(id, hidden) { $(id).classList.toggle("hidden", !!hidden); }
 function updateSize(bytes) {
@@ -658,7 +658,7 @@ function renderTabs(v) {
     call("openVelta").then(opened => copy(v.velta_link, t(opened ? "velta_link_opened" : "velta_link_copied")), fail)), download(DOWNLOADS.velta));
   } else if (current === "tab_tg") pane.append(para(t("tab_tg_text")), button(t("h_open_tg"), () =>
     call("openTg").then(opened => copy(v.tg_link, t(opened ? "tg_link_opened" : "tg_link_copied")), fail)),
-    para(t("tab_tg_calls")), download(DOWNLOADS.tgx));
+    para(t("tab_tg_calls")));
   else if (current === "whatsapp") renderWhatsApp(pane, v, true);
   else if (current === "tab_browser") renderBrowserTab(pane, v, para, button);
   else renderOther(pane, v, para);
