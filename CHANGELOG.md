@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.20
+
+- passage-cli: warnings that appear while it runs (a status file or log
+  file that cannot be written, a subscription that cannot be saved) now stay
+  on screen above the status block instead of being erased by its redraw.
+- passage-cli: log lines and events that happen in the same instant are no
+  longer skipped. Status and reports may carry a new `seq` number on events;
+  older readers ignore it.
+- Android: when the PAC browser port cannot get a free local port, the
+  switch goes back without restarting the running proxy. While the proxy
+  restarts after the switch is turned on, the screen no longer flashes "not
+  listening".
+- The Android Telegram tab now says that Telegram calls do not use the proxy
+  and points to Telegram X (FOSS). The desktop app no longer shows that link,
+  because Telegram X is Android-only.
+
 ## 0.9.19
 
 - Site names: a name from the site list that no local resolver could answer
