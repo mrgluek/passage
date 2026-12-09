@@ -42,8 +42,11 @@ internal class BrowserSwitchLogic(
 
     fun restartDone() { restartPending = false }
 
+    /** Whether any status may be shown now: not after the switch went off. */
+    fun mayShowStatus() = enabled()
+
     /** Whether a status without a listening port may be shown now. */
-    fun mayShowNotListening() = !restartPending
+    fun mayShowNotListening() = enabled() && !restartPending
 }
 
 object BrowserPortUi {
@@ -70,7 +73,12 @@ object BrowserPortUi {
                     } catch (_: Throwable) { "" }
                     handler.post {
                         if (detached) return@post
-                        statusView.text = text ?: if (logic.mayShowNotListening()) context.getString(R.string.browser_not_listening) else ""
+                        statusView.text = when {
+                            !logic.mayShowStatus() -> ""
+                            text != null -> text
+                            logic.mayShowNotListening() -> context.getString(R.string.browser_not_listening)
+                            else -> ""
+                        }
                     }
                 }.start()
             }
@@ -112,6 +120,7 @@ object BrowserPortUi {
                 setOnCheckedChangeListener { _, on ->
                     if (!logic.changed(on, PassageService.active)) return@setOnCheckedChangeListener
                     handler.removeCallbacksAndMessages(null)
+                    statusView.text = ""
                     if (logic.restartPending) handler.postDelayed({ logic.restartDone(); refreshStatus() }, 2500)
                     render()
                 }

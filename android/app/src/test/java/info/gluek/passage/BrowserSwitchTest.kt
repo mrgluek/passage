@@ -36,12 +36,22 @@ class BrowserSwitchTest {
     }
 
     @Test fun notListeningIsHiddenWhileTheServiceRestarts() {
-        val f = Fake()
+        val f = Fake(enabled = true)
         assertTrue(f.logic.mayShowNotListening())
-        f.set(true)
+        f.logic.changed(true, true)
         assertFalse(f.logic.mayShowNotListening())
         f.logic.restartDone()
         assertTrue(f.logic.mayShowNotListening())
+    }
+
+    @Test fun nothingIsShownAfterTheSwitchWentOff() {
+        val f = Fake()
+        f.set(true)
+        f.logic.restartDone()
+        assertTrue(f.logic.mayShowNotListening())
+        f.set(false) // a status reply that arrives now must not post "not listening"
+        assertFalse(f.logic.mayShowNotListening())
+        assertFalse(f.logic.mayShowStatus())
     }
 
     @Test fun noRestartPendingWhenTheServiceIsStopped() {
