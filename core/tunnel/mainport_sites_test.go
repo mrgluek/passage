@@ -275,22 +275,28 @@ func TestMainPortSiteNamesNeverMakeGroupsOrProbes(t *testing.T) {
 }
 
 func TestSiteSummaryRunsWithoutTheListener(t *testing.T) {
+	old := siteSummaryEvery
+	siteSummaryEvery = 20 * time.Millisecond
+	t.Cleanup(func() { siteSummaryEvery = old })
 	var d, tu atomic.Int32
 	tt := newMainPortTunnel(t, ModeAuto, testSites, echoDialer("d:", &d), echoDialer("t:", &tu))
 	if _, rep := mainPort(t, tt, "example.org:443"); rep != 0 {
 		t.Fatal(rep)
 	}
-	tt.flushSiteSummary(true)
-	var found bool
-	for _, e := range tt.log.last(50) {
-		if strings.Contains(e.Msg, "example") {
-			t.Fatalf("a log line names a site: %s", e.Msg)
+	// Only the summary loop can write the line: flushSiteSummary is not called here.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, e := range tt.log.last(50) {
+			if strings.Contains(e.Msg, "example") {
+				t.Fatalf("a log line names a site: %s", e.Msg)
+			}
+			if strings.Contains(e.Msg, "site list, last") {
+				return
+			}
 		}
-		found = found || strings.Contains(e.Msg, "site list")
+		time.Sleep(10 * time.Millisecond)
 	}
-	if !found {
-		t.Fatal("no site summary line")
-	}
+	t.Fatal("no site summary line")
 }
 
 // The summary also runs for a browser listener with an empty site list: it
