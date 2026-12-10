@@ -32,13 +32,14 @@ func (e *exit) dial(context.Context, string, string) (net.Conn, error) {
 		n, _ := b.Read(buf)
 		e.mu.Lock()
 		e.hellos = append(e.hellos, append([]byte(nil), buf[:n]...))
+		reply := e.reply
 		e.mu.Unlock()
 		time.Sleep(e.delay)
 		switch {
 		case e.late:
 			b.Write([]byte("x"))
-		case e.reply != "":
-			b.Write([]byte(e.reply))
+		case reply != "":
+			b.Write([]byte(reply))
 		}
 	}()
 	return a, nil

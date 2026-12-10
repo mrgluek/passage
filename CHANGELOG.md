@@ -18,6 +18,9 @@
   for 30 seconds.
 - A destination that an exit refused is skipped on that exit for 10 minutes
   instead of 30 seconds, and forgotten at once on a network change.
+- The route that last carried a listed site is tried first for an hour
+  instead of ten minutes. If that route fails for the site, it is forgotten
+  at once and the next route takes over.
 - Desktop: the Telegram tab no longer links Telegram X (FOSS), which is
   Android-only. The note that Telegram calls do not use the proxy stays.
 

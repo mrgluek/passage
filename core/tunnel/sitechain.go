@@ -526,6 +526,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			cur := r.cur
 			r.mu.Unlock()
 			falls++
+			entry.forgetExit(routeIDOf(cur)) // the remembered exit failed: not preferred again
 			nc, err := t.tunnelFallThrough(entry, cur, addr, started.Add(firstResponseTimeout))
 			r.dropRemote(cur)
 			if err != nil {

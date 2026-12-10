@@ -260,8 +260,9 @@ func (e *siteEntry) tunnelOnlyNow(now time.Time) bool {
 }
 
 // siteWinFor is how long the route (and exit) that last carried a site is
-// tried first, before the others.
-const siteWinFor = 10 * time.Minute
+// tried first, before the others. RAM only; a failure of that route for the
+// host drops it at once, and a network change drops all of it.
+const siteWinFor = 60 * time.Minute
 
 type siteWin struct {
 	route    Route
@@ -311,6 +312,29 @@ func (e *siteEntry) markStrategyBad(name string, until time.Time) {
 		e.win = siteWin{}
 	}
 	e.mu.Unlock()
+}
+
+// forgetExit drops what is remembered about the tunnel route exit, here and
+// in the listed entry's memory for its other hosts: a route that failed for
+// a host must not stay preferred for the next one.
+func (e *siteEntry) forgetExit(exit string) {
+	if exit == "" {
+		return
+	}
+	drop := func(k *siteEntry) {
+		k.mu.Lock()
+		if k.win.route == RouteTunnel && k.win.exit == exit {
+			k.win = siteWin{}
+		}
+		if k.kin.route == RouteTunnel && k.kin.exit == exit {
+			k.kin = siteWin{}
+		}
+		k.mu.Unlock()
+	}
+	drop(e)
+	if e.parent != nil {
+		drop(e.parent)
+	}
 }
 
 func (e *siteEntry) forget() {
