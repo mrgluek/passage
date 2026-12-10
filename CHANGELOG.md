@@ -16,6 +16,8 @@
   the connection and then drops it: the browser's first request is sent again
   through the next exit, and the exit that dropped it is skipped for that site
   for 30 seconds.
+- A destination that an exit refused is skipped on that exit for 10 minutes
+  instead of 30 seconds, and forgotten at once on a network change.
 - Desktop: the Telegram tab no longer links Telegram X (FOSS), which is
   Android-only. The note that Telegram calls do not use the proxy stays.
 

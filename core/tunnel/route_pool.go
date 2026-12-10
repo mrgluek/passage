@@ -34,10 +34,14 @@ var routeStagger = 2 * time.Second
 
 // A destination a route refused is not asked of that route again for
 // refusedFor: apps retry at once, and each ask costs the exit work. One the
-// exit could not reach is skipped only for unreachableFor.
+// exit could not reach is skipped only for unreachableFor. A route that
+// merely dropped a site connection before its first byte (it may be a reset
+// on the way, not a policy) is skipped for droppedFor. The marks are RAM
+// only: a network change clears them, and so does a success on that route.
 const (
-	refusedFor     = 30 * time.Second
+	refusedFor     = 10 * time.Minute
 	unreachableFor = 5 * time.Second
+	droppedFor     = 30 * time.Second
 )
 
 // A route that answered "network unreachable" for an IPv6 destination (or
@@ -405,6 +409,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 				stop()
 				drain()
 				p.mark(r.i, false)
+				p.mu.Lock()
+				delete(p.refused, refusedKey(r.i, address)) // it carries this address now
+				p.mu.Unlock()
 				p.established.Store(true)
 				if recordStats {
 					p.recordRace(order[:started], r.i, r.connect)
@@ -478,6 +485,14 @@ func (p *routePool) withoutRefused(order []int, address string) []int {
 }
 
 func (p *routePool) markRefused(i int, address string, unreachable bool) {
+	skip := refusedFor
+	if unreachable {
+		skip = unreachableFor
+	}
+	p.markRefusedFor(i, address, skip)
+}
+
+func (p *routePool) markRefusedFor(i int, address string, skip time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.clock()
@@ -491,9 +506,11 @@ func (p *routePool) markRefused(i int, address string, unreachable bool) {
 			}
 		}
 	}
-	skip := refusedFor
-	if unreachable {
-		skip = unreachableFor
+	if len(p.refused) >= 1024 { // all still fresh: the marks last minutes now
+		for k := range p.refused {
+			delete(p.refused, k)
+			break
+		}
 	}
 	p.refused[refusedKey(i, address)] = now.Add(skip)
 }
@@ -524,10 +541,12 @@ func (p *routePool) anyIPv6Off() bool {
 	return false
 }
 
-// resetIPv6 forgets the routes' IPv6 answers, after a network change.
+// resetIPv6 forgets the routes' IPv6 answers and refusals, after a network
+// change: what a route refused on the old network may work on the new one.
 func (p *routePool) resetIPv6() {
 	p.mu.Lock()
 	p.noIPv6 = nil
+	p.refused = nil
 	p.mu.Unlock()
 }
 
@@ -719,7 +738,7 @@ func markConnRefused(c net.Conn, address string) bool {
 	if !ok {
 		return false
 	}
-	pc.pool.markRefused(pc.index, address, false)
+	pc.pool.markRefusedFor(pc.index, address, droppedFor)
 	return true
 }
 
