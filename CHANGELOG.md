@@ -12,6 +12,10 @@
   switch goes back without restarting the running proxy. While the proxy
   restarts after the switch is turned on, the screen no longer flashes "not
   listening".
+- A site set to tunnel or tunnel-only now opens when an earlier exit accepts
+  the connection and then drops it: the browser's first request is sent again
+  through the next exit, and the exit that dropped it is skipped for that site
+  for 30 seconds.
 - Desktop: the Telegram tab no longer links Telegram X (FOSS), which is
   Android-only. The note that Telegram calls do not use the proxy stays.
 

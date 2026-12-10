@@ -708,6 +708,21 @@ func (c viaConn) CloseWrite() error {
 	return c.Conn.Close()
 }
 
+// markConnRefused marks the route that carried c as refusing address for
+// refusedFor, as if it had answered "refused": the pool skips it for this
+// address only. False if c is not a pool connection.
+func markConnRefused(c net.Conn, address string) bool {
+	if v, ok := c.(viaConn); ok {
+		c = v.Conn
+	}
+	pc, ok := c.(*poolConn)
+	if !ok {
+		return false
+	}
+	pc.pool.markRefused(pc.index, address, false)
+	return true
+}
+
 func connRouteID(c net.Conn) string {
 	if v, ok := c.(viaConn); ok {
 		c = v.Conn
