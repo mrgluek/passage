@@ -24,6 +24,9 @@
   at once and the next route takes over.
 - Desktop: the Telegram tab no longer links Telegram X (FOSS), which is
   Android-only. The note that Telegram calls do not use the proxy stays.
+- Mail on ports 143, 587 and 25: a connection that gets the server greeting
+  but is cut before the TLS handshake no longer counts as working. After two
+  such cuts the relay moves to the tunnel.
 
 ## 0.9.19
 
