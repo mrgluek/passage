@@ -28,6 +28,9 @@ func earlyFreeze(age time.Duration, received, sent int64) bool {
 	return age <= earlyFreezeAge && received <= earlyFreezeBytes && sent <= earlyFreezeUpload
 }
 
+// tlsHandshakeByte starts a TLS handshake record.
+const tlsHandshakeByte = 0x16
+
 // Variables allow short deadlines in tests.
 var firstResponseTimeout = defaultFirstResponseTimeout
 var responseStallTimeout = defaultResponseStallTimeout
@@ -61,6 +64,17 @@ type responseWatch struct {
 	// "stalled", the bytes written, the bytes still queued (-1 unknown) and
 	// the time since the last server byte (zero when none).
 	decide func(verdict string, written int64, queued int, quiet time.Duration)
+	// deferSuccess: the first server byte is not a success; success runs when
+	// a read starts with a TLS record (plain-start ports, greeting first).
+	deferSuccess bool
+	tlsSeen      bool
+}
+
+// awaiting reports whether a write still waits for a server reply.
+func (c *responseWatch) awaiting() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending
 }
 
 // watchFreeze closes the connection when the server stops inside a TLS
@@ -257,7 +271,14 @@ func (c *responseWatch) Read(b []byte) (int, error) {
 			c.first, c.pending = false, false
 			c.stopTimerLocked()
 			// Serialize the first byte with expiry and subsequent writes.
-			if first && c.success != nil {
+			if c.deferSuccess {
+				if !c.tlsSeen && b[0] == tlsHandshakeByte {
+					c.tlsSeen = true
+					if c.success != nil {
+						c.success()
+					}
+				}
+			} else if first && c.success != nil {
 				c.success()
 			}
 		}

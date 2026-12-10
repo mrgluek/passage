@@ -1353,11 +1353,28 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			read, write := watcher.quiet()
 			return fmt.Sprintf(" after %s, last reply %s ago, last write %s ago, to server %d B, from server %d B", age.Round(time.Second), read.Round(time.Second), write.Round(time.Second), sent, got)
 		}
-		remote = watchResponsesKeep(raw, func() {
+		plain := plainStartRoute(g, addr, route)
+		var confirmed, reported atomic.Bool
+		okFn := func() {
+			if plain && !confirmed.CompareAndSwap(false, true) {
+				return
+			}
 			note(otherOK)
 			poolFeedback(raw, false)
 			t.connectionFeedbackVia(g, route, key, connectionRoute(raw, route), false)
-		}, func(first bool) {
+		}
+		// pendingTLS: a plain-start connection that has not shown TLS yet.
+		pendingTLS := func() bool { return plain && !confirmed.Load() && down.Load() < plainStartMaxBytes }
+		remote = watchResponsesKeep(raw, okFn, func(first bool) {
+			if pendingTLS() {
+				if !reported.CompareAndSwap(false, true) {
+					c.Close()
+					return
+				}
+				t.plainStartCut(g, route, key, connectionRoute(raw, route))
+				c.Close()
+				return
+			}
 			detail := ""
 			if !first {
 				detail = lateNote()
@@ -1369,7 +1386,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			c.Close()
 		}, func() bool {
 			age, got := time.Since(start), down.Load()
-			if earlyFreeze(age, got, up.Load()) {
+			if earlyFreeze(age, got, up.Load()) || pendingTLS() {
 				return false
 			}
 			if kept.CompareAndSwap(false, true) {
@@ -1381,6 +1398,22 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			return true
 		})
 		watcher, _ = remote.(*responseWatch)
+		if plain {
+			watcher.deferSuccess = true
+			timer := time.AfterFunc(plainStartOKDelay, func() {
+				if !watcher.awaiting() {
+					okFn()
+				}
+			})
+			defer timer.Stop()
+			defer func() {
+				// Closed before any TLS, young, little received, after the client wrote.
+				if !confirmed.Load() && time.Since(start) < plainStartOKDelay && down.Load() < plainStartMaxBytes &&
+					up.Load() > 0 && reported.CompareAndSwap(false, true) {
+					t.plainStartCut(g, route, key, connectionRoute(raw, route))
+				}
+			}()
+		}
 		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
 			t.log.add("%s", stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet))
 		}
@@ -3103,6 +3136,36 @@ func (t *Tunnel) connectionFeedbackVia(g *group, r Route, key, via string, stall
 // connectionFeedbackNote is connectionFeedbackVia with a note about the
 // connection (age, bytes) for the event line of a late stall.
 func (t *Tunnel) connectionFeedbackNote(g *group, r Route, key, via, note string, stalled bool, first ...bool) {
+	t.connectionFeedbackOpts(g, r, key, via, note, stalled, false, first...)
+}
+
+// plainStartCut counts a plain-start TLS connection cut before any TLS as a
+// first-reply stall; the move it causes goes to the tunnel.
+func (t *Tunnel) plainStartCut(g *group, r Route, key, via string) {
+	t.connectionFeedbackOpts(g, r, key, via, "", true, true, true)
+}
+
+// plainStartRoute: a relay connection on a port that starts in plain text and
+// upgrades with STARTTLS, on a route that dials the server itself.
+func plainStartRoute(g *group, addr string, r Route) bool {
+	if g == nil || g.kind != kindRelay || r != RouteDirect && r != RouteSmart {
+		return false
+	}
+	_, port, err := net.SplitHostPort(addr)
+	return err == nil && (port == "143" || port == "587" || port == "25")
+}
+
+// plainStartOKAfter: a plain-start connection that stays open this long
+// without a stall counts as working. Plain-start connections do not count a
+// reply as ok at the first byte (the greeting) but at the first TLS record.
+const (
+	plainStartOKAfter  = 20 * time.Second
+	plainStartMaxBytes = 2 << 10
+)
+
+var plainStartOKDelay = plainStartOKAfter
+
+func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string, stalled, noSmart bool, first ...bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	defer t.rememberGroupHoldLocked(g)
@@ -3160,9 +3223,15 @@ func (t *Tunnel) connectionFeedbackNote(g *group, r Route, key, via, note string
 		return
 	}
 	if corroborated && !g.bare() && g.route == r && r != RouteTunnel {
-		next, fail, ok, state := decide(r, probeResult{Stalled: true, SmartOK: t.usableLocked(g, RouteSmart) && !t.groupStalledLocked(g, RouteSmart)}, max(g.failStreak, blockedAfter-1), g.okStreak, true)
+		// Smart strategies only touch a ClientHello at the start of a
+		// connection: a cut after the greeting needs the tunnel.
+		smartOK := t.usableLocked(g, RouteSmart) && !t.groupStalledLocked(g, RouteSmart) && !(noSmart && t.usableLocked(g, RouteTunnel))
+		next, fail, ok, state := decide(r, probeResult{Stalled: true, SmartOK: smartOK}, max(g.failStreak, blockedAfter-1), g.okStreak, true)
 		g.failStreak, g.okStreak, g.state = fail, ok, state
 		if t.mode == ModeAuto && t.usableLocked(g, next) {
+			if noSmart && next == RouteTunnel {
+				t.log.add("%s: plain-start TLS port cut after the greeting, moving to the tunnel", g.name)
+			}
 			t.setRouteLocked(g, next, "stalled")
 		}
 	}
