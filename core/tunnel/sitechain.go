@@ -308,6 +308,9 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 	r.mu.Unlock()
 	t, entry := r.t, r.entry
 	t.noteFreeze("site", w.route.String(), kb, c, w.route == RouteTunnel)
+	if w.route == RouteTunnel {
+		entry.forgetExit(routeIDOf(c)) // frozen: not preferred for this site again
+	}
 	now := t.timeNow()
 	if w.route != RouteTunnel {
 		t.markWayBad(entry, w)
@@ -375,7 +378,9 @@ func (r *siteRelay) replay(c net.Conn, w siteWay, upEnded bool) bool {
 // tunnelFallThrough redials the tunnel for addr without the route that
 // carried cur, which closed before the site's first byte.
 func (t *Tunnel) tunnelFallThrough(entry *siteEntry, cur net.Conn, addr string, deadline time.Time) (net.Conn, error) {
-	if !markConnRefused(cur, addr) {
+	// Without another usable route the drop is left unmarked: a mark would
+	// fail every retry for a while.
+	if !markConnRefusedIfAlternative(cur, addr) {
 		return nil, errNoWay
 	}
 	ctx, cancel := context.WithDeadline(t.ctx, deadline)
@@ -386,11 +391,11 @@ func (t *Tunnel) tunnelFallThrough(entry *siteEntry, cur net.Conn, addr string, 
 	return t.siteDial(entry, RouteTunnel, ways, "")(ctx, "tcp", addr)
 }
 
-// maxTunnelFallThroughs is the number of routes of the pool: at most one
-// fall-through per route; 0 when the tunnel is not a pool.
+// maxTunnelFallThroughs is the number of routes of the pool but one: at most
+// one fall-through per alternative route; 0 when the tunnel is not a pool.
 func (t *Tunnel) maxTunnelFallThroughs() int {
 	if pool, ok := t.client.(*routePool); ok {
-		return len(pool.clients)
+		return max(len(pool.clients)-1, 0)
 	}
 	return 0
 }
@@ -444,16 +449,19 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 	r.mu.Unlock()
 	// A listed tunnel site may fall through to the next route (see above).
 	falls, maxFalls := 0, 0
-	if first.route == RouteTunnel && (entry.tunnel || entry.only) {
+	if entry.tunnel || entry.only { // also when the tunnel comes after direct or smart
 		maxFalls = t.maxTunnelFallThroughs()
 	}
-	wayStart := time.Now()
 
 	select {
 	case <-r.wrote:
 	case <-upDone:
 		return // the browser left before sending anything
 	}
+	// The bounds count from the browser's first bytes, not from a socket it
+	// opened early and kept idle.
+	requestAt := time.Now()
+	wayStart := requestAt
 	wait := siteSwitchWait
 	if entry.tunnel {
 		wait = min(wait, siteTunnelDelay)
@@ -520,14 +528,14 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			continue // its event is on the way
 		}
 		if closed && falls < maxFalls && r.way.route == RouteTunnel && r.tlsFlightLocked() &&
-			time.Since(wayStart) < siteSwitchWait && time.Since(started) < firstResponseTimeout {
+			time.Since(wayStart) < siteSwitchWait && time.Since(requestAt) < firstResponseTimeout {
 			r.switching = true
 			r.gen++ // the dropped remote can no longer answer into this connection
 			cur := r.cur
 			r.mu.Unlock()
 			falls++
 			entry.forgetExit(routeIDOf(cur)) // the remembered exit failed: not preferred again
-			nc, err := t.tunnelFallThrough(entry, cur, addr, started.Add(firstResponseTimeout))
+			nc, err := t.tunnelFallThrough(entry, cur, addr, requestAt.Add(firstResponseTimeout))
 			r.dropRemote(cur)
 			if err != nil {
 				t.noReplyFinal(entry, siteWay{route: RouteTunnel})
@@ -591,6 +599,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			if !r.replay(nc, nw, upEnded) {
 				return
 			}
+			wayStart = time.Now()
 		}
 		if nc == nil {
 			t.siteFailed(entry, host, siteNoReply, nil, t.timeNow().Sub(started), names...)

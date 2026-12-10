@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -64,5 +65,51 @@ func TestRefusalMarksStayBounded(t *testing.T) {
 	}
 	if len(p.refused) > 1024 {
 		t.Fatalf("%d marks", len(p.refused))
+	}
+}
+
+// A connection that only dropped is skipped for droppedFor: 29 s yes, 31 s no.
+func TestDroppedRouteIsSkippedForHalfAMinute(t *testing.T) {
+	const addr = "example.org:443"
+	pipe := func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		return a, nil
+	}
+	for _, c := range []struct {
+		after time.Duration
+		skip  bool
+	}{{29 * time.Second, true}, {31 * time.Second, false}} {
+		now := time.Unix(1000, 0)
+		p := &routePool{clients: []soarClient{&poolFixture{dial: pipe}, &poolFixture{dial: pipe}}, ipv6: []bool{false, false},
+			kinds: []string{"iroh", "iroh"}, ids: []string{"a", "b"}, now: func() time.Time { return now }}
+		conn, err := p.siteDialContext(context.Background(), "tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !markConnRefusedIfAlternative(conn, addr) {
+			t.Fatal("not marked although another route exists")
+		}
+		first := slices.Index(p.ids, routeIDOf(conn))
+		now = now.Add(c.after)
+		got := p.withoutRefused([]int{0, 1}, addr)
+		if skipped := !slices.Contains(got, first); skipped != c.skip {
+			t.Fatalf("after %v: routes %v, skipped %v, want %v", c.after, got, skipped, c.skip)
+		}
+	}
+}
+
+func TestDropOnTheOnlyRouteIsNotMarked(t *testing.T) {
+	p := &routePool{clients: []soarClient{&poolFixture{dial: func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		return a, nil
+	}}}, ipv6: []bool{false}, kinds: []string{"iroh"}, ids: []string{"a"}}
+	conn, err := p.siteDialContext(context.Background(), "tcp", "example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markConnRefusedIfAlternative(conn, "example.org:443") || len(p.refused) != 0 {
+		t.Fatalf("the only route was marked: %v", p.refused)
 	}
 }

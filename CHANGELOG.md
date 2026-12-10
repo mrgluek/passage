@@ -13,9 +13,10 @@
   restarts after the switch is turned on, the screen no longer flashes "not
   listening".
 - A site set to tunnel or tunnel-only now opens when an earlier exit accepts
-  the connection and then drops it: the browser's first request is sent again
-  through the next exit, and the exit that dropped it is skipped for that site
-  for 30 seconds.
+  an HTTPS connection and then drops it before the first reply: the
+  browser's first request is sent again through the next exit, and the exit
+  that dropped it is skipped for that site for 30 seconds. Plain HTTP
+  connections are not retried this way.
 - A destination that an exit refused is skipped on that exit for 10 minutes
   instead of 30 seconds, and forgotten at once on a network change.
 - The route that last carried a listed site is tried first for an hour
