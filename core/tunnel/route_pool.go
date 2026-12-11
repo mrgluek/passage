@@ -758,9 +758,11 @@ func (p *routePool) markDroppedIfAlternative(index int, address string) bool {
 	now := p.clock()
 	host, _, _ := net.SplitHostPort(address)
 	order := p.orderForLocked(net.ParseIP(host), false)
+	// The dropping route does not count as down: its own cooldown ends before
+	// the mark would, and the mark would then block the reserve route.
 	down := false
 	for _, i := range order {
-		if !p.reserveRoute(i) && (now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i)) {
+		if i != index && !p.reserveRoute(i) && (now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i)) {
 			down = true
 		}
 	}

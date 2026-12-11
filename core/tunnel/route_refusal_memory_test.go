@@ -147,6 +147,7 @@ func TestReserveRouteIsNoAlternativeUnlessARegularOneIsDown(t *testing.T) {
 	p.clients = append(p.clients, pipeFixture(t))
 	p.ipv6, p.kinds, p.ids, p.uses = append(p.ipv6, false), append(p.kinds, "iroh"), append(p.ids, "c"), append(p.uses, "")
 	p.failedUntil[2] = now.Add(time.Minute)
+	p.markRefused(2, "example.org:443", false) // the down route cannot carry it: only the reserve is left
 	if !markConnRefusedIfAlternative(conn, "example.org:443") {
 		t.Fatal("not marked although a regular route is down and the reserve can start")
 	}
@@ -168,5 +169,18 @@ func TestSimultaneousDropsDoNotMarkEveryRoute(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%d routes marked, want exactly 1", n)
 		}
+	}
+}
+
+// The dropping route being in its own cooldown does not make the reserve
+// route an alternative: the mark would outlast the cooldown and lock out.
+func TestDropOnARoutePastItsOwnCooldownDoesNotCountThatRouteDown(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &routePool{clients: []soarClient{pipeFixture(t), pipeFixture(t)}, ipv6: []bool{false, false},
+		kinds: []string{"iroh", "iroh"}, ids: []string{"a", "b"}, uses: []string{"", "reserve"}, now: func() time.Time { return now }}
+	conn := dialedPoolConn(t, p, "example.org:443")
+	p.failedUntil = map[int]time.Time{0: now.Add(5 * time.Second)} // the dropping route is cooling down
+	if markConnRefusedIfAlternative(conn, "example.org:443") || len(p.refused) != 0 {
+		t.Fatalf("marked: %v", p.refused)
 	}
 }
