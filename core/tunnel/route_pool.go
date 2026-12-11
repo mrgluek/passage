@@ -34,10 +34,14 @@ var routeStagger = 2 * time.Second
 
 // A destination a route refused is not asked of that route again for
 // refusedFor: apps retry at once, and each ask costs the exit work. One the
-// exit could not reach is skipped only for unreachableFor.
+// exit could not reach is skipped only for unreachableFor. A route that
+// merely dropped a site connection before its first byte (it may be a reset
+// on the way, not a policy) is skipped for droppedFor. The marks are RAM
+// only: a network change clears them, and so does a success on that route.
 const (
-	refusedFor     = 30 * time.Second
+	refusedFor     = 10 * time.Minute
 	unreachableFor = 5 * time.Second
+	droppedFor     = 30 * time.Second
 )
 
 // A route that answered "network unreachable" for an IPv6 destination (or
@@ -405,6 +409,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 				stop()
 				drain()
 				p.mark(r.i, false)
+				p.mu.Lock()
+				delete(p.refused, refusedKey(r.i, address)) // it carries this address now
+				p.mu.Unlock()
 				p.established.Store(true)
 				if recordStats {
 					p.recordRace(order[:started], r.i, r.connect)
@@ -478,8 +485,20 @@ func (p *routePool) withoutRefused(order []int, address string) []int {
 }
 
 func (p *routePool) markRefused(i int, address string, unreachable bool) {
+	skip := refusedFor
+	if unreachable {
+		skip = unreachableFor
+	}
+	p.markRefusedFor(i, address, skip)
+}
+
+func (p *routePool) markRefusedFor(i int, address string, skip time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.markRefusedLocked(i, address, skip)
+}
+
+func (p *routePool) markRefusedLocked(i int, address string, skip time.Duration) {
 	now := p.clock()
 	if p.refused == nil {
 		p.refused = map[string]time.Time{}
@@ -491,9 +510,11 @@ func (p *routePool) markRefused(i int, address string, unreachable bool) {
 			}
 		}
 	}
-	skip := refusedFor
-	if unreachable {
-		skip = unreachableFor
+	if len(p.refused) >= 1024 { // all still fresh: the marks last minutes now
+		for k := range p.refused {
+			delete(p.refused, k)
+			break
+		}
 	}
 	p.refused[refusedKey(i, address)] = now.Add(skip)
 }
@@ -524,10 +545,12 @@ func (p *routePool) anyIPv6Off() bool {
 	return false
 }
 
-// resetIPv6 forgets the routes' IPv6 answers, after a network change.
+// resetIPv6 forgets the routes' IPv6 answers and refusals, after a network
+// change: what a route refused on the old network may work on the new one.
 func (p *routePool) resetIPv6() {
 	p.mu.Lock()
 	p.noIPv6 = nil
+	p.refused = nil
 	p.mu.Unlock()
 }
 
@@ -539,6 +562,10 @@ func (p *routePool) order(ip net.IP) []int { return p.orderFor(ip, false) }
 func (p *routePool) orderFor(ip net.IP, anyRoute bool) []int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.orderForLocked(ip, anyRoute)
+}
+
+func (p *routePool) orderForLocked(ip net.IP, anyRoute bool) []int {
 	now := p.clock()
 	p.tickLocked(now)
 	var ready, reserve, cooling, stalled []int
@@ -706,6 +733,52 @@ func (c viaConn) CloseWrite() error {
 		return cw.CloseWrite()
 	}
 	return c.Conn.Close()
+}
+
+// markConnRefusedIfAlternative marks the route that carried c as refusing
+// address for droppedFor, if the pool has another route that can still carry
+// it. False if not (or c is not a pool connection): nothing is marked.
+func markConnRefusedIfAlternative(c net.Conn, address string) bool {
+	if v, ok := c.(viaConn); ok {
+		c = v.Conn
+	}
+	pc, ok := c.(*poolConn)
+	if !ok {
+		return false
+	}
+	return pc.pool.markDroppedIfAlternative(pc.index, address)
+}
+
+// markDroppedIfAlternative checks for an alternative and marks under one
+// lock, so two drops at once cannot mark every route. A reserve route only
+// counts when a regular one is down: the pool starts none otherwise.
+func (p *routePool) markDroppedIfAlternative(index int, address string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock()
+	host, _, _ := net.SplitHostPort(address)
+	order := p.orderForLocked(net.ParseIP(host), false)
+	// The dropping route does not count as down: its own cooldown ends before
+	// the mark would, and the mark would then block the reserve route.
+	down := false
+	for _, i := range order {
+		if i != index && !p.reserveRoute(i) && (now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i)) {
+			down = true
+		}
+	}
+	alternative := false
+	for _, i := range order {
+		if i == index || now.Before(p.refused[refusedKey(i, address)]) || p.reserveRoute(i) && !down {
+			continue
+		}
+		alternative = true
+		break
+	}
+	if !alternative {
+		return false
+	}
+	p.markRefusedLocked(index, address, droppedFor)
+	return true
 }
 
 func connRouteID(c net.Conn) string {

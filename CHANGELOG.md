@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.20
+
+- passage-cli: warnings that appear while it runs (a status file or log
+  file that cannot be written, a subscription that cannot be saved) now stay
+  on screen above the status block instead of being erased by its redraw.
+- passage-cli: log lines and events that happen in the same instant are no
+  longer skipped. Status and reports may carry a new `seq` number on events;
+  older readers ignore it.
+- Android: when the PAC browser port cannot get a free local port, the
+  switch goes back without restarting the running proxy. While the proxy
+  restarts after the switch is turned on, the screen no longer flashes "not
+  listening".
+- A site set to tunnel or tunnel-only now opens when an earlier exit accepts
+  an HTTPS connection and then drops it before the first reply: the
+  browser's first request is sent again through the next exit, and the exit
+  that dropped it is skipped for that site for 30 seconds. Plain HTTP
+  connections are not retried this way.
+- A destination that an exit refused is skipped on that exit for 10 minutes
+  instead of 30 seconds, and forgotten at once on a network change.
+- The route that last carried a listed site is tried first for an hour
+  instead of ten minutes. If that route fails for the site, it is forgotten
+  at once and the next route takes over.
+- Desktop: the Telegram tab no longer links Telegram X (FOSS), which is
+  Android-only. The note that Telegram calls do not use the proxy stays.
+- Mail on ports 143, 587 and 25: a connection that gets the server greeting
+  but is cut by the server before the TLS handshake no longer counts as
+  working, also when the relay is tried again after its pause. After two such
+  cuts the relay moves to the tunnel. Connections the app or the router
+  closes itself, and short plain sessions that end normally, are not counted.
+
 ## 0.9.19
 
 - Site names: a name from the site list that no local resolver could answer

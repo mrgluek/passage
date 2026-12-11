@@ -260,8 +260,9 @@ func (e *siteEntry) tunnelOnlyNow(now time.Time) bool {
 }
 
 // siteWinFor is how long the route (and exit) that last carried a site is
-// tried first, before the others.
-const siteWinFor = 10 * time.Minute
+// tried first, before the others. RAM only; a failure of that route for the
+// host drops it at once, and a network change drops all of it.
+const siteWinFor = 60 * time.Minute
 
 type siteWin struct {
 	route    Route
@@ -307,16 +308,49 @@ func (e *siteEntry) markStrategyBad(name string, until time.Time) {
 		e.badStrategy = map[string]time.Time{}
 	}
 	e.badStrategy[name] = until
-	if e.win.route == RouteSmart && e.win.strategy == name {
-		e.win = siteWin{}
-	}
 	e.mu.Unlock()
+	e.dropMemory(func(w siteWin) bool { return !w.until.IsZero() && w.route == RouteSmart && w.strategy == name })
 }
 
+// dropMemory clears the remembered winner and the kin of this entry and of
+// its listed entry when same says they are the failed one: a route that
+// failed for a host must not stay preferred for its sibling hosts.
+func (e *siteEntry) dropMemory(same func(siteWin) bool) {
+	apply := func(k *siteEntry) {
+		k.mu.Lock()
+		if same(k.win) {
+			k.win = siteWin{}
+		}
+		if same(k.kin) {
+			k.kin = siteWin{}
+		}
+		k.mu.Unlock()
+	}
+	apply(e)
+	if e.parent != nil {
+		apply(e.parent)
+	}
+}
+
+// forgetExit drops what is remembered about the tunnel route exit.
+func (e *siteEntry) forgetExit(exit string) {
+	if exit == "" {
+		return
+	}
+	e.dropMemory(func(w siteWin) bool { return !w.until.IsZero() && w.route == RouteTunnel && w.exit == exit })
+}
+
+// forget drops the remembered winner, and the kin that is the same.
 func (e *siteEntry) forget() {
 	e.mu.Lock()
+	old := e.win
 	e.win = siteWin{}
 	e.mu.Unlock()
+	if !old.until.IsZero() {
+		e.dropMemory(func(w siteWin) bool {
+			return !w.until.IsZero() && w.route == old.route && w.exit == old.exit && w.strategy == old.strategy
+		})
+	}
 }
 
 func (e *siteEntry) badUntil(r Route) time.Time {
@@ -328,13 +362,11 @@ func (e *siteEntry) badUntil(r Route) time.Time {
 func (e *siteEntry) markBad(r Route, until time.Time) {
 	e.mu.Lock()
 	e.bad[r] = until
-	if e.win.route == r {
-		e.win = siteWin{}
-	}
 	if r == RouteTunnel {
 		e.tunnelOnly = time.Time{} // the tunnel fails too: back to every way
 	}
 	e.mu.Unlock()
+	e.dropMemory(func(w siteWin) bool { return !w.until.IsZero() && w.route == r })
 }
 
 func (e *siteEntry) clear(r Route) {

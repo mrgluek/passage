@@ -226,6 +226,7 @@ func TestPinnedRouteDialHealth(t *testing.T) {
 				t.Fatalf("state=%s want=%s", got, want)
 			}
 			result = nil
+			now = now.Add(refusedFor) // a refusal is remembered that long
 			conn, err := pool.DialContext(context.Background(), "tcp", "example.org:443")
 			if err != nil {
 				t.Fatal(err)
