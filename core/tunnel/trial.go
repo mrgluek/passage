@@ -34,8 +34,12 @@ func (c *trialConn) Close() error {
 
 func (t *Tunnel) watchTrial(c net.Conn, trial *groupTrial) *trialConn {
 	tc := &trialConn{tunnel: t, trial: trial}
+	var w *responseWatch
+	// A plain-start trial that has not shown TLS yet has not passed: a
+	// silence after the greeting is the cut the trial is looking for.
+	pendingTLS := func() bool { return w != nil && w.plainPending() }
 	tc.Conn = watchResponsesKeep(c, func() { tc.finish(false) }, func(first bool) {
-		if first {
+		if first || pendingTLS() {
 			tc.finish(true)
 		} else {
 			t.connectionFeedback(trial.group, trial.route, "trial", true, false)
@@ -43,7 +47,8 @@ func (t *Tunnel) watchTrial(c net.Conn, trial *groupTrial) *trialConn {
 		if tc.local != nil {
 			tc.local.Close()
 		}
-	}, func() bool { return true }) // a quiet period after earlier replies does not end a trial connection
+	}, func() bool { return !pendingTLS() }) // a quiet period after earlier replies does not end a trial connection
+	w = tc.Conn.(*responseWatch)
 	return tc
 }
 

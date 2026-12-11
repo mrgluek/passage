@@ -70,6 +70,7 @@ func cutServer(mode string) func(net.Conn) {
 		if mode == "silent" {
 			io.Copy(io.Discard, b)
 		}
+		time.Sleep(20 * time.Millisecond) // net.Pipe is synchronous: let the proxy finish its write
 	}
 }
 

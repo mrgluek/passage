@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -34,17 +35,65 @@ func relayGroup(tt *Tunnel) *group {
 }
 
 // A trial connection on a plain-start port does not pass at the greeting: a
-// cut before TLS fails the trial and the relay stays on the tunnel.
+// cut before TLS (a reset or a silence) fails the trial, so the direct hold
+// goes back to Held with its next step and the relay stays on the tunnel.
 func TestPlainStartTrialIsNotPassedByTheGreeting(t *testing.T) {
+	for _, cut := range []string{"reset", "silent"} {
+		t.Run(cut, func(t *testing.T) {
+			old, oldRe := plainStartOKDelay, plainStartRecheck
+			plainStartOKDelay, plainStartRecheck = 50*time.Millisecond, 20*time.Millisecond
+			t.Cleanup(func() { plainStartOKDelay, plainStartRecheck = old, oldRe })
+			tt := plainStartTunnel(t, "direct", true, cutServer(cut))
+			// As in production, the later stall limit is longer than the open-time check.
+			setStalls(t, 40*time.Millisecond, 200*time.Millisecond)
+			g, h := inTrial(tt)
+			c := startTLSClient(t, tt, "relay.example.org:143")
+			c.SetReadDeadline(time.Now().Add(3 * time.Second))
+			c.Read(make([]byte, 1)) // returns when the connection is cut
+			time.Sleep(200 * time.Millisecond)
+			tt.mu.Lock()
+			route, state, step := g.route, h.state, h.step
+			tt.mu.Unlock()
+			if route != RouteTunnel || state != Held || step != 2 {
+				t.Fatalf("route %v, hold %v step %d: the trial was not failed by the cut", route, state, step)
+			}
+		})
+	}
+}
+
+// The plain-start cut fails the trial before the connection's close releases it.
+func TestPlainStartTrialIsFailedBeforeItIsReleased(t *testing.T) {
+	var released atomic.Bool
+	released.Store(true)
+	plainCutHook = func(tc *trialConn) { released.Store(tc.trial.released.Load()) }
+	t.Cleanup(func() { plainCutHook = nil })
 	tt := plainStartTunnel(t, "direct", true, cutServer("reset"))
-	g, h := inTrial(tt)
+	inTrial(tt)
 	c := startTLSClient(t, tt, "relay.example.org:143")
-	c.Read(make([]byte, 1)) // returns when the connection is cut
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	c.Read(make([]byte, 1))
 	time.Sleep(200 * time.Millisecond)
-	tt.mu.Lock()
-	defer tt.mu.Unlock()
-	if g.route != RouteTunnel || h.state == Open {
-		t.Fatalf("route %v, hold %v: the greeting passed the trial", g.route, h.state)
+	if released.Load() {
+		t.Fatal("the trial was already released when the cut ran")
+	}
+}
+
+// A silent cut counts under production-like timeouts: the stall limit is
+// longer than the open-time check, so the connection is older than it.
+func TestPlainStartSilentCutCountsWhenTheStallLimitIsLongerThanTheOpenCheck(t *testing.T) {
+	old, oldRe := plainStartOKDelay, plainStartRecheck
+	plainStartOKDelay, plainStartRecheck = 50*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { plainStartOKDelay, plainStartRecheck = old, oldRe })
+	tt := plainStartTunnel(t, "direct", true, cutServer("silent"))
+	setStalls(t, 40*time.Millisecond, 200*time.Millisecond)
+	for range 2 {
+		c := startTLSClient(t, tt, "relay.example.org:143")
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		c.Read(make([]byte, 1))
+	}
+	if !waitRoute(tt, RouteTunnel) {
+		r, _ := relayRoute(tt)
+		t.Fatal("route", r)
 	}
 }
 
@@ -211,5 +260,46 @@ func TestPlainStartCutKeepsSmartOutWhileDirectIsHeld(t *testing.T) {
 func dumpEvents(t *testing.T, tt *Tunnel) {
 	for _, e := range tt.Status(50).Events {
 		t.Log(e.Msg)
+	}
+}
+
+// The cut keeps smart out while direct is held or on trial, without marking
+// smart itself as failed; it ends with the hold.
+func TestPlainCutLastsWithTheDirectHold(t *testing.T) {
+	tt := plainStartTunnel(t, "direct", true, cutServer("reset"))
+	for range 2 {
+		c := startTLSClient(t, tt, "relay.example.org:143")
+		c.Read(make([]byte, 1))
+	}
+	if !waitRoute(tt, RouteTunnel) {
+		t.Fatal("not on the tunnel")
+	}
+	g := relayGroup(tt)
+	tt.mu.Lock()
+	defer tt.mu.Unlock()
+	if !g.plainCut || !tt.groupStalledLocked(g, RouteSmart) {
+		t.Fatal("smart is eligible right after the cut")
+	}
+	if s := tt.routeStatsLocked(RouteSmart); s.State == routeFailed {
+		t.Fatal("smart is reported as failed")
+	}
+	h := g.stalls[RouteDirect]
+	h.state = Trial
+	tt.tickGroupLocked(g, time.Now())
+	if !g.plainCut || !tt.groupStalledLocked(g, RouteSmart) {
+		t.Fatal("smart is eligible during the trial")
+	}
+	if s := tt.routeStatsLocked(RouteSmart); s.State == routeFailed {
+		t.Fatal("smart is reported as failed during the trial")
+	}
+	h.enterHeld(time.Now()) // a failed trial holds again
+	tt.tickGroupLocked(g, time.Now())
+	if !g.plainCut {
+		t.Fatal("cleared after a failed trial")
+	}
+	h.clear()
+	tt.tickGroupLocked(g, time.Now())
+	if g.plainCut || tt.groupStalledLocked(g, RouteSmart) {
+		t.Fatal("still barring smart after the hold ended")
 	}
 }

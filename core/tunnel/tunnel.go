@@ -1341,13 +1341,19 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	if route == RouteTunnel {
 		key = addr
 	}
-	var firstEnd atomic.Int32 // 1: the client's side ended first, 2: the server's
+	var firstEnd atomic.Int32        // 1: the client's side ended first, 2: the server's
+	var plainEnded, plainDone func() // plain-start: the server closed first; the pipes are done
 	var note func(otherOutcome)
 	if tc, trial := raw.(*trialConn); trial {
 		if plainStartRoute(g, addr, route) {
 			w := tc.Conn.(*responseWatch)
 			w.deferSuccess = true
-			defer t.plainStartWatch(w, &up, &down, start, &firstEnd, &tr.teardown, func() { tc.finish(false) }, func() { tc.finish(true) })()
+			plainEnded, plainDone = t.plainStartWatch(w, &up, &down, start, &firstEnd, &tr.teardown, func() { tc.finish(false) }, func() {
+				if plainCutHook != nil {
+					plainCutHook(tc)
+				}
+				tc.finish(true)
+			})
 		}
 	} else {
 		var noted atomic.Bool
@@ -1378,9 +1384,8 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			t.connectionFeedbackVia(g, route, key, connectionRoute(raw, route), false)
 		}
 		// pendingTLS: a young plain-start connection that has not shown TLS yet.
-		okDelay := plainStartOKDelay
 		pendingTLS := func() bool {
-			return plain && !settled.Load() && down.Load() < plainStartMaxBytes && time.Since(start) < okDelay
+			return plain && !settled.Load() && down.Load() < plainStartMaxBytes
 		}
 		remote = watchResponsesKeep(raw, okFn, func(first bool) {
 			if pendingTLS() {
@@ -1415,12 +1420,12 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		watcher, _ = remote.(*responseWatch)
 		if plain {
 			watcher.deferSuccess = true
-			defer t.plainStartWatch(watcher, &up, &down, start, &firstEnd, &tr.teardown, okFn,
+			plainEnded, plainDone = t.plainStartWatch(watcher, &up, &down, start, &firstEnd, &tr.teardown, okFn,
 				func() {
 					if settled.CompareAndSwap(false, true) {
 						t.plainStartCut(g, route, key, connectionRoute(raw, route))
 					}
-				})()
+				})
 		}
 		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
 			t.log.add("%s", stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet))
@@ -1439,9 +1444,16 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	}()
 	go func() {
 		defer wg.Done()
-		pipeNotify(c, remote, &down, &t.downBytes[route], func() { firstEnd.CompareAndSwap(0, 2) })
+		pipeNotify(c, remote, &down, &t.downBytes[route], func() {
+			if firstEnd.CompareAndSwap(0, 2) && plainEnded != nil {
+				plainEnded()
+			}
+		})
 	}()
 	wg.Wait()
+	if plainDone != nil {
+		plainDone()
+	}
 	// Closed after a request, before the first-reply timer: no reply either.
 	if note != nil && up.Load() > 0 && down.Load() == 0 {
 		note(otherStalled)
@@ -3080,7 +3092,7 @@ func (t *Tunnel) routeStatsLocked(r Route) routeStats {
 	s := t.stats[r]
 	s.Up, s.Down = t.upBytes[r].Load(), t.downBytes[r].Load()
 	for _, g := range t.groupsLocked() {
-		if t.groupStalledLocked(g, r) {
+		if t.groupHoldBlockedLocked(g, r) {
 			s.State, s.Reason = routeFailed, "stalled"
 			break
 		}
@@ -3142,12 +3154,19 @@ func (t *Tunnel) groupStalledLocked(g *group, r Route) bool {
 		return false
 	}
 	// A plain-start cut moved the relay to the tunnel because smart cannot
-	// help after the greeting: smart stays out while direct is held.
+	// help after the greeting: smart stays out while direct is held or on trial.
 	if r == RouteSmart && g.plainCut {
-		if g.stalls[RouteDirect].blocked() {
+		if h := g.stalls[RouteDirect]; h != nil && (h.state == Held || h.state == Trial) {
 			return true
 		}
-		g.plainCut = false
+	}
+	return t.groupHoldBlockedLocked(g, r)
+}
+
+// groupHoldBlockedLocked: the route's own hold blocks it for g.
+func (t *Tunnel) groupHoldBlockedLocked(g *group, r Route) bool {
+	if g == nil || g.bare() && r != RouteTunnel {
+		return false
 	}
 	h := g.stalls[r]
 	if r == RouteTunnel {
@@ -3195,18 +3214,22 @@ const (
 
 var plainStartOKDelay = plainStartOKAfter
 
+// plainCutHook is for tests: it runs just before a plain-start trial is failed.
+var plainCutHook func(*trialConn)
+
 // plainStartRecheck is the wait before the open-time check runs again.
 var plainStartRecheck = time.Second
 
 // plainStartWatch arms the two ways a plain-start connection ends before it
 // is known to work, for a normal connection and for a trial alike. ok runs
 // when the connection has stayed open plainStartOKDelay, got server bytes and
-// has no reply outstanding. The returned function, deferred by the caller
-// once the pipes are done, runs cut when the connection ended young, with
-// little received, after the client wrote, with the server's side closing
-// first while a reply was awaited: not for a router teardown, a client that
-// closed first, or a clean short session whose last reply had arrived.
-func (t *Tunnel) plainStartWatch(w *responseWatch, up, down *atomic.Int64, start time.Time, firstEnd *atomic.Int32, teardown *atomic.Bool, ok, cut func()) (done func()) {
+// has no reply outstanding. serverEnded is called the moment the server's
+// side has closed first, before the connection is closed on the other side
+// (which would release a trial): it runs cut when the connection is young,
+// little was received, the client wrote and a reply was awaited; not for a
+// router teardown or a clean short session whose last reply had arrived.
+// done, called once the pipes are done, stops the open-time check.
+func (t *Tunnel) plainStartWatch(w *responseWatch, up, down *atomic.Int64, start time.Time, firstEnd *atomic.Int32, teardown *atomic.Bool, ok, cut func()) (serverEnded, done func()) {
 	delay, recheck := plainStartOKDelay, plainStartRecheck
 	stop := make(chan struct{})
 	go func() {
@@ -3228,13 +3251,13 @@ func (t *Tunnel) plainStartWatch(w *responseWatch, up, down *atomic.Int64, start
 			return
 		}
 	}()
-	return func() {
-		close(stop)
-		if !teardown.Load() && t.ctx.Err() == nil && firstEnd.Load() == 2 && w.awaiting() &&
+	serverEnded = func() {
+		if !teardown.Load() && t.ctx.Err() == nil && w.awaiting() &&
 			time.Since(start) < delay && down.Load() < plainStartMaxBytes && up.Load() > 0 {
 			cut()
 		}
 	}
+	return serverEnded, func() { close(stop) }
 }
 
 func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string, stalled, noSmart bool, first ...bool) {
@@ -3349,6 +3372,9 @@ func (t *Tunnel) tickGroupLocked(g *group, now time.Time) {
 	if blindExpired || !g.failedTrialAt.IsZero() && now.Sub(g.failedTrialAt) >= holdMemory {
 		g.failedTrialAt = time.Time{}
 		g.goodSinceTrial = false
+	}
+	if h := g.stalls[RouteDirect]; g.plainCut && (h == nil || h.state != Held && h.state != Trial) {
+		g.plainCut = false // the hold that caused it is over
 	}
 	for r, h := range g.stalls {
 		if h == nil {

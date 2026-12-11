@@ -70,6 +70,13 @@ type responseWatch struct {
 	tlsSeen      bool
 }
 
+// plainPending: a plain-start connection that has not shown a TLS record.
+func (c *responseWatch) plainPending() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deferSuccess && !c.tlsSeen
+}
+
 // awaiting reports whether a write still waits for a server reply.
 func (c *responseWatch) awaiting() bool {
 	c.mu.Lock()
