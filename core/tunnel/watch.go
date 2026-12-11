@@ -81,7 +81,7 @@ func (c *responseWatch) plainPending() bool {
 func (c *responseWatch) awaiting() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pending
+	return c.pending || c.writing > 0
 }
 
 // watchFreeze closes the connection when the server stops inside a TLS

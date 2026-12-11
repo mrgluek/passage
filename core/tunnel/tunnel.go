@@ -1383,9 +1383,10 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			poolFeedback(raw, false)
 			t.connectionFeedbackVia(g, route, key, connectionRoute(raw, route), false)
 		}
-		// pendingTLS: a young plain-start connection that has not shown TLS yet.
+		// pendingTLS: a young, small plain-start connection that has not shown TLS yet.
 		pendingTLS := func() bool {
-			return plain && !settled.Load() && down.Load() < plainStartMaxBytes
+			return plain && !settled.Load() && down.Load() < plainStartMaxBytes &&
+				up.Load() <= earlyFreezeUpload && time.Since(start) < plainStartOKDelay+responseStallTimeout
 		}
 		remote = watchResponsesKeep(raw, okFn, func(first bool) {
 			if pendingTLS() {
@@ -3253,7 +3254,7 @@ func (t *Tunnel) plainStartWatch(w *responseWatch, up, down *atomic.Int64, start
 	}()
 	serverEnded = func() {
 		if !teardown.Load() && t.ctx.Err() == nil && w.awaiting() &&
-			time.Since(start) < delay && down.Load() < plainStartMaxBytes && up.Load() > 0 {
+			time.Since(start) < delay && down.Load() < plainStartMaxBytes {
 			cut()
 		}
 	}

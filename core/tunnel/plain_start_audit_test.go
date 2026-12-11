@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -284,8 +285,12 @@ func TestPlainCutLastsWithTheDirectHold(t *testing.T) {
 		t.Fatal("smart is reported as failed")
 	}
 	h := g.stalls[RouteDirect]
+	h.until, h.trialUntil = time.Time{}, time.Now().Add(time.Hour)
 	h.state = Trial
 	tt.tickGroupLocked(g, time.Now())
+	if h.state != Trial {
+		t.Fatal("hold left the trial", h.state)
+	}
 	if !g.plainCut || !tt.groupStalledLocked(g, RouteSmart) {
 		t.Fatal("smart is eligible during the trial")
 	}
@@ -302,4 +307,128 @@ func TestPlainCutLastsWithTheDirectHold(t *testing.T) {
 	if g.plainCut || tt.groupStalledLocked(g, RouteSmart) {
 		t.Fatal("still barring smart after the hold ended")
 	}
+}
+
+func fastPlainStart(t *testing.T) {
+	t.Helper()
+	old, oldRe := plainStartOKDelay, plainStartRecheck
+	plainStartOKDelay, plainStartRecheck = 100*time.Millisecond, 40*time.Millisecond
+	t.Cleanup(func() { plainStartOKDelay, plainStartRecheck = old, oldRe })
+}
+
+func plainStalls(t *testing.T) { setStalls(t, 80*time.Millisecond, 250*time.Millisecond) }
+
+// A trial connection that passed at the open-time check is not killed by a
+// slow reply later.
+func TestPlainStartPassedTrialSurvivesASlowReply(t *testing.T) {
+	fastPlainStart(t)
+	tt := plainStartTunnel(t, "direct", true, func(b net.Conn) {
+		buf := make([]byte, 64)
+		b.Write([]byte("* OK ready\r\n"))
+		b.Read(buf)
+		time.Sleep(700 * time.Millisecond)
+		b.Write([]byte("a OK\r\n"))
+		io.Copy(io.Discard, b)
+	})
+	plainStalls(t)
+
+	g, _ := inTrial(tt)
+	c, code := socksConnect(t, tt.Addr(), "u", "p", "relay.example.org:143")
+	if code != repSucceeded {
+		t.Fatal(code)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 64)
+	c.Read(buf)
+	time.Sleep(250 * time.Millisecond) // the open-time check passes the trial
+	tt.mu.Lock()
+	route := g.route
+	tt.mu.Unlock()
+	if route != RouteDirect {
+		t.Fatal("the trial did not pass", route)
+	}
+	c.Write([]byte("a SEARCH\r\n"))
+	if _, err := c.Read(buf); err != nil {
+		t.Fatal("slow reply killed the passed trial connection:", err)
+	}
+}
+
+func noPlainCut(t *testing.T, tt *Tunnel) {
+	t.Helper()
+	time.Sleep(200 * time.Millisecond)
+	for _, e := range tt.Status(100).Events {
+		if strings.Contains(e.Msg, "plain-start TLS port cut") {
+			t.Fatal("false plain-start cut:", e.Msg)
+		}
+	}
+	g := relayGroup(tt)
+	tt.mu.Lock()
+	defer tt.mu.Unlock()
+	if g.plainCut {
+		t.Fatal("false plain-start cut")
+	}
+}
+
+// A slow reply to a rolling command is not a cut after the open-time window.
+func TestPlainStartSlowSearchReplyIsNoCut(t *testing.T) {
+	fastPlainStart(t)
+	tt := plainStartTunnel(t, "direct", true, func(b net.Conn) {
+		buf := make([]byte, 64)
+		b.Write([]byte("* OK ready\r\n"))
+		b.Read(buf)
+		time.Sleep(160 * time.Millisecond)
+		b.Write([]byte("a OK\r\n"))
+		b.Read(buf)
+		time.Sleep(700 * time.Millisecond)
+		b.Write([]byte("b OK\r\n"))
+		io.Copy(io.Discard, b)
+	})
+	plainStalls(t)
+
+	for range 2 {
+		c, code := socksConnect(t, tt.Addr(), "u", "p", "relay.example.org:143")
+		if code != repSucceeded {
+			t.Fatal(code)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 64)
+		c.Read(buf)
+		c.Write([]byte("a LOGIN\r\n"))
+		c.Read(buf)
+		c.Write([]byte("b SEARCH\r\n"))
+		c.Read(buf) // the early-freeze rule may still end it, but not as a cut
+		c.Close()
+	}
+	noPlainCut(t, tt)
+}
+
+// A slow acknowledgement after a big upload is not a cut.
+func TestPlainStartSlowDataAckIsNoCut(t *testing.T) {
+	fastPlainStart(t)
+	const size = earlyFreezeUpload + 64<<10
+	tt := plainStartTunnel(t, "direct", true, func(b net.Conn) {
+		b.Write([]byte("220 ready\r\n"))
+		io.CopyN(io.Discard, b, size)
+		time.Sleep(700 * time.Millisecond)
+		b.Write([]byte("250 OK\r\n"))
+		io.Copy(io.Discard, b)
+	})
+	plainStalls(t)
+
+	for range 2 {
+		c, code := socksConnect(t, tt.Addr(), "u", "p", "relay.example.org:587")
+		if code != repSucceeded {
+			t.Fatal(code)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 64)
+		c.Read(buf)
+		c.Write(make([]byte, size))
+		if _, err := c.Read(buf); err != nil {
+			t.Fatal("slow acknowledgement killed the upload:", err)
+		}
+		c.Close()
+	}
+	noPlainCut(t, tt)
 }
