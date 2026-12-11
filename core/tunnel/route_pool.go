@@ -495,6 +495,10 @@ func (p *routePool) markRefused(i int, address string, unreachable bool) {
 func (p *routePool) markRefusedFor(i int, address string, skip time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.markRefusedLocked(i, address, skip)
+}
+
+func (p *routePool) markRefusedLocked(i int, address string, skip time.Duration) {
 	now := p.clock()
 	if p.refused == nil {
 		p.refused = map[string]time.Time{}
@@ -558,6 +562,10 @@ func (p *routePool) order(ip net.IP) []int { return p.orderFor(ip, false) }
 func (p *routePool) orderFor(ip net.IP, anyRoute bool) []int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.orderForLocked(ip, anyRoute)
+}
+
+func (p *routePool) orderForLocked(ip net.IP, anyRoute bool) []int {
 	now := p.clock()
 	p.tickLocked(now)
 	var ready, reserve, cooling, stalled []int
@@ -738,13 +746,36 @@ func markConnRefusedIfAlternative(c net.Conn, address string) bool {
 	if !ok {
 		return false
 	}
-	p := pc.pool
+	return pc.pool.markDroppedIfAlternative(pc.index, address)
+}
+
+// markDroppedIfAlternative checks for an alternative and marks under one
+// lock, so two drops at once cannot mark every route. A reserve route only
+// counts when a regular one is down: the pool starts none otherwise.
+func (p *routePool) markDroppedIfAlternative(index int, address string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock()
 	host, _, _ := net.SplitHostPort(address)
-	order := p.withoutRefused(p.orderFor(net.ParseIP(host), false), address)
-	if !slices.ContainsFunc(order, func(i int) bool { return i != pc.index }) {
+	order := p.orderForLocked(net.ParseIP(host), false)
+	down := false
+	for _, i := range order {
+		if !p.reserveRoute(i) && (now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i)) {
+			down = true
+		}
+	}
+	alternative := false
+	for _, i := range order {
+		if i == index || now.Before(p.refused[refusedKey(i, address)]) || p.reserveRoute(i) && !down {
+			continue
+		}
+		alternative = true
+		break
+	}
+	if !alternative {
 		return false
 	}
-	p.markRefusedFor(pc.index, address, droppedFor)
+	p.markRefusedLocked(index, address, droppedFor)
 	return true
 }
 

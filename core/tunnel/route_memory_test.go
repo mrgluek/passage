@@ -105,3 +105,18 @@ func TestFailedRouteIsDroppedFromTheKinMemory(t *testing.T) {
 		t.Fatal("a sibling inherits the failed strategy")
 	}
 }
+
+// A sibling that refreshed the kin memory later must not keep the failed
+// route alive: forget() compares the route, not the timestamp.
+func TestForgetClearsKinRefreshedBySiblings(t *testing.T) {
+	t1 := time.Unix(1000, 0)
+	parent := &siteEntry{name: "example.net", tunnel: true}
+	www := parent.forHost("www.example.net", t1)
+	api := parent.forHost("api.example.net", t1)
+	www.remember(RouteTunnel, "r1", t1, "")
+	api.remember(RouteTunnel, "r1", t1.Add(time.Second), "") // refreshes the parent's kin with a later time
+	www.forget()
+	if sib := parent.forHost("cdn.example.net", t1.Add(2*time.Second)); func() bool { _, ok := sib.winner(t1.Add(2 * time.Second)); return ok }() {
+		t.Fatal("a new sibling inherits the failed route")
+	}
+}

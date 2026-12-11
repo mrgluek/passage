@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -111,5 +112,61 @@ func TestDropOnTheOnlyRouteIsNotMarked(t *testing.T) {
 	}
 	if markConnRefusedIfAlternative(conn, "example.org:443") || len(p.refused) != 0 {
 		t.Fatalf("the only route was marked: %v", p.refused)
+	}
+}
+
+func dialedPoolConn(t *testing.T, p *routePool, addr string) net.Conn {
+	t.Helper()
+	conn, err := p.siteDialContext(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func pipeFixture(t *testing.T) *poolFixture {
+	return &poolFixture{dial: func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		return a, nil
+	}}
+}
+
+// A reserve route is no alternative while the regular one is merely up: the
+// pool would not start it, and the mark would lock the address out.
+func TestReserveRouteIsNoAlternativeUnlessARegularOneIsDown(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &routePool{clients: []soarClient{pipeFixture(t), pipeFixture(t)}, ipv6: []bool{false, false},
+		kinds: []string{"iroh", "iroh"}, ids: []string{"a", "b"}, uses: []string{"", "reserve"}, now: func() time.Time { return now }}
+	conn := dialedPoolConn(t, p, "example.org:443")
+	if markConnRefusedIfAlternative(conn, "example.org:443") || len(p.refused) != 0 {
+		t.Fatalf("marked with only a reserve route left: %v", p.refused)
+	}
+	p.failedUntil = map[int]time.Time{} // a second regular route that is down makes the reserve usable
+	p.clients = append(p.clients, pipeFixture(t))
+	p.ipv6, p.kinds, p.ids, p.uses = append(p.ipv6, false), append(p.kinds, "iroh"), append(p.ids, "c"), append(p.uses, "")
+	p.failedUntil[2] = now.Add(time.Minute)
+	if !markConnRefusedIfAlternative(conn, "example.org:443") {
+		t.Fatal("not marked although a regular route is down and the reserve can start")
+	}
+}
+
+// Two drops at once must not leave every route marked.
+func TestSimultaneousDropsDoNotMarkEveryRoute(t *testing.T) {
+	for range 200 {
+		p := &routePool{clients: []soarClient{pipeFixture(t), pipeFixture(t)}, ipv6: []bool{false, false}}
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func() { defer wg.Done(); p.markDroppedIfAlternative(i, "example.org:443") }()
+		}
+		wg.Wait()
+		p.mu.Lock()
+		n := len(p.refused)
+		p.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("%d routes marked, want exactly 1", n)
+		}
 	}
 }

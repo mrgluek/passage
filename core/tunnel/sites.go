@@ -347,7 +347,9 @@ func (e *siteEntry) forget() {
 	e.win = siteWin{}
 	e.mu.Unlock()
 	if !old.until.IsZero() {
-		e.dropMemory(func(w siteWin) bool { return w == old })
+		e.dropMemory(func(w siteWin) bool {
+			return !w.until.IsZero() && w.route == old.route && w.exit == old.exit && w.strategy == old.strategy
+		})
 	}
 }
 
