@@ -1,0 +1,5 @@
+// Copy to Local.xcconfig, then run `xcodegen generate` again.
+// Your Team ID: Xcode > Settings > Accounts > your Apple ID > Personal Team.
+DEVELOPMENT_TEAM = ABCDE12345
+// Change the bundle ID if Xcode says it is not available.
+PASSAGE_BUNDLE_ID = info.gluek.passage.dev.yourname

@@ -1,0 +1,52 @@
+name: Passage
+options:
+  minimumXcodeGenVersion: 2.46.0
+  deploymentTarget:
+    iOS: '15.0'
+  knownRegions: [en, ru]
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    CODE_SIGN_STYLE: Automatic
+    "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+    TARGETED_DEVICE_FAMILY: '1'
+targets:
+  Passage:
+    type: application
+    platform: iOS
+    sources: [Passage]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PASSAGE_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: Passage/Passage.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+    dependencies:
+      - framework: build/Passage.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: Network.framework
+      - sdk: libresolv.tbd
+  PassageTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [PassageTests]
+    dependencies:
+      - target: Passage
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PASSAGE_BUNDLE_ID).tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Passage:
+    build:
+      targets:
+        Passage: all
+    test:
+      targets: [PassageTests]
