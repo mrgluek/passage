@@ -33,6 +33,10 @@ const tlsHandshakeByte = 0x16
 
 // Variables allow short deadlines in tests.
 var firstResponseTimeout = defaultFirstResponseTimeout
+
+// unsentOf reads the send queue; tests replace it.
+var unsentOf = unsentBytes
+
 var responseStallTimeout = defaultResponseStallTimeout
 
 // responseWatch waits for a reply only after all writes have completed.
@@ -123,7 +127,7 @@ func watchResponses(c net.Conn, success func(), stalled func(bool)) net.Conn {
 // that get no answer, so silence after a write is not proof of a dead path.
 func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate func() bool) net.Conn {
 	w := &responseWatch{Conn: c, first: true, firstLimit: firstResponseTimeout, laterLimit: responseStallTimeout, success: success, stalled: stalled, keepLate: keepLate}
-	w.unsent = func() (int, bool) { return unsentBytes(c) }
+	w.unsent = func() (int, bool) { return unsentOf(c) }
 	return w
 }
 

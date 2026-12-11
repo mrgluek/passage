@@ -21,7 +21,7 @@ const siteReplayMax = 16 << 10 // client bytes kept for a replay
 // client's first flight replayed, if the drop came within siteSwitchWait of
 // the connection (the bound the other ways already use for "no reply") and
 // within firstResponseTimeout of the browser's request; the route is skipped
-// for this address for refusedFor and is not marked failed.
+// for this address for droppedFor and is not marked failed.
 
 // siteStallWait: after the first reply, a site that sends nothing this long
 // while a request of the browser waits has stalled on this way.

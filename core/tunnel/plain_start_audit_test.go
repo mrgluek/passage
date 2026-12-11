@@ -432,3 +432,23 @@ func TestPlainStartSlowDataAckIsNoCut(t *testing.T) {
 	}
 	noPlainCut(t, tt)
 }
+
+// A blackholed ClientHello (the system still holds it unsent) is a cut even
+// when two stall periods outlast the open window.
+func TestPlainStartBlackholeWithQueuedBytesIsACut(t *testing.T) {
+	fastPlainStart(t)
+	old := unsentOf
+	unsentOf = func(net.Conn) (int, bool) { return 300, true }
+	t.Cleanup(func() { unsentOf = old })
+	tt := plainStartTunnel(t, "direct", true, cutServer("silent"))
+	plainStalls(t)
+	for range 2 {
+		c := startTLSClient(t, tt, "relay.example.org:143")
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		c.Read(make([]byte, 1))
+	}
+	if !waitRoute(tt, RouteTunnel) {
+		r, _ := relayRoute(tt)
+		t.Fatal("route", r)
+	}
+}

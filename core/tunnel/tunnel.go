@@ -1384,9 +1384,12 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 			t.connectionFeedbackVia(g, route, key, connectionRoute(raw, route), false)
 		}
 		// pendingTLS: a young, small plain-start connection that has not shown TLS yet.
+		okDelay := plainStartOKDelay
 		pendingTLS := func() bool {
+			// The last write must fall in the open window; a cut is then
+			// counted however long the stall periods take.
 			return plain && !settled.Load() && down.Load() < plainStartMaxBytes &&
-				up.Load() <= earlyFreezeUpload && time.Since(start) < plainStartOKDelay+responseStallTimeout
+				up.Load() <= earlyFreezeUpload && time.Unix(0, watcher.lastWrite.Load()).Sub(start) < okDelay
 		}
 		remote = watchResponsesKeep(raw, okFn, func(first bool) {
 			if pendingTLS() {
