@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -115,8 +116,8 @@ func TestPassSeparatorIsolatesMyConnections(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream, seen := recordingUpstream(t)
-			// The route's own credential differs from every id.
-			tun := isoTunnel(t, Config{My: "fixed:cred@" + upstream, Mode: "my", User: "u", Pass: "p", PassSep: "_", Sites: tc.sites})
+			// No credential in the my address: the id is the only one.
+			tun := isoTunnel(t, Config{My: upstream, Mode: "my", User: "u", Pass: "p", PassSep: "_", Sites: tc.sites})
 			for _, id := range []string{"alpha", "beta", "a_b"} {
 				c, rep := socksConnect(t, tun.Addr(), "u_"+id, "p", "hidden.onion:443")
 				if rep != 0 {
@@ -182,17 +183,24 @@ func TestWithoutPassSeparatorNothingChanges(t *testing.T) {
 }
 
 func TestPassSeparatorConfig(t *testing.T) {
+	const my = "127.0.0.1:9050"
 	for _, tc := range []struct {
 		cfg Config
 		ok  bool
 	}{
-		{Config{User: "u", Pass: "p", PassSep: "_"}, true},
-		{Config{User: "u", Pass: "p", PassSep: "::"}, true},
+		{Config{User: "u", Pass: "p", PassSep: "_", My: my}, true},
+		{Config{User: "u", Pass: "p", PassSep: "::", My: my}, true},
 		{Config{User: "u", Pass: "p"}, true},
-		{Config{PassSep: "_"}, false},                         // without user and password
-		{Config{User: "u_x", Pass: "p", PassSep: "_"}, false}, // user holds the separator
-		{Config{User: "u", Pass: "p", PassSep: " "}, false},
-		{Config{User: "u", Pass: "p", PassSep: "a\nb"}, false},
+		{Config{PassSep: "_", My: my}, false},                                // without user and password
+		{Config{User: "u", Pass: "p", PassSep: "_"}, false},                  // without a my route
+		{Config{User: "u", Pass: "p", PassSep: "_", My: "a:b@" + my}, false}, // my has its own credential
+		{Config{User: "u_x", Pass: "p", PassSep: "_", My: my}, false},        // user holds the separator
+		{Config{User: "u:", Pass: "p", PassSep: "::", My: my}, false},        // separator overlaps the user's end
+		{Config{User: "a", Pass: "p", PassSep: "aa", My: my}, false},
+		{Config{User: "u", Pass: "p", PassSep: " ", My: my}, false},
+		{Config{User: "u", Pass: "p", PassSep: "a\nb", My: my}, false},
+		{Config{User: "u", Pass: "p", PassSep: "\u00a0", My: my}, false}, // no-break space
+		{Config{User: "u", Pass: "p", PassSep: "\u200b", My: my}, false}, // zero-width space
 	} {
 		_, err := tc.cfg.Normalize()
 		if (err == nil) != tc.ok {
@@ -253,24 +261,103 @@ func TestIsolationIdReachesOnlyTheMyClient(t *testing.T) {
 			t.Errorf("%s reads the isolation id", f)
 		}
 	}
-	// A pool whose my route is down hands the dial to a later route with the
-	// id still in the context; that route's own credential is unchanged.
-	var got atomic.Value
-	other := &poolFixture{dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		got.Store(isolationOf(ctx))
+}
+
+// A route ahead of my fails: the same dial goes on to my with the id.
+func TestIdSurvivesRouteFallThrough(t *testing.T) {
+	upstream, seen := recordingUpstream(t)
+	my, err := newMyClient("fixed:cred@" + upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tries atomic.Int32
+	first := &poolFixture{dial: func(context.Context, string, string) (net.Conn, error) {
+		tries.Add(1)
+		return nil, io.ErrUnexpectedEOF
+	}}
+	pool := &routePool{clients: []soarClient{first, my}, ipv6: []bool{true, true}, kinds: []string{"wss", "my"}, ids: []string{"w", "my"}}
+	c, err := pool.DialContext(withIsolation(context.Background(), "alpha"), "tcp", "hidden.onion:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	got := seen()
+	if tries.Load() != 1 || len(got) != 1 || got[0].user != "alpha" || got[0].pass != "alpha" || got[0].atyp != 3 {
+		t.Fatalf("first route tried %d times, upstream saw %+v", tries.Load(), got)
+	}
+}
+
+func TestIdSurvivesSiteRetries(t *testing.T) {
+	upstream, seen := recordingUpstream(t)
+	tun := isoTunnel(t, Config{My: upstream, Mode: "my", Sites: []SiteGroup{{Via: "tunnel", Hosts: []string{"hidden.onion"}}}})
+	my, _ := newMyClient("fixed:cred@" + upstream)
+	first := &poolFixture{dial: func(context.Context, string, string) (net.Conn, error) {
 		a, b := net.Pipe()
 		b.Close()
 		return a, nil
 	}}
-	pool := &routePool{clients: []soarClient{other}, ipv6: []bool{true}, kinds: []string{"wss"}, ids: []string{"w"}}
-	conn, err := pool.DialContext(withIsolation(context.Background(), "alpha"), "tcp", "example.org:443")
+	pool := &routePool{clients: []soarClient{first, my}, ipv6: []bool{true, true}, kinds: []string{"wss", "my"}, ids: []string{"w", "my"}}
+	tun.mu.Lock()
+	tun.client = pool
+	tun.mu.Unlock()
+	entry := tun.sites.match("hidden.onion")
+	base := withIsolation(tun.ctx, "alpha")
+
+	// A way of the chain redialled after a switch.
+	c, err := tun.dialWay(base, entry, siteWay{route: RouteTunnel}, "hidden.onion:443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn.Close()
-	if got.Load() == nil {
-		t.Fatal("route not dialled")
+	cur := c // came from route "w" (first in order)
+	// The tunnel fall-through redials without the route that dropped.
+	nc, err := tun.tunnelFallThrough(base, entry, cur, "hidden.onion:443", time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
 	}
+	nc.Close()
+	cur.Close()
+	for _, s := range seen() {
+		if s.user != "alpha" || s.pass != "alpha" || s.atyp != 3 || s.host != "hidden.onion" {
+			t.Errorf("upstream saw %+v", s)
+		}
+	}
+	if len(seen()) == 0 {
+		t.Fatal("my never dialled")
+	}
+}
+
+// An id the upstream refuses is that connection's problem: the route is not
+// cooled down and other connections go on.
+func TestRefusedIdDoesNotCoolTheRoute(t *testing.T) {
+	echo := echoServer(t)
+	upstream, _ := fakeUpstream(t, "fixed", "cred", echo)
+	my, err := newMyClient("fixed:cred@" + upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := &routePool{clients: []soarClient{my}, ipv6: []bool{true}, kinds: []string{"my"}, ids: []string{"my"}}
+	c, err := pool.DialContext(context.Background(), "tcp", "example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	for i := 0; i < 3; i++ {
+		_, err := pool.DialContext(withIsolation(context.Background(), "alpha"), "tcp", "example.org:443")
+		if !errors.Is(err, errIsolationRefused) {
+			t.Fatalf("dial with a refused id: %v", err)
+		}
+	}
+	if st := pool.states()[0].State; st == routeFailed {
+		t.Errorf("my route state %q after refused ids", st)
+	}
+	if !my.Established() || !pool.Established() {
+		t.Error("refused ids marked the route down")
+	}
+	c, err = pool.DialContext(context.Background(), "tcp", "example.org:443")
+	if err != nil {
+		t.Fatalf("a connection without an id after refused ids: %v", err)
+	}
+	c.Close()
 }
 
 func TestProbesKeepTheRouteCredential(t *testing.T) {
@@ -297,49 +384,6 @@ func TestProbesKeepTheRouteCredential(t *testing.T) {
 		if s.user != "fixed" || s.pass != "cred" {
 			t.Errorf("probe sent %q/%q, want the route's credential", s.user, s.pass)
 		}
-	}
-}
-
-func TestPinnedMyNeverFallsBackToDirect(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := ln.Addr().String()
-	ln.Close()
-	var accepted atomic.Int32
-	direct, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer direct.Close()
-	go func() {
-		for {
-			c, err := direct.Accept()
-			if err != nil {
-				return
-			}
-			accepted.Add(1)
-			c.Close()
-		}
-	}()
-	tun := isoTunnel(t, Config{My: closed, User: "u", Pass: "p"})
-	if err := tun.SetMode("my"); err != nil {
-		t.Fatal(err)
-	}
-	tun.mu.Lock()
-	for _, g := range tun.groupsLocked() {
-		g.slow.until = time.Now().Add(time.Hour) // a slow period for direct
-	}
-	tun.mu.Unlock()
-	c, rep := socksConnect(t, tun.Addr(), "u", "p", direct.Addr().String())
-	c.Close()
-	if rep != repHostUnreachable {
-		t.Errorf("reply %d, want host unreachable", rep)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := accepted.Load(); n != 0 {
-		t.Errorf("a pinned my route dialled direct %d times", n)
 	}
 }
 

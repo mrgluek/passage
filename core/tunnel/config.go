@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	links "github.com/mrgluek/passage-link/link"
@@ -174,8 +175,16 @@ func (c Config) Normalize() (Config, error) {
 	if (c.User == "") != (c.Pass == "") {
 		return Config{}, errors.New("user and password must be set together")
 	}
-	if c.PassSep != "" && (c.User == "" || strings.Contains(c.User, c.PassSep) || len(c.PassSep) > 32 || !validPassSep(c.PassSep)) {
-		return Config{}, errors.New("pass separator needs a user and password, must not occur in the user name, and must be printable text without spaces")
+	if c.PassSep != "" {
+		if c.User == "" || len(c.PassSep) > 32 || !validPassSep(c.PassSep) || strings.Index(c.User+c.PassSep, c.PassSep) != len(c.User) {
+			return Config{}, errors.New("pass separator needs a user and password, must not occur in or overlap the user name, and must be visible text without spaces")
+		}
+		if c.My == "" {
+			return Config{}, errors.New("pass separator needs a my route")
+		}
+		if _, auth, err := parseMy(c.My); err == nil && auth.Username != "" {
+			return Config{}, errors.New("pass separator cannot be used with a my route that has its own username and password: the id would replace them")
+		}
 	}
 	subIDs, owners := map[string]bool{}, map[string]bool{}
 	for _, sub := range c.Subscriptions {
@@ -412,10 +421,13 @@ func checkResolver(r string) (string, error) {
 }
 
 func validPassSep(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
 	for _, r := range s {
-		if r <= ' ' || r == 0x7f || r == utf8.RuneError {
+		if unicode.IsSpace(r) || !unicode.IsGraphic(r) {
 			return false
 		}
 	}
-	return utf8.ValidString(s)
+	return true
 }

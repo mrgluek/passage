@@ -271,7 +271,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			order = append([]int{order[n]}, slices.Delete(slices.Clone(order), n, n+1)...)
 		}
 	}
-	refusals := 0
+	refusals, isoRefusals := 0, 0
 	race, stop := context.WithCancel(ctx)
 	defer stop()
 	type result struct {
@@ -371,7 +371,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			if err != nil {
 				waited = time.Since(start)
 			}
-			if err != nil && !errors.Is(err, errIrohSleeping) && !errors.Is(err, context.Canceled) && !errors.Is(err, errDestinationRefused) && !quiet {
+			if err != nil && !errors.Is(err, errIrohSleeping) && !errors.Is(err, context.Canceled) && !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) && !quiet {
 				cooldown := routeCooldown
 				if routeGone(err) {
 					cooldown = routeGoneCooldown
@@ -443,6 +443,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			if observe, ok := ctx.Value(connectionObserverKey{}).(func(string, error, time.Duration)); ok && !background {
 				observe(p.routeName(r.i), r.err, r.waited)
 			}
+			if errors.Is(r.err, errIsolationRefused) {
+				isoRefusals++
+			}
 			if errors.Is(r.err, errDestinationRefused) {
 				refusals++
 				p.markRefused(r.i, address, errors.Is(r.err, errDestinationUnreachable))
@@ -467,6 +470,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	}
 	if refusals == started-skipped && (refusals > 0 || len(order) < len(available)) {
 		return nil, errDestinationRefused
+	}
+	if isoRefusals > 0 && isoRefusals == started-skipped {
+		return nil, errIsolationRefused
 	}
 	if quiet {
 		return nil, errors.New("all configured routes failed")

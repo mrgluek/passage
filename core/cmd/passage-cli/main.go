@@ -199,6 +199,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli: -mode my needs -my")
 		os.Exit(2)
 	}
+	if err := checkPassSeparator(*passSep, *mode, *my); err != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", err)
+		os.Exit(2)
+	}
 	cfg.IrohBinary = irohHelper(*iroh)
 	cfg.PrivateDir = stateDir
 	// What the router learns per network, kept across runs.
@@ -603,4 +607,18 @@ func cliLanguage() string {
 		}
 	}
 	return "en"
+}
+
+// checkPassSeparator: ids only mean something when every connection takes the
+// my route, so the separator needs -my and -mode my.
+func checkPassSeparator(sep, mode, my string) error {
+	switch {
+	case sep == "":
+		return nil
+	case my == "":
+		return errors.New("-pass-separator needs -my")
+	case mode != "my":
+		return errors.New("-pass-separator needs -mode my, or connections would leave the my route")
+	}
+	return nil
 }

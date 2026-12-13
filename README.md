@@ -164,8 +164,15 @@ passage-cli -my 127.0.0.1:9050 -mode my -user u -pass p -pass-separator _
 Apps use the username `u_<anything>` and the password `p`. Passage sends
 `<anything>` to Tor as both username and password, and Tor keeps apps with
 different ids on different circuits. A username without the separator or
-with an empty id is refused. The id can be up to 255 bytes and is never
-logged. Without `-pass-separator` nothing changes.
+with an empty id is refused. The whole username (user, separator and id) is
+at most 255 bytes, so the id is at most 255 minus the lengths of the user
+and the separator. The id is never logged.
+
+`-pass-separator` needs `-my` and `-mode my`, a `-my` address without its own
+user and password (the id replaces them), a `-user` that does not contain or
+overlap the separator, and a separator of visible characters without spaces.
+Sites a subscription routes direct or by a strategy still leave My route in
+this mode. Without `-pass-separator` nothing changes.
 
 ### Proxy access
 

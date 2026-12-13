@@ -1310,7 +1310,7 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 		}
 		t.mu.Lock()
 		t.stats[route].Fails++
-		if route == RouteTunnel && !errors.Is(err, errDestinationRefused) {
+		if route == RouteTunnel && !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) {
 			g.tunnelFails++
 		}
 		t.mu.Unlock()

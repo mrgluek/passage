@@ -19,6 +19,11 @@ import (
 )
 
 var errIrohExited = errors.New("transport exited")
+var (
+	errSocksAuthNotOffered = errors.New("SOCKS authentication not offered")
+	errSocksAuthRefused    = errors.New("SOCKS authentication refused")
+)
+
 var errDestinationRefused = errors.New("destination connection refused")
 
 // ErrDestinationRefused is errDestinationRefused for callers outside the package.
@@ -291,7 +296,7 @@ func socks(conn net.Conn, target string, auth links.SocksAuth) error {
 		return err
 	}
 	if reply[0] != 5 || reply[1] != method {
-		return errors.New("SOCKS authentication not offered")
+		return errSocksAuthNotOffered
 	}
 	if method == 0 {
 		return socksRequest(conn, target)
@@ -307,7 +312,7 @@ func socks(conn net.Conn, target string, auth links.SocksAuth) error {
 		return err
 	}
 	if reply[0] != 1 || reply[1] != 0 {
-		return errors.New("SOCKS authentication refused")
+		return errSocksAuthRefused
 	}
 	return socksRequest(conn, target)
 }

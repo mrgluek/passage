@@ -18,6 +18,10 @@ import (
 // usually carries, and ties go to My; a link route below it still goes first.
 const myPriority = 10
 
+// errIsolationRefused: the my upstream refused an isolation id. It counts
+// against that connection only: no cooldown, no route or group statistics.
+var errIsolationRefused = errors.New("my route: the proxy refused the connection id")
+
 var errMyAddress = errors.New("my route: expected host:port of a SOCKS5 proxy")
 
 // parseMy reads [user:pass@]host:port, also as a socks://, socks5:// or
@@ -103,12 +107,17 @@ func (c *myClient) DialContext(ctx context.Context, _, target string) (net.Conn,
 		auth = links.SocksAuth{Username: id, Password: id}
 	}
 	err = socks(conn, target, auth)
+	if err != nil && isolationOf(ctx) != "" && (errors.Is(err, errSocksAuthRefused) || errors.Is(err, errSocksAuthNotOffered)) {
+		// The upstream did not take this connection's id: its own answer to
+		// one app connection, not a fault of the route.
+		err = errIsolationRefused
+	}
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
 		conn.Close()
-		if !errors.Is(err, errDestinationRefused) {
+		if !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) {
 			c.ready.Store(false)
 		}
 		return nil, err
