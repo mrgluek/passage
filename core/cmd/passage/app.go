@@ -273,6 +273,7 @@ func (a *App) routerConfigLocked() (tunnel.Config, networkState) {
 	}
 	cfg.Mode = a.mode()
 	cfg.My = s.My
+	cfg.SmartOff = s.SmartOff
 	a.browserConfigLocked(&cfg)
 	state, _ := readNetwork()
 	cfg.SystemResolvers = state.dns
@@ -951,6 +952,26 @@ func (a *App) setAuth(on bool) {
 	a.restartIfRunningLocked("settings changed")
 }
 
+func (a *App) setSmart(on bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.settings.SmartOff = !on
+	a.saveSettings()
+	a.restartIfRunningLocked("settings changed")
+}
+
+// resetStrategies forgets what the router learned about strategies on the
+// current network. It needs the running router, which knows the network.
+func (a *App) resetStrategies() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.tun == nil {
+		return errors.New(a.t.F("reset_strategies_stopped"))
+	}
+	a.tun.ResetStrategies()
+	return nil
+}
+
 func (a *App) newAccess() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1128,10 +1149,14 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		a.mu.Unlock()
 	case "settings":
 		a.mu.Lock()
-		auth, my, autoUpdate := a.settings.Auth, a.settings.My, a.settings.AutoUpdate
+		auth, my, autoUpdate, smartOff := a.settings.Auth, a.settings.My, a.settings.AutoUpdate, a.settings.SmartOff
 		a.mu.Unlock()
 		return map[string]any{"auth": auth, "my": my, "autostart": a.os.autostart(),
-			"auto_update": autoUpdate, "about": a.aboutRows()}, nil
+			"auto_update": autoUpdate, "smart": !smartOff, "about": a.aboutRows()}, nil
+	case "setSmart":
+		a.setSmart(flag())
+	case "resetStrategies":
+		return nil, a.resetStrategies()
 	case "saveMy":
 		return a.saveMy(str())
 	case "whatsappPorts":

@@ -21,6 +21,7 @@ object Native {
     @JvmStatic external fun stop()
     @JvmStatic external fun status(events: Int): ByteArray
     @JvmStatic external fun setMode(mode: ByteArray): ByteArray
+    @JvmStatic external fun resetStrategies(): ByteArray
     @JvmStatic external fun networkChanged()
     @JvmStatic external fun recheck()
     @JvmStatic external fun diagnose(): ByteArray

@@ -493,8 +493,12 @@ func Start(cfg Config) (*Tunnel, error) {
 	}
 	d := &net.Dialer{Timeout: directDialTimeout}
 	t.ways[RouteDirect] = way{d.DialContext, directDialTimeout}
-	t.strategies = smartStrategies()
-	t.useKnownStrategy()
+	if cfg.SmartOff {
+		t.log.add("smart strategies: disabled by user")
+	} else {
+		t.strategies = smartStrategies()
+		t.useKnownStrategy()
+	}
 	t.probeTLS = probeTLS
 	t.probeMT = probeMTProto
 	if t.client != nil {
@@ -2855,6 +2859,10 @@ type Status struct {
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
 	// Strategies rates the smart strategies per network over 7 days: names, counts, never sites.
 	Strategies *StrategyReport `json:"strategies,omitempty"`
+	// SmartOff: the user switched smart bypass off.
+	SmartOff bool `json:"smart_off,omitempty"`
+	// SmartStrategies is the report line for it: "disabled by user".
+	SmartStrategies string `json:"smart_strategies,omitempty"`
 	// Frozen counts connections that stopped inside a TLS record early on.
 	Frozen *FreezeSummary `json:"frozen,omitempty"`
 	// Started is when the router started; Health is the plain verdict for the windows.
@@ -2952,8 +2960,10 @@ func (t *Tunnel) statusLocked(n int) Status {
 		RelayEvictions: t.evictions,
 		OtherNetworks:  t.others.summary(otherReportTop),
 		Strategies:     t.strategyReport(t.timeNow()),
+		SmartOff:       t.cfg.SmartOff,
 		Frozen:         t.freezes.summary(),
 	}
+	s.SmartStrategies = smartStrategiesLine(t.cfg.SmartOff)
 	for _, f := range t.forwards {
 		row := f.status
 		if t.mode != ModeOff {
@@ -3456,4 +3466,11 @@ func (t *Tunnel) readHelper() {
 	default:
 		t.log.add("helper: %s", h.Label)
 	}
+}
+
+func smartStrategiesLine(off bool) string {
+	if off {
+		return "disabled by user"
+	}
+	return ""
 }

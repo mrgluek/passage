@@ -267,6 +267,16 @@ class Settings(context: Context) {
         if (PassageService.active) PassageService.start(context, "settings changed")
     }
 
+    /** Smart bypass strategies off: listed sites use only the route pool and direct. */
+    var smartOff: Boolean
+        get() = prefs.getBoolean("smart_off", false)
+        private set(v) = prefs.edit().putBoolean("smart_off", v).apply()
+
+    fun setSmart(context: Context, on: Boolean) {
+        smartOff = !on
+        if (PassageService.active) PassageService.start(context, "settings changed")
+    }
+
     var whatsappEnabled: Boolean
         get() = prefs.getBoolean("whatsapp_enabled", false)
         private set(v) = prefs.edit().putBoolean("whatsapp_enabled", v).apply()

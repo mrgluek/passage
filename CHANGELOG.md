@@ -10,6 +10,19 @@
   operator sees the device's public and local addresses. The status data in
   reports (`iroh_path`) shows the share of time it went direct.
 
+- Smart bypass strategies: a connection that froze or stalled right after its
+  first reply no longer counts as a success for its strategy. Freezes and
+  early stalls count as failures (at most three per site a day) and show in
+  the report as `freeze=N`, so a strategy that keeps freezing drops down the
+  order.
+- A new "Reset strategies for this network" button in the settings (Android
+  and desktop) and `passage-cli -reset-strategies` forget what was learned
+  about strategies on the current network. Other networks keep theirs.
+- A new "Smart bypass" switch (on by default) in the settings, and
+  `passage-cli -smart=false`. With it off, listed sites use only the proxy
+  routes and direct, and the report says "smart strategies: disabled by
+  user".
+
 ## 0.9.20
 
 - passage-cli: warnings that appear while it runs (a status file or log

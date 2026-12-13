@@ -30,8 +30,9 @@ const (
 	maxStrategyName    = 32
 )
 
-// ratingBucket is {day since the epoch, successes, failures}.
-type ratingBucket [3]int32
+// ratingBucket is {day since the epoch, successes, failures, freezes}. The
+// failures include the freezes; an older file has three values.
+type ratingBucket [4]int32
 
 // ratingVersion changes whenever any rating changes, so cached orders
 // notice without taking the lock.
@@ -53,6 +54,7 @@ func ratingLive(b []ratingBucket, day int32) []ratingBucket {
 type strategyRate struct {
 	Name      string
 	OK, Fail  int
+	Freeze    int // failures that were a freeze or an early stall
 	Days      int
 	Rating    float64
 	HasSample bool
@@ -70,6 +72,7 @@ func rateBuckets(name string, b []ratingBucket, day int32) strategyRate {
 		if x[0] > day-ratingDays && x[0] <= day {
 			r.OK += int(x[1])
 			r.Fail += int(x[2])
+			r.Freeze += int(x[3])
 			r.Days++
 		}
 	}
@@ -94,6 +97,52 @@ func recordStrategy(path, network, name string, ok bool, now time.Time) {
 			knownStrategies.ratingMarked = now
 			dirtyKnownLocked(path)
 		}
+	}
+}
+
+// Freeze weighting: a freeze or an early stall of a smart connection that
+// had already counted as a success cancels that success and counts one
+// failure, outside the hourly thinning. Each site entry may do this
+// ratingFreezeCap times a day, so one broken page cannot decide a rating.
+const ratingFreezeCap = 3
+
+// recordFreeze counts one freeze or early stall for name on network: a
+// failure, and when cancel is set one success less (the connection's own).
+func recordFreeze(path, network, name string, cancel bool, now time.Time) {
+	if name == "" || len(name) > maxStrategyName || network == "" {
+		return
+	}
+	knownStrategies.Lock()
+	defer knownStrategies.Unlock()
+	loadKnownLocked(path)
+	if !recordRatingLocked(network, name, false, now) {
+		return
+	}
+	b := knownStrategies.ratings[network][name]
+	day := ratingDayOf(now)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i][0] != day {
+			continue
+		}
+		if b[i][3] < ratingBucketMax {
+			b[i][3]++
+		}
+		break
+	}
+	if cancel {
+		// Today's bucket first, else the newest one that has a success.
+		for i := len(b) - 1; i >= 0; i-- {
+			if b[i][1] > 0 {
+				b[i][1]--
+				break
+			}
+		}
+	}
+	knownStrategies.ratingPending++
+	if knownStrategies.ratingPending >= ratingWriteChanges || now.Sub(knownStrategies.ratingMarked) >= ratingWriteEvery {
+		knownStrategies.ratingPending = 0
+		knownStrategies.ratingMarked = now
+		dirtyKnownLocked(path)
 	}
 }
 
@@ -142,7 +191,7 @@ func recordRatingLocked(network, name string, ok bool, now time.Time) bool {
 	b = ratingLive(b, day)
 	i := slices.IndexFunc(b, func(x ratingBucket) bool { return x[0] == day })
 	if i < 0 {
-		b = append(b, ratingBucket{day, 0, 0})
+		b = append(b, ratingBucket{day, 0, 0, 0})
 		i = len(b) - 1
 	}
 	col := 2
@@ -209,7 +258,7 @@ func loadRatingsLocked(in map[string]map[string][]ratingBucket, now time.Time) {
 				if x[1] < 0 || x[2] < 0 {
 					continue
 				}
-				mergeBucketLocked(network, name, ratingBucket{x[0], min(x[1], ratingBucketMax), min(x[2], ratingBucketMax)}, day)
+				mergeBucketLocked(network, name, ratingBucket{x[0], min(x[1], ratingBucketMax), min(x[2], ratingBucketMax), max(0, min(x[3], x[2], ratingBucketMax))}, day)
 			}
 		}
 	}
@@ -238,7 +287,7 @@ func mergeBucketLocked(network, name string, x ratingBucket, day int32) {
 	}
 	for i := range b {
 		if b[i][0] == x[0] {
-			b[i][1], b[i][2] = max(b[i][1], x[1]), max(b[i][2], x[2])
+			b[i][1], b[i][2], b[i][3] = max(b[i][1], x[1]), max(b[i][2], x[2]), max(b[i][3], x[3])
 			return
 		}
 	}
@@ -302,6 +351,9 @@ func orderByRating(path, network string, list []strategy, prev []string, now tim
 // The result is cached until a rating, the day or the list changes. Caller
 // holds t.mu.
 func (t *Tunnel) orderedStrategiesLocked(now time.Time) []strategy {
+	if len(t.strategies) == 0 {
+		return nil
+	}
 	ver, day := ratingVersion.Load(), ratingDayOf(now)
 	if t.ordered != nil && t.orderVer == ver && t.orderDay == day && len(t.orderSrc) == len(t.strategies) {
 		same := true
@@ -366,15 +418,46 @@ func (t *Tunnel) ratingNetwork() string {
 
 // rateStrategy counts a smart result for a site: at most once per strategy
 // and outcome per hour for each site entry.
-func (t *Tunnel) rateStrategy(entry *siteEntry, name string, ok bool) {
+func (t *Tunnel) rateStrategy(entry *siteEntry, name string, ok bool) bool {
 	if name == "" || name == "smart" {
-		return
+		return false
 	}
 	now := t.timeNow()
 	if entry != nil && !entry.rateDue(name, ok, now) {
-		return
+		return false
 	}
 	recordStrategy(t.cfg.StateFile, t.ratingNetwork(), name, ok, now)
+	return true
+}
+
+// rateFreeze counts a freeze or an early stall of a smart connection (see
+// ratingFreezeCap). cancel: the connection's success was counted.
+func (t *Tunnel) rateFreeze(entry *siteEntry, name string, cancel bool) bool {
+	if name == "" || name == "smart" {
+		return true
+	}
+	now := t.timeNow()
+	if entry != nil && !entry.freezeDue(now) {
+		return false
+	}
+	recordFreeze(t.cfg.StateFile, t.ratingNetwork(), name, cancel, now)
+	return true
+}
+
+// freezeDue reports whether this entry may still count a weighted failure
+// today, and counts it.
+func (e *siteEntry) freezeDue(now time.Time) bool {
+	day := ratingDayOf(now)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.freezeDay != day {
+		e.freezeDay, e.freezeN = day, 0
+	}
+	if e.freezeN >= ratingFreezeCap {
+		return false
+	}
+	e.freezeN++
+	return true
 }
 
 // rateDue reports whether (name, ok) was not counted for this entry in the
@@ -412,6 +495,13 @@ type StrategyNetwork struct {
 }
 
 const strategyReportOthers = 5
+
+func freezeText(k int) string {
+	if k <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" freeze=%d", k)
+}
 
 // strategyReport builds the report section; nil when nothing is counted.
 func (t *Tunnel) strategyReport(now time.Time) *StrategyReport {
@@ -476,7 +566,7 @@ func (t *Tunnel) strategyReport(now time.Time) *StrategyReport {
 		})
 		n := StrategyNetwork{Network: row.key[:min(8, len(row.key))], Current: row.key == cur}
 		for _, r := range row.rates {
-			n.Lines = append(n.Lines, fmt.Sprintf("%s ok=%d fail=%d rating=%.2f days=%d", r.Name, r.OK, r.Fail, r.Rating, r.Days))
+			n.Lines = append(n.Lines, fmt.Sprintf("%s ok=%d fail=%d rating=%.2f days=%d%s", r.Name, r.OK, r.Fail, r.Rating, r.Days, freezeText(r.Freeze)))
 		}
 		rep.Networks = append(rep.Networks, n)
 	}

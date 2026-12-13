@@ -16,6 +16,8 @@
 // a file or to stdout (-).
 // -log-file writes the log to a file (auto: passage.log in the state
 // directory), rotated by size; -quiet and -verbose set the terminal's detail.
+// -smart=false turns smart bypass off; -reset-strategies forgets what was
+// learned about strategies on this network and exits.
 // -test runs the network test once, prints it as JSON and exits.
 package main
 
@@ -81,6 +83,8 @@ func main() {
 	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
+	smart := flag.Bool("smart", true, "smart bypass: strategies that cut the TLS hello; -smart=false makes smart sites use the route pool as if no strategy existed")
+	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings, the remembered strategy and the saved holds of this network, and exit")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
 
@@ -188,6 +192,7 @@ func main() {
 	cfg.BrowserListen = *browserListen
 	cfg.Operator = *operator
 	cfg.My = *my
+	cfg.SmartOff = !*smart
 	cfg.IrohBinary = irohHelper(*iroh)
 	cfg.PrivateDir = stateDir
 	// What the router learns per network, kept across runs.
@@ -252,6 +257,12 @@ func main() {
 		} else {
 			logger.Always("passage-cli: -browser-listen needs a loopback address that is free")
 		}
+	}
+	if *resetStrategies {
+		t.ResetStrategies()
+		t.Close()
+		fmt.Fprintln(os.Stderr, "passage-cli: strategies reset for this network")
+		return
 	}
 	if *test {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

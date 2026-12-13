@@ -260,6 +260,13 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 
   </section>
   <section class="card">
+  <h2 data-t="smart_label"></h2>
+  <label class="check"><input type="checkbox" id="smart"><span data-t="smart_switch"></span></label>
+  <p class="hint" data-t="smart_help"></p>
+  <button class="wide" id="resetStrategies" data-t="reset_strategies"></button>
+  <p class="hint" data-t="reset_strategies_help"></p>
+  </section>
+  <section class="card">
   <h2 data-t="whatsapp"></h2>
   <div id="whatsappSettings"></div>
   </section>
@@ -907,6 +914,7 @@ function showSettings() {
   call("settings").then(s => {
     $("autoUpdate").checked = s.auto_update;
     $("auth").checked = s.auth;
+    $("smart").checked = s.smart;
     $("autostart").checked = s.autostart;
     $("my").value = s.my;
     $("myClear").classList.toggle("hidden", !s.my);
@@ -1005,6 +1013,11 @@ $("saveMy").onclick = () => call("saveMy", $("my").value).then(v => {
   toast(t(v ? "my_route_saved" : "my_route_removed"));
   refresh();
 }, fail);
+$("smart").onchange = () => call("setSmart", $("smart").checked).then(refresh, e => { showSettings(); fail(e); });
+$("resetStrategies").onclick = async () => {
+  if (!await modal(t("reset_strategies_title"), t("reset_strategies_body"), t("reset_strategies_ok"), t("cancel"))) return;
+  call("resetStrategies").then(() => { toast(t("reset_strategies_done")); refresh(); }, fail);
+};
 $("auth").onchange = () => call("setAuth", $("auth").checked).then(refresh, fail);
 $("newAccess").onclick = () => call("newAccess").then(() => { toast(t("new_access_done")); refresh(); }, fail);
 $("autostart").onchange = () => call("setAutostart", $("autostart").checked).then(refreshAutostart, e => {

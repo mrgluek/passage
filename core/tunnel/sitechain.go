@@ -108,13 +108,40 @@ func (t *Tunnel) dialWay(entry *siteEntry, w siteWay, addr string) (net.Conn, er
 var errNoWay = &net.OpError{Op: "dial", Err: io.ErrUnexpectedEOF}
 
 func (t *Tunnel) markWayBad(entry *siteEntry, w siteWay) {
+	t.markWayBadRated(entry, w, true)
+}
+
+// markWayBadRated is markWayBad; rate false leaves the rating to the caller
+// (a freeze or stall counts with its own weight).
+func (t *Tunnel) markWayBadRated(entry *siteEntry, w siteWay, rate bool) {
 	until := t.timeNow().Add(siteBadFor)
 	if w.route == RouteSmart && w.strategy != "" {
 		entry.markStrategyBad(w.strategy, until)
-		t.rateStrategy(entry, w.strategy, false)
+		if rate {
+			t.rateStrategy(entry, w.strategy, false)
+		}
 		return
 	}
 	entry.markBad(w.route, until)
+}
+
+// weighBad counts a freeze or early stall on smart way w against its
+// strategy, once per connection, cancelling the connection's own success.
+func (r *siteRelay) weighBad(w siteWay) {
+	if w.route != RouteSmart {
+		return
+	}
+	r.mu.Lock()
+	if r.weighed {
+		r.mu.Unlock()
+		return
+	}
+	r.weighed = true
+	cancel := r.successRated
+	r.mu.Unlock()
+	if !r.t.rateFreeze(r.entry, w.strategy, cancel) {
+		r.t.rateStrategy(r.entry, w.strategy, false) // over the daily cap: an ordinary failure
+	}
 }
 
 // noReplyFinal is a connection that ended without a reply and cannot move to
@@ -158,6 +185,8 @@ type siteRelay struct {
 	entry            *siteEntry
 	frozen           bool // the answering remote stopped inside a TLS record
 	earlyNoted       bool // this connection already counted as an early stall
+	successRated     bool // the first reply counted as a success in the rating
+	weighed          bool // a freeze or stall of this connection is in the rating
 }
 
 // tlsFlightLocked: the kept client bytes start a TLS handshake. Only such
@@ -313,7 +342,8 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 	}
 	now := t.timeNow()
 	if w.route != RouteTunnel {
-		t.markWayBad(entry, w)
+		t.markWayBadRated(entry, w, false)
+		r.weighBad(w)
 		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB", entry.label(), w, kb)
 		if entry.tunnel && r.claimEarly() && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {
 			t.siteNote(entry, "tunnel-only", "%s uses the tunnel for 24 h after a freeze on %s", entry.label(), w)
@@ -638,7 +668,8 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 			early := got < siteStallEarlyBytes && time.Since(r.started) < siteStallEarlyAge
 			now := r.t.timeNow()
 			if w.route != RouteTunnel && early {
-				r.t.markWayBad(entry, w)
+				r.t.markWayBadRated(entry, w, false)
+				r.weighBad(w)
 				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB", entry.label(), w, got/1024)
 				// One stall can be a slow reply; a second one soon after is not.
 				if entry.tunnel && r.claimEarly() && entry.noteEarlyStall(now) && entry.useTunnelOnly(now) {

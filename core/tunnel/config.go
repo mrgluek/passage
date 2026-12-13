@@ -99,6 +99,10 @@ type Config struct {
 	My string `json:"my,omitempty"`
 	// Sites are extra site groups for browsers (subscriptions bring their own).
 	Sites []links.SiteGroup `json:"sites,omitempty"`
+	// SmartOff is the user's switch for smart bypass: no strategy is dialed,
+	// found or remembered, and listed sites use the route pool and direct as
+	// if there were no strategies.
+	SmartOff bool `json:"smart_off,omitempty"`
 	// BrowserListen is a loopback address for the browser listener; empty is off.
 	BrowserListen string `json:"browser_listen,omitempty"`
 	// BrowserPort, when set, is used instead of opening BrowserListen: the
