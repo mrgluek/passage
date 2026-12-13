@@ -98,7 +98,11 @@ func (c *myClient) DialContext(ctx context.Context, _, target string) (net.Conn,
 		conn.SetDeadline(deadline)
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	err = socks(conn, target, c.auth)
+	auth := c.auth
+	if id := isolationOf(ctx); id != "" {
+		auth = links.SocksAuth{Username: id, Password: id}
+	}
+	err = socks(conn, target, auth)
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
@@ -134,4 +138,27 @@ func pointsAt(my string, listen net.Addr) bool {
 		return l.IP.IsLoopback() || l.IP.IsUnspecified()
 	}
 	return ip != nil && (ip.Equal(l.IP) || l.IP.IsUnspecified())
+}
+
+// isolationKey carries the isolation id of one app connection to the my
+// route. Other routes never read it.
+type isolationKey struct{}
+
+func withIsolation(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, isolationKey{}, id)
+}
+
+func isolationOf(ctx context.Context) string {
+	id, _ := ctx.Value(isolationKey{}).(string)
+	return id
+}
+
+func withoutIsolation(ctx context.Context) context.Context {
+	if isolationOf(ctx) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, isolationKey{}, "")
 }

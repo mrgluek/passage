@@ -227,13 +227,13 @@ const siteTunnelDelay = 2 * time.Second
 // site last first, then those that have not failed lately, the others last.
 // A refused destination is not a failure of the route.
 func (t *Tunnel) dialSite(entry *siteEntry, addr string) (net.Conn, Route, []Route, error) {
-	c, r, _, tried, err := t.dialSiteWay(entry, addr)
+	c, r, _, tried, err := t.dialSiteWay(t.ctx, entry, addr)
 	return c, r, tried, err
 }
 
 // dialSiteWay is dialSite that also names the smart strategy it used.
-func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
-	c, r, name, tried, err := t.dialSiteRoutes(entry, addr)
+func (t *Tunnel) dialSiteWay(base context.Context, entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
+	c, r, name, tried, err := t.dialSiteRoutes(base, entry, addr)
 	if err == nil || !entry.tunnel || entry.only || !errors.Is(err, errDestinationRefused) {
 		return c, r, name, tried, err
 	}
@@ -273,7 +273,7 @@ func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, st
 		}
 	}
 	for _, r2 := range order {
-		ctx, cancel := context.WithTimeout(t.ctx, ways[r2].timeout)
+		ctx, cancel := context.WithTimeout(base, ways[r2].timeout)
 		c2, err2 := t.siteDial(entry, r2, ways, "")(ctx, "tcp", addr)
 		cancel()
 		tried = append(tried, r2)
@@ -289,7 +289,7 @@ func (t *Tunnel) dialSiteWay(entry *siteEntry, addr string) (net.Conn, Route, st
 	return c, r, name, tried, err
 }
 
-func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
+func (t *Tunnel) dialSiteRoutes(base context.Context, entry *siteEntry, addr string) (net.Conn, Route, string, []Route, error) {
 	t.mu.Lock()
 	ways := t.ways
 	strategies := t.siteStrategiesLocked()
@@ -349,7 +349,7 @@ func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route,
 			if n == 0 && remembered {
 				lead = func(r Route) bool { return r == win.route }
 			}
-			c, r, err := t.raceSite(entry, routes, lead, win, remembered, ways, addr, now, &tried)
+			c, r, err := t.raceSite(base, entry, routes, lead, win, remembered, ways, addr, now, &tried)
 			if err == nil {
 				return done(c, r)
 			}
@@ -363,7 +363,7 @@ func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route,
 		}
 		for _, r := range order {
 			tried = append(tried, r)
-			ctx, cancel := context.WithTimeout(t.ctx, ways[r].timeout)
+			ctx, cancel := context.WithTimeout(base, ways[r].timeout)
 			c, err := t.siteDial(entry, r, ways, "")(ctx, "tcp", addr)
 			cancel()
 			if err == nil {
@@ -382,7 +382,7 @@ func (t *Tunnel) dialSiteRoutes(entry *siteEntry, addr string) (net.Conn, Route,
 		if (errors.As(last, &dnsErr) || errors.Is(last, errSiteDoT)) && mode != ModeOff &&
 			ways[RouteTunnel].dial != nil && !slices.Contains(tried, RouteTunnel) {
 			tried = append(tried, RouteTunnel)
-			ctx, cancel := context.WithTimeout(t.ctx, ways[RouteTunnel].timeout)
+			ctx, cancel := context.WithTimeout(base, ways[RouteTunnel].timeout)
 			c, err := t.siteDial(entry, RouteTunnel, ways, "")(ctx, "tcp", addr)
 			cancel()
 			if err == nil {
@@ -470,7 +470,7 @@ func (t *Tunnel) siteTimer(d time.Duration) (<-chan time.Time, func()) {
 // wins. A losing dial still running is left to finish within its timeout,
 // so a route that is blocked is remembered as bad; if it connects, it is
 // closed at once.
-func (t *Tunnel) raceSite(entry *siteEntry, routes []Route, lead func(Route) bool, win siteWin, remembered bool, ways [numRoutes]way, addr string, now time.Time, tried *[]Route) (net.Conn, Route, error) {
+func (t *Tunnel) raceSite(base context.Context, entry *siteEntry, routes []Route, lead func(Route) bool, win siteWin, remembered bool, ways [numRoutes]way, addr string, now time.Time, tried *[]Route) (net.Conn, Route, error) {
 	type result struct {
 		r    Route
 		conn net.Conn
@@ -481,7 +481,7 @@ func (t *Tunnel) raceSite(entry *siteEntry, routes []Route, lead func(Route) boo
 	start := func(r Route) {
 		*tried = append(*tried, r)
 		pending++
-		ctx, cancel := context.WithTimeout(t.ctx, ways[r].timeout)
+		ctx, cancel := context.WithTimeout(base, ways[r].timeout)
 		exit := ""
 		if remembered && r == win.route {
 			exit = win.exit

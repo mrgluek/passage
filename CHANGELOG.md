@@ -28,6 +28,11 @@
   apps' smart route is not used either. The report says "smart strategies:
   disabled by user".
 
+- passage-cli: `-pass-separator S` (with `-user` and `-pass`) lets each app
+  pick its own isolation id in the proxy username, `<user>S<id>`. The id is
+  sent to the My route as its username and password, so Tor puts apps with
+  different ids on different circuits.
+
 ## 0.9.20
 
 - passage-cli: warnings that appear while it runs (a status file or log

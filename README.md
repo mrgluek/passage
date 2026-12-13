@@ -155,6 +155,18 @@ menu.
 `passage-cli -my <address>` sets the same route, tried first, with the link's
 routes as fallback. To use only My route, add `-mode my`.
 
+With Tor as My route, `-pass-separator` gives each app its own circuit:
+
+```bash
+passage-cli -my 127.0.0.1:9050 -mode my -user u -pass p -pass-separator _
+```
+
+Apps use the username `u_<anything>` and the password `p`. Passage sends
+`<anything>` to Tor as both username and password, and Tor keeps apps with
+different ids on different circuits. A username without the separator or
+with an empty id is refused. The id can be up to 255 bytes and is never
+logged. Without `-pass-separator` nothing changes.
+
 ### Proxy access
 
 The proxy listens on `127.0.0.1` with a random port, username and password

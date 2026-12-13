@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	links "github.com/mrgluek/passage-link/link"
 )
@@ -87,6 +88,9 @@ type Config struct {
 	Forwards        []Forward `json:"forwards,omitempty"`
 	User            string    `json:"user,omitempty"` // SOCKS5 credentials; empty = no auth
 	Pass            string    `json:"pass,omitempty"`
+	// PassSep splits the SOCKS5 username into the user and an isolation id,
+	// "<user><PassSep><id>"; the id goes to the my route. Needs User and Pass.
+	PassSep string `json:"pass_sep,omitempty"`
 	// SafeQName is the query-name length every resolver path starts at; soar
 	// grows it to the 253 maximum. 0 = soarSafeQName (101).
 	SafeQName int `json:"safe_qname,omitempty"`
@@ -169,6 +173,9 @@ func ParseLink(link string) (Config, error) {
 func (c Config) Normalize() (Config, error) {
 	if (c.User == "") != (c.Pass == "") {
 		return Config{}, errors.New("user and password must be set together")
+	}
+	if c.PassSep != "" && (c.User == "" || strings.Contains(c.User, c.PassSep) || len(c.PassSep) > 32 || !validPassSep(c.PassSep)) {
+		return Config{}, errors.New("pass separator needs a user and password, must not occur in the user name, and must be printable text without spaces")
 	}
 	subIDs, owners := map[string]bool{}, map[string]bool{}
 	for _, sub := range c.Subscriptions {
@@ -402,4 +409,13 @@ func checkResolver(r string) (string, error) {
 		return "", fmt.Errorf("bad resolver port in %q", r)
 	}
 	return net.JoinHostPort(ip.String(), port), nil
+}
+
+func validPassSep(s string) bool {
+	for _, r := range s {
+		if r <= ' ' || r == 0x7f || r == utf8.RuneError {
+			return false
+		}
+	}
+	return utf8.ValidString(s)
 }

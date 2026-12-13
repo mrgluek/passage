@@ -207,11 +207,12 @@ func (p *routePool) DialContext(ctx context.Context, network, address string) (n
 }
 
 func (p *routePool) probeDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return p.dialContext(ctx, network, address, true, false)
+	// Probes keep each route's own credential, never an app's isolation id.
+	return p.dialContext(withoutIsolation(ctx), network, address, true, false)
 }
 
 func (p *routePool) maintenanceDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return p.dialContext(ctx, network, address, false, false)
+	return p.dialContext(withoutIsolation(ctx), network, address, false, false)
 }
 
 type quietDialKey struct{}

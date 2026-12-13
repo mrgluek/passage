@@ -70,6 +70,7 @@ func main() {
 		return err
 	})
 	pass := flag.String("pass", "", "SOCKS5 password")
+	passSep := flag.String("pass-separator", "", "with -user and -pass: the SOCKS5 username is <user><S><id>, the password stays -pass, and <id> goes to the -my proxy as both username and password, so apps with different ids get different Tor circuits")
 	every := flag.Duration("status", time.Minute, "print a status line this often (0 = never)")
 	statusFormat := flag.String("status-format", formatAuto, "status on stderr: auto (human text on a terminal, the JSON line otherwise), human or json")
 	statusJSONFlag := flag.String("status-json", "", "write the whole status as JSON to this file, replaced each -status interval (or once a minute); auto: status.json in the state directory; -: one JSON line per interval on stdout")
@@ -188,12 +189,16 @@ func main() {
 	if *canaries != "" {
 		cfg.Canaries = strings.Split(*canaries, ",")
 	}
-	cfg.Mode, cfg.Listen, cfg.User, cfg.Pass = *mode, *listen, *user, *pass
+	cfg.Mode, cfg.Listen, cfg.User, cfg.Pass, cfg.PassSep = *mode, *listen, *user, *pass, *passSep
 	cfg.Forwards = forwards
 	cfg.BrowserListen = *browserListen
 	cfg.Operator = *operator
 	cfg.My = *my
 	cfg.SmartOff = !*smart
+	if *mode == "my" && *my == "" {
+		fmt.Fprintln(os.Stderr, "passage-cli: -mode my needs -my")
+		os.Exit(2)
+	}
 	cfg.IrohBinary = irohHelper(*iroh)
 	cfg.PrivateDir = stateDir
 	// What the router learns per network, kept across runs.
