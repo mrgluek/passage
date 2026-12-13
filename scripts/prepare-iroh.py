@@ -139,14 +139,14 @@ fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
     # or outdated address gets pings, and the data stays on the relay, so a
     # network that drops UDP to the exit does not get every packet twice.
     node_state = vendor / "iroh-0.35.0/src/magicsock/node_map/node_state.rs"
-    text = node_state.read_text()
+    text = node_state.read_text(encoding="utf-8")
     for old in (
         "                trace!(%addr, \"UdpSendAddr is outdated, use it together with relay\");\n                (Some(addr), self.relay_url())\n",
         "                trace!(%addr, \"UdpSendAddr is unconfirmed, use it together with relay\");\n                (Some(addr), self.relay_url())\n",
     ):
         if text.count(old) != 1: raise SystemExit("iroh send address code not found: " + old.strip())
         text = text.replace(old, old.replace("(Some(addr), self.relay_url())", "match self.relay_url() {\n                    Some(relay) => (None, Some(relay)),\n                    None => (Some(addr), None),\n                }"))
-    node_state.write_text(text)
+    node_state.write_text(text, encoding="utf-8")
     with manifest.open("a") as manifest_file:
         manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")
