@@ -135,6 +135,18 @@ fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
         if text.count(old) != 1: raise SystemExit("iroh network report code not found: " + old.strip())
         text = text.replace(old, new)
     magicsock.write_text(text)
+    # Data goes on a direct path only once a ping confirmed it: an unconfirmed
+    # or outdated address gets pings, and the data stays on the relay, so a
+    # network that drops UDP to the exit does not get every packet twice.
+    node_state = vendor / "iroh-0.35.0/src/magicsock/node_map/node_state.rs"
+    text = node_state.read_text()
+    for old in (
+        "                trace!(%addr, \"UdpSendAddr is outdated, use it together with relay\");\n                (Some(addr), self.relay_url())\n",
+        "                trace!(%addr, \"UdpSendAddr is unconfirmed, use it together with relay\");\n                (Some(addr), self.relay_url())\n",
+    ):
+        if text.count(old) != 1: raise SystemExit("iroh send address code not found: " + old.strip())
+        text = text.replace(old, old.replace("(Some(addr), self.relay_url())", "match self.relay_url() {\n                    Some(relay) => (None, Some(relay)),\n                    None => (Some(addr), None),\n                }"))
+    node_state.write_text(text)
     with manifest.open("a") as manifest_file:
         manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")
@@ -143,7 +155,7 @@ fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v7 16384 " + LABEL
+    expected = REV + " relay-only-v8 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")

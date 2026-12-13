@@ -61,31 +61,40 @@ func parseIrohPath(line string) (string, bool) {
 	return "", false
 }
 
-// IrohPathStats is how an iroh route's helper reached its exit since the
-// router started: time on a direct UDP path and time through the relay
-// ("mixed", a direct address not yet confirmed, counts as relay). It names
-// the route only, never an address.
+// IrohPathStats is how a direct iroh route's helper reached its exit since
+// the router started: seconds on a direct UDP path, through the relay, and
+// "mixed" (data on both while a direct address is not confirmed). Time
+// relay-only after a failed direct trial counts as relay. It names the
+// route only, never an address.
 type IrohPathStats struct {
 	Path      string `json:"path,omitempty"` // now: direct, relay, mixed, none; empty while the helper is stopped
 	DirectS   int64  `json:"direct_s"`
 	RelayS    int64  `json:"relay_s"`
+	MixedS    int64  `json:"mixed_s,omitempty"`
 	DirectPct int    `json:"direct_pct"`
 	RelayPct  int    `json:"relay_pct"`
+	MixedPct  int    `json:"mixed_pct,omitempty"`
 	Changes   int    `json:"changes"` // path changes reported by the helper
-	Line      string `json:"line"`    // "iroh route <id>: direct N% / relay M%"
+	// RelayOnly is set while the route runs relay-only after a direct trial
+	// found no direct path; Fallbacks counts those trials.
+	RelayOnly bool   `json:"relay_only,omitempty"`
+	Fallbacks int    `json:"fallbacks,omitempty"`
+	Line      string `json:"line"` // "iroh route <id>: direct N% / relay M%[ / mixed K%]"
 }
 
 // irohPaths keeps one route's path times across helper restarts. It has its
 // own lock: the helper's output arrives while the client may hold its own.
 type irohPaths struct {
-	mu      sync.Mutex
-	now     func() time.Time
-	kind    string
-	since   time.Time
-	direct  time.Duration
-	relay   time.Duration
-	changes int
-	seen    bool
+	mu             sync.Mutex
+	now            func() time.Time
+	kind           string
+	since          time.Time
+	total          map[string]time.Duration // direct, relay, mixed
+	lastDirect     time.Time                // when a direct path last ended
+	changes        int
+	seen           bool
+	fallbacks      int
+	relayOnlyUntil time.Time
 }
 
 func (p *irohPaths) clock() time.Time {
@@ -113,11 +122,35 @@ func (p *irohPaths) closeLocked(now time.Time) {
 		return
 	}
 	switch p.kind {
-	case "direct":
-		p.direct += now.Sub(p.since)
-	case "relay", "mixed":
-		p.relay += now.Sub(p.since)
+	case "direct", "relay", "mixed":
+		if p.total == nil {
+			p.total = map[string]time.Duration{}
+		}
+		p.total[p.kind] += now.Sub(p.since)
+		if p.kind == "direct" {
+			p.lastDirect = now
+		}
 	}
+}
+
+// directAt is when the route last had a direct path: now while it has one.
+func (p *irohPaths) directAt(now time.Time) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.kind == "direct" {
+		return now
+	}
+	return p.lastDirect
+}
+
+// fallback notes a failed direct trial (until set) or its end (zero).
+func (p *irohPaths) fallback(until time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !until.IsZero() {
+		p.fallbacks++
+	}
+	p.relayOnlyUntil = until
 }
 
 // snapshot is nil until the helper reported a path.
@@ -127,24 +160,31 @@ func (p *irohPaths) snapshot(id string) *IrohPathStats {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.seen {
+	if !p.seen && p.fallbacks == 0 {
 		return nil
 	}
 	now := p.clock()
-	direct, relay := p.direct, p.relay
+	direct, relay, mixed := p.total["direct"], p.total["relay"], p.total["mixed"]
 	if !p.since.IsZero() && !now.Before(p.since) {
 		switch p.kind {
 		case "direct":
 			direct += now.Sub(p.since)
-		case "relay", "mixed":
+		case "relay":
 			relay += now.Sub(p.since)
+		case "mixed":
+			mixed += now.Sub(p.since)
 		}
 	}
-	s := &IrohPathStats{Path: p.kind, DirectS: int64(direct / time.Second), RelayS: int64(relay / time.Second), Changes: p.changes}
-	if total := direct + relay; total > 0 {
-		s.DirectPct = int((direct*100 + total/2) / total)
-		s.RelayPct = 100 - s.DirectPct
+	s := &IrohPathStats{Path: p.kind, DirectS: int64(direct / time.Second), RelayS: int64(relay / time.Second), MixedS: int64(mixed / time.Second),
+		Changes: p.changes, RelayOnly: now.Before(p.relayOnlyUntil), Fallbacks: p.fallbacks}
+	if total := direct + relay + mixed; total > 0 {
+		pct := func(d time.Duration) int { return int((d*100 + total/2) / total) }
+		s.DirectPct, s.MixedPct = pct(direct), pct(mixed)
+		s.RelayPct = 100 - s.DirectPct - s.MixedPct
 	}
 	s.Line = fmt.Sprintf("iroh route %s: direct %d%% / relay %d%%", id, s.DirectPct, s.RelayPct)
+	if s.MixedPct > 0 {
+		s.Line += fmt.Sprintf(" / mixed %d%%", s.MixedPct)
+	}
 	return s
 }

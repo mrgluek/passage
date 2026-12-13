@@ -40,6 +40,17 @@ func TestIrohArgs(t *testing.T) {
 	}
 }
 
+// A relay-only route gets exactly the options of 0.9.20.
+func TestIrohArgsRelayOnlyUnchanged(t *testing.T) {
+	p := links.IrohParams{Relay: "https://relay.example.org", Ticket: "nodeabc"}
+	for _, goos := range []string{"linux", "android", "windows"} {
+		want := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--keepalive", irohKeepalive(goos), "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
+		if got := irohArgs(p, false, goos); !slices.Equal(got, want) {
+			t.Fatalf("%s: %q", goos, got)
+		}
+	}
+}
+
 func TestIrohPathWriter(t *testing.T) {
 	long := strings.Repeat("x", irohPathLine+10)
 	for _, tc := range []struct {
@@ -86,7 +97,7 @@ func TestIrohPathStats(t *testing.T) {
 	step(time.Hour, "relay")
 	now = now.Add(10 * time.Second)
 	s := p.snapshot("fi")
-	want := IrohPathStats{Path: "relay", DirectS: 65, RelayS: 25, DirectPct: 72, RelayPct: 28, Changes: 5, Line: "iroh route fi: direct 72% / relay 28%"}
+	want := IrohPathStats{Path: "relay", DirectS: 65, RelayS: 20, MixedS: 5, DirectPct: 72, RelayPct: 22, MixedPct: 6, Changes: 5, Line: "iroh route fi: direct 72% / relay 22% / mixed 6%"}
 	if *s != want {
 		t.Fatalf("got %+v\nwant %+v", *s, want)
 	}

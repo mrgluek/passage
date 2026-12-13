@@ -2,9 +2,12 @@
 
 ## 0.9.21
 
-- An iroh route its publisher marks for it switches from the relay to a
+- An iroh route its publisher marks `direct` switches from the relay to a
   direct connection to the exit when the network allows it, with the relay
-  as the fallback; reports show the share of time it went direct.
+  as the fallback; after two minutes without a direct path it uses only the
+  relay for 30 minutes or until the network changes. On such a route the
+  exit operator sees the device's public and local addresses. The status
+  data in reports (`iroh_path`) shows the share of time it went direct.
 
 ## 0.9.20
 

@@ -247,6 +247,12 @@ func TestIrohDirectFlag(t *testing.T) {
 			t.Fatalf("%s: old validation: %v %v", tc.name, ok, err)
 		}
 	}
+	// Only iroh routes use the key; on other routes it is accepted and ignored.
+	dns := fixture("dns")
+	dns.Direct = true
+	if ok, err := ValidateRoute(dns); !ok || err != nil {
+		t.Fatalf("direct on a DNS route: %v %v", ok, err)
+	}
 	inParams := irohFixture(t)
 	inParams.Params["direct"] = true
 	if _, err := bundle(inParams).Validate(); err == nil {

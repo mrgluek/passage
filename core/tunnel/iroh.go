@@ -160,6 +160,10 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		}
 	}
 	started = true
+	if path != nil {
+		// A helper that exits on its own no longer has a path.
+		go func() { <-done; path("") }()
+	}
 	cleanup := func() { cancel(); <-done; os.RemoveAll(dir); irohActive.Delete(dir) }
 	dial := func(ctx context.Context, _, target string) (net.Conn, error) {
 		for {
