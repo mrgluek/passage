@@ -53,14 +53,18 @@ func init() {
 }
 
 type Route struct {
-	Exit     string         `json:"exit,omitempty" cbor:"exit,omitempty"`
-	Use      string         `json:"use,omitempty" cbor:"use,omitempty"`
-	ID       string         `json:"id" cbor:"id"`
-	Type     string         `json:"type" cbor:"type"`
-	Wire     string         `json:"wire" cbor:"wire"`
-	Priority uint16         `json:"priority" cbor:"priority"`
-	IPv6     bool           `json:"ipv6,omitempty" cbor:"ipv6,omitempty"`
-	Params   map[string]any `json:"params" cbor:"params"`
+	Exit     string `json:"exit,omitempty" cbor:"exit,omitempty"`
+	Use      string `json:"use,omitempty" cbor:"use,omitempty"`
+	ID       string `json:"id" cbor:"id"`
+	Type     string `json:"type" cbor:"type"`
+	Wire     string `json:"wire" cbor:"wire"`
+	Priority uint16 `json:"priority" cbor:"priority"`
+	IPv6     bool   `json:"ipv6,omitempty" cbor:"ipv6,omitempty"`
+	// Direct lets an iroh route move from the relay to a direct UDP path
+	// when one works. It sits next to the wire, not in params: older apps
+	// ignore an unknown route key but reject an unknown parameter.
+	Direct bool           `json:"direct,omitempty" cbor:"direct,omitempty"`
+	Params map[string]any `json:"params" cbor:"params"`
 }
 type Bundle struct {
 	Sources    []string `json:"sources,omitempty" cbor:"sources,omitempty"`

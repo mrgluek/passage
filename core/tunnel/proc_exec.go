@@ -16,12 +16,16 @@ var (
 )
 
 // startHelper runs a helper until ctx ends; the channel closes when it exits.
-func startHelper(ctx context.Context, path string, args, env []string, dir string) (<-chan struct{}, error) {
+// stderr, if not nil, gets the helper's error output.
+func startHelper(ctx context.Context, path string, args, env []string, dir string, stderr io.Writer) (<-chan struct{}, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
 	cmd.Dir = dir
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
+	if stderr != nil {
+		cmd.Stderr = stderr
+	}
 	cmd.WaitDelay = helperTermGrace + helperWaitDelay // the group kill at the end of the grace comes first; a child holding the pipes must not hang Wait
 	prepareHelper(cmd)
 	helpersMu.Lock()

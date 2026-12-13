@@ -53,7 +53,29 @@ func irohKeepalive(goos string) string {
 	return "3"
 }
 
-func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir string, dns []string) (dialFunc, func(), error) {
+// irohDirectKeepalive is --keepalive for a direct route. A direct path that
+// goes silent is used alone for about 7 seconds before iroh sends through the
+// relay again, so a shorter limit would drop the open connections instead.
+const irohDirectKeepalive = "10"
+
+// irohArgs are the helper's options after the listen ones. A relay-only
+// route listens on loopback only: relay traffic needs no socket on the
+// network. A direct route listens on all addresses, so that UDP to the exit
+// can work; the relay still carries the start and stays the fallback.
+func irohArgs(p links.IrohParams, direct bool, goos string) []string {
+	args := []string{"--relay", p.Relay}
+	v4, v6, keepalive := "127.0.0.1:0", "[::1]:0", irohKeepalive(goos)
+	if direct {
+		v4, v6, keepalive = "0.0.0.0:0", "[::]:0", irohDirectKeepalive
+	} else {
+		args = append(args, "--no-direct")
+	}
+	return append(args, "--idle-timeout", irohConnSilence, "--keepalive", keepalive, "--ipv4-addr", v4, "--ipv6-addr", v6, p.Ticket)
+}
+
+// startIroh starts the helper for r. path, if set, gets each path the helper
+// reports to its exit (direct, relay, mixed or none).
+func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir string, dns []string, path func(string)) (dialFunc, func(), error) {
 	if !filepath.IsAbs(binaryPath) {
 		return nil, nil, errors.New("provide an absolute dumbpipe path")
 	}
@@ -85,8 +107,7 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		os.RemoveAll(dir)
 		return nil, nil, err
 	}
-	// Loopback only: relay traffic needs no listening socket on the network.
-	rest := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--keepalive", irohKeepalive(runtime.GOOS), "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
+	rest := irohArgs(p, r.Direct, runtime.GOOS)
 	var env []string
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(v, "IROH_SECRET=") {
@@ -108,7 +129,11 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		}
 		var childCtx context.Context
 		childCtx, cancel = context.WithCancel(ctx)
-		done, err = startHelper(childCtx, binaryPath, append(listen, rest...), env, dir)
+		var stderr io.Writer
+		if path != nil {
+			stderr = &irohPathWriter{on: path}
+		}
+		done, err = startHelper(childCtx, binaryPath, append(listen, rest...), env, dir, stderr)
 		if err != nil {
 			cancel()
 			os.RemoveAll(dir)

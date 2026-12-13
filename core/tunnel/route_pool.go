@@ -173,6 +173,9 @@ func newRoutePool(cfg Config) (soarClient, error) {
 						p.log.addAt(now, "%s", historyLine(historyTransition{prefix: "restarted", unit: "iroh helper", reason: "no answer"}))
 					}
 				}}
+			if r.Direct {
+				client.(*irohClient).paths = &irohPaths{now: p.clock}
+			}
 			if params, err := links.Params[links.IrohParams](r); err == nil {
 				server = urlServer(params.Relay)
 			}
@@ -649,6 +652,8 @@ type RouteState struct {
 	Reason string            `json:"reason,omitempty"`
 	Stalls int64             `json:"stalls"`
 	Recent *RouteRecentStats `json:"recent,omitempty"`
+	// IrohPath is set for an iroh route once its helper reported a path.
+	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 }
 
 func (p *routePool) states() []RouteState {
@@ -683,8 +688,22 @@ func (p *routePool) states() []RouteState {
 		if i < len(p.recent) {
 			out[i].Recent = p.recent[i].snapshot()
 		}
+		if ic, ok := c.(*irohClient); ok {
+			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
+		}
 	}
 	return out
+}
+
+// irohPathLines has one line per iroh route whose helper reported a path.
+func (p *routePool) irohPathLines() []string {
+	var lines []string
+	for _, s := range p.states() {
+		if s.IrohPath != nil {
+			lines = append(lines, s.IrohPath.Line)
+		}
+	}
+	return lines
 }
 
 // tunnelWay is one tunnel route as a column of the network test.
@@ -865,6 +884,7 @@ type irohClient struct {
 	timer       *time.Timer
 	afterFunc   func(time.Duration, func()) *time.Timer
 	onIdle      func(time.Time)
+	paths       *irohPaths // direct routes only: the path the helper reports
 }
 
 func (c *irohClient) DialContext(ctx context.Context, n, a string) (net.Conn, error) {
@@ -904,7 +924,11 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 		start := c.start
 		if start == nil {
 			start = func(ctx context.Context) (dialFunc, func(), error) {
-				return startIroh(ctx, c.route, c.binary, c.dir, c.dns)
+				var path func(string)
+				if c.paths != nil {
+					path = c.paths.set
+				}
+				return startIroh(ctx, c.route, c.binary, c.dir, c.dns, path)
 			}
 		}
 		c.startMu.Lock()
@@ -1043,6 +1067,9 @@ func (c *irohClient) stopLocked() {
 	if c.cleanup != nil {
 		c.cleanup()
 		c.cleanup = nil
+		if c.paths != nil {
+			c.paths.set("")
+		}
 	}
 	c.dial = nil
 	c.active = 0

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.21
+
+- An iroh route its publisher marks for it switches from the relay to a
+  direct connection to the exit when the network allows it, with the relay
+  as the fallback; reports show the share of time it went direct.
+
 ## 0.9.20
 
 - passage-cli: warnings that appear while it runs (a status file or log
