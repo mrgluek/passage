@@ -226,7 +226,7 @@ func TestStartIrohSweepsAndRegisters(t *testing.T) {
 	stale := mkIrohDir(t, work, "iroh-stale", time.Hour)
 	helper := fakeHelper(t, "exec sleep 30")
 	sep := string(filepath.Separator)
-	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work+sep+"."+sep, nil)
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work+sep+"."+sep, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestStartIrohCancelled(t *testing.T) {
 	work := filepath.Join(t.TempDir(), "missing")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, err := startIroh(ctx, links.Route{}, os.Args[0], work, nil)
+	_, _, err := startIroh(ctx, links.Route{}, os.Args[0], work, nil, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}

@@ -22,6 +22,9 @@ type Diagnosis struct {
 	Rows   []DiagRow    `json:"rows"`
 	Routes []string     `json:"routes"` // set-up routes
 	Checks []RouteCheck `json:"checks,omitempty"`
+	// IrohPaths has "iroh route <id>: direct N% / relay M%" for each iroh
+	// route whose helper reported its path.
+	IrohPaths []string `json:"iroh_paths,omitempty"`
 	// SitesNotTested counts listed sites beyond diagSiteRows.
 	SitesNotTested int `json:"sites_not_tested,omitempty"`
 }
@@ -87,8 +90,9 @@ func (t *Tunnel) Diagnose(ctx context.Context) Diagnosis {
 	sites := diagSiteOrder(t.diagSitesLocked())
 	strategies := t.strategies
 	var tunnels []tunnelWay
-	if p, ok := t.client.(*routePool); ok {
-		tunnels = p.ways()
+	pool, _ := t.client.(*routePool)
+	if pool != nil {
+		tunnels = pool.ways()
 	} else if dial := t.ways[RouteTunnel].dial; dial != nil {
 		tunnels = []tunnelWay{{name: "soar", dial: dial, ipv6: t.cfg.TunnelIPv6}}
 	}
@@ -194,6 +198,9 @@ func (t *Tunnel) Diagnose(ctx context.Context) Diagnosis {
 		}()
 	}
 	wg.Wait()
+	if pool != nil {
+		d.IrohPaths = pool.irohPathLines()
+	}
 	t.log.add("network test: %d targets, %d ways", len(d.Rows), len(d.Ways))
 	return d
 }

@@ -1102,6 +1102,7 @@ func (t *Tunnel) NetworkChanged() {
 	t.rebuildSiteResolver()
 	if p, ok := t.client.(*routePool); ok {
 		p.resetIPv6()
+		p.resetDirect()
 	}
 	t.dropVerdict()
 	t.kickProbe()

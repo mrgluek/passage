@@ -67,6 +67,40 @@ def prepare(work):
     signal = "                if tokio::signal::ctrl_c().await.is_ok() {\n                    cancel.cancel();\n                }\n"
     if text.count(signal) != 1: raise SystemExit("helper signal handler not found")
     text = text.replace(signal, "                #[cfg(unix)]\n                if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {\n                    let cancel = cancel.clone();\n                    tokio::spawn(async move {\n                        term.recv().await;\n                        cancel.cancel();\n                    });\n                }\n" + signal)
+    # With direct paths on: one stderr line per change of the connection type to the remote, read by the app (core/tunnel/iroh_path.go).
+    dial = "    let addr = dial_addr(&args.ticket, args.common.no_direct);\n"
+    online = "async fn wait_online(endpoint: &Endpoint) {"
+    if text.count(dial) != 3 or text.count(online) != 1: raise SystemExit("helper connect code not found")
+    text = text.replace(dial, dial + "    if !args.common.no_direct {\n        report_path(&endpoint, addr.node_id);\n    }\n")
+    text = text.replace(online, """/// Prints the connection type to the remote on stderr whenever it changes.
+fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
+    let endpoint = endpoint.clone();
+    tokio::spawn(async move {
+        let mut last = "";
+        while !endpoint.is_closed() {
+            if let Ok(mut watcher) = endpoint.conn_type(node) {
+                while let Ok(kind) = watcher.get() {
+                    let name = match kind {
+                        iroh::endpoint::ConnectionType::Direct(_) => "direct",
+                        iroh::endpoint::ConnectionType::Relay(_) => "relay",
+                        iroh::endpoint::ConnectionType::Mixed(..) => "mixed",
+                        iroh::endpoint::ConnectionType::None => "none",
+                    };
+                    if name != last {
+                        eprintln!("passage-iroh path {name}");
+                        last = name;
+                    }
+                    if watcher.updated().await.is_err() {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
+""" + online)
     if text.count("#[clap(version)]") != 1: raise SystemExit("helper version attribute not found")
     text = text.replace("#[clap(version)]", '#[clap(version = "%s")]' % LABEL)
     main.write_text(text)
@@ -80,24 +114,39 @@ def prepare(work):
     with tarfile.open(crate) as archive: archive.extractall(vendor, filter="data")
     utilities = vendor / "iroh-0.35.0/src/test_utils.rs"
     utilities.write_text(utilities.read_text().replace("let config = ServerConfig {", "let config = ServerConfig {\n        metrics_addr: None,", 1))
-    # Relay only: no port mapping requests to the local router.
+    # No port mapping requests to the local router, also with direct paths on.
     magicsock = vendor / "iroh-0.35.0/src/magicsock.rs"
     old = "portmapper::Client::with_metrics(Default::default(), metrics)"
     if old not in magicsock.read_text(): raise SystemExit("iroh port mapper not found")
     magicsock.write_text(magicsock.read_text().replace(old, "portmapper::Client::with_metrics(portmapper::Config { enable_upnp: false, enable_pcp: false, enable_nat_pmp: false }, metrics)"))
-    # Relay only: no network probes. The fixed relay becomes the home relay
-    # without a report, so no probe packets or requests go to the relay host.
+    # The fixed relay becomes the home relay before any report, so the start
+    # never waits for probes and addresses are exchanged through it. Relay
+    # only (--no-direct): no network probes at all, so no probe packets or
+    # requests go to the relay host.
     text = magicsock.read_text()
     for old, new in (
         ("    net_report_config: net_report::Options,\n", "    net_report_config: net_report::Options,\n    relay_only: bool,\n"),
         ("                    net_report_config,\n", "                    net_report_config,\n                    relay_only: matches!(path_selection, PathSelection::RelayOnly),\n"),
         ("        let relay_map = self.msock.relay_map.clone();\n        let opts = self.net_report_config.clone();\n",
-         "        if self.relay_only {\n            let relay = self.pick_relay_fallback();\n            self.set_nearest_relay(relay);\n            self.msg_sender.send(ActorMessage::NetReport(Ok(None), why)).await.ok();\n            return;\n        }\n"
+         "        if self.msock.my_relay().is_none() || self.relay_only {\n            let relay = self.pick_relay_fallback();\n            self.set_nearest_relay(relay);\n        }\n"
+         "        if self.relay_only {\n            self.msg_sender.send(ActorMessage::NetReport(Ok(None), why)).await.ok();\n            return;\n        }\n"
          "        let relay_map = self.msock.relay_map.clone();\n        let opts = self.net_report_config.clone();\n"),
     ):
         if text.count(old) != 1: raise SystemExit("iroh network report code not found: " + old.strip())
         text = text.replace(old, new)
     magicsock.write_text(text)
+    # Data goes on a direct path only once a ping confirmed it: an unconfirmed
+    # or outdated address gets pings, and the data stays on the relay, so a
+    # network that drops UDP to the exit does not get every packet twice.
+    node_state = vendor / "iroh-0.35.0/src/magicsock/node_map/node_state.rs"
+    text = node_state.read_text(encoding="utf-8")
+    for old in (
+        "                trace!(%addr, \"UdpSendAddr is outdated, use it together with relay\");\n                (Some(addr), self.relay_url())\n",
+        "                trace!(%addr, \"UdpSendAddr is unconfirmed, use it together with relay\");\n                (Some(addr), self.relay_url())\n",
+    ):
+        if text.count(old) != 1: raise SystemExit("iroh send address code not found: " + old.strip())
+        text = text.replace(old, old.replace("(Some(addr), self.relay_url())", "match self.relay_url() {\n                    Some(relay) => (None, Some(relay)),\n                    None => (Some(addr), None),\n                }"))
+    node_state.write_text(text, encoding="utf-8")
     with manifest.open("a") as manifest_file:
         manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")
@@ -106,7 +155,7 @@ def prepare(work):
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v6 16384 " + LABEL
+    expected = REV + " relay-only-v8 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")

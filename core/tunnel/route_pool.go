@@ -173,6 +173,15 @@ func newRoutePool(cfg Config) (soarClient, error) {
 						p.log.addAt(now, "%s", historyLine(historyTransition{prefix: "restarted", unit: "iroh helper", reason: "no answer"}))
 					}
 				}}
+			if r.Direct {
+				ic, id := client.(*irohClient), r.ID
+				ic.paths = &irohPaths{now: p.clock}
+				ic.onFallback = func(now time.Time) {
+					if p.log != nil {
+						p.log.addAt(now, "iroh route %s: no direct path, relay only for %d min", id, int(irohRelayOnlyFor.Minutes()))
+					}
+				}
+			}
 			if params, err := links.Params[links.IrohParams](r); err == nil {
 				server = urlServer(params.Relay)
 			}
@@ -649,6 +658,8 @@ type RouteState struct {
 	Reason string            `json:"reason,omitempty"`
 	Stalls int64             `json:"stalls"`
 	Recent *RouteRecentStats `json:"recent,omitempty"`
+	// IrohPath is set for an iroh route once its helper reported a path.
+	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 }
 
 func (p *routePool) states() []RouteState {
@@ -683,8 +694,22 @@ func (p *routePool) states() []RouteState {
 		if i < len(p.recent) {
 			out[i].Recent = p.recent[i].snapshot()
 		}
+		if ic, ok := c.(*irohClient); ok {
+			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
+		}
 	}
 	return out
+}
+
+// irohPathLines has one line per iroh route whose helper reported a path.
+func (p *routePool) irohPathLines() []string {
+	var lines []string
+	for _, s := range p.states() {
+		if s.IrohPath != nil {
+			lines = append(lines, s.IrohPath.Line)
+		}
+	}
+	return lines
 }
 
 // tunnelWay is one tunnel route as a column of the network test.
@@ -865,6 +890,16 @@ type irohClient struct {
 	timer       *time.Timer
 	afterFunc   func(time.Duration, func()) *time.Timer
 	onIdle      func(time.Time)
+	paths       *irohPaths // direct routes only: the path the helper reports
+	// direct is whether the running helper may use a direct path; see
+	// iroh_direct.go for the trial and the relay-only phase.
+	direct         bool
+	directStart    time.Time
+	directTimer    *time.Timer
+	relayOnlyUntil time.Time
+	retired        map[uint64]*irohRetired // replaced helpers that still carry streams, by generation
+	pathGen        atomic.Uint64           // the generation whose path lines count
+	onFallback     func(time.Time)
 }
 
 func (c *irohClient) DialContext(ctx context.Context, n, a string) (net.Conn, error) {
@@ -901,11 +936,11 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 			return nil, err
 		}
 		life, cancel := context.WithCancel(context.Background())
+		c.direct = c.route.Direct && !c.clock().Before(c.relayOnlyUntil)
+		c.pathGen.Store(c.generation + 1)
 		start := c.start
 		if start == nil {
-			start = func(ctx context.Context) (dialFunc, func(), error) {
-				return startIroh(ctx, c.route, c.binary, c.dir, c.dns)
-			}
+			start = c.defaultStart()
 		}
 		c.startMu.Lock()
 		if c.closing {
@@ -933,6 +968,7 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 		c.generation++
 		c.dial = dial
 		c.cleanup = func() { cancel(); cleanup() }
+		c.startedLocked()
 	}
 	c.active++
 	generation := c.generation
@@ -981,11 +1017,23 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 					defer c.mu.Unlock()
 					if c.dial != nil && c.generation == generation {
 						c.releaseLocked(traffic)
+					} else {
+						c.releaseRetiredLocked(generation)
 					}
 				}}, nil
 			}
 			c.releaseLocked(false)
 		}
+	} else if c.retired[generation] != nil {
+		// The helper was replaced while this dial ran: it keeps the stream.
+		if err == nil {
+			return &irohStream{Conn: conn, release: func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				c.releaseRetiredLocked(generation)
+			}}, nil
+		}
+		c.releaseRetiredLocked(generation)
 	}
 	return conn, err
 }
@@ -1040,9 +1088,17 @@ func (c *irohClient) stopLocked() {
 		c.timer.Stop()
 		c.timer = nil
 	}
+	if c.directTimer != nil {
+		c.directTimer.Stop()
+		c.directTimer = nil
+	}
 	if c.cleanup != nil {
 		c.cleanup()
 		c.cleanup = nil
+		if c.paths != nil {
+			c.paths.set("")
+			c.paths.relayOnlyHelper(false)
+		}
 	}
 	c.dial = nil
 	c.active = 0
@@ -1077,10 +1133,21 @@ func (c *irohClient) Close() error {
 	}
 	c.startMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
 	c.stopLocked()
+	var retired []func()
+	for generation, r := range c.retired {
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		retired = append(retired, r.cleanup)
+		delete(c.retired, generation)
+	}
 	c.ready.Store(false)
+	c.mu.Unlock()
+	for _, cleanup := range retired {
+		cleanup()
+	}
 	return nil
 }
 

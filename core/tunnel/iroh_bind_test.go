@@ -25,7 +25,7 @@ func TestStartIrohRetriesWhenBindFails(t *testing.T) {
 	helper := fakeHelper(t, `echo "$3" >> `+runs+`
 [ "$(wc -l < `+runs+`)" -lt 3 ] && exit 0
 exec sleep 30`)
-	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work, nil)
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestStartIrohGivesUpWhenHelperKeepsExiting(t *testing.T) {
 	t.Cleanup(func() { irohTCP, irohBindWait, irohBindTries = false, 2*time.Second, 4 })
 	work := t.TempDir()
 	helper := fakeHelper(t, `exit 0`)
-	if _, _, err := startIroh(context.Background(), links.Route{}, helper, work, nil); err != errIrohExited {
+	if _, _, err := startIroh(context.Background(), links.Route{}, helper, work, nil, nil); err != errIrohExited {
 		t.Fatalf("err = %v", err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(work, "iroh-*")); len(left) != 0 {
@@ -69,7 +69,7 @@ s.bind((h,int(p)))
 s.listen(5)
 time.sleep(30)' "$3"`)
 	began := time.Now()
-	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, t.TempDir(), nil)
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestStartIrohStopsWhenCancelled(t *testing.T) {
 	time.AfterFunc(200*time.Millisecond, cancel)
 	began := time.Now()
 	work := t.TempDir()
-	_, _, err := startIroh(ctx, links.Route{}, helper, work, nil)
+	_, _, err := startIroh(ctx, links.Route{}, helper, work, nil, nil)
 	if err == nil {
 		t.Fatal("start succeeded after cancel")
 	}
@@ -105,7 +105,7 @@ func TestStartIrohPassesKeepalive(t *testing.T) {
 	args := filepath.Join(work, "args")
 	helper := fakeHelper(t, `echo "$@" > `+args+`
 exec sleep 30`)
-	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work, nil)
+	_, cleanup, err := startIroh(context.Background(), links.Route{}, helper, work, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

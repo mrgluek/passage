@@ -17,7 +17,7 @@ import (
 func TestStartHelperDoneDespiteChildHoldingPipes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done, err := startHelper(ctx, "/bin/sh", []string{"-c", "sleep 8 & wait"}, nil, t.TempDir())
+	done, err := startHelper(ctx, "/bin/sh", []string{"-c", "sleep 8 & wait"}, nil, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func startTrap(t *testing.T, ctx context.Context, trap string) (<-chan struct{},
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "term")
 	script := trap + "; echo ready > " + marker + ".ready" + "; while :; do sleep 0.05; done"
-	done, err := startHelper(ctx, "/bin/sh", []string{"-c", strings.ReplaceAll(script, "MARKER", marker)}, nil, t.TempDir())
+	done, err := startHelper(ctx, "/bin/sh", []string{"-c", strings.ReplaceAll(script, "MARKER", marker)}, nil, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

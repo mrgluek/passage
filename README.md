@@ -182,8 +182,11 @@ the key in the login Keychain. The window uses the Microsoft Edge WebView2
 Runtime that comes with Windows; on a system without it, Passage offers the
 download and the proxy keeps working. SmartScreen may warn about an unsigned
 program first. When a route that needs the helper `passage-iroh` is used for
-the first time, Windows Firewall may ask whether to allow it. The helper only
-makes outgoing connections, so you can choose Cancel; Passage works either way.
+the first time, Windows Firewall may ask whether to allow it. On a route that
+only uses the relay the helper makes outgoing connections only, so you can
+choose Cancel; Passage works either way. On a route marked `direct` (see
+below) Cancel blocks incoming UDP to the helper, so the direct path may work
+less often; the relay keeps working. The prompt can come back after an update.
 
 Some antivirus engines may flag `passage.exe`. Microsoft Defender has reported
 it as `Trojan:Win32/Wacatac.C!ml`, a machine-learning heuristic that reacts to
@@ -362,6 +365,21 @@ The shared link codec is copied from `passage-link` with
 
 Experimental HTTP routes use streaming HTTPS GET requests and can be selected
 with `-mode http`. They require a matching `passage-http-exit` origin and a v2 link.
+
+An iroh route with the route key `direct: true` (next to `wire` and
+`priority`, not in `params`) may move from the relay to a direct UDP path to
+its exit when the network allows it; the relay still carries the start and
+stays the fallback. If no direct path works within two minutes, new
+connections use only the relay for 30 minutes or until the network changes.
+Open connections stay on the helper they started on, so a route can briefly
+run two helper processes; the old one stops when its last connection closes,
+and after 10 minutes at the latest (2 minutes after a failed direct trial)
+it closes what is left. On a direct
+route the exit sees the device's public and local network addresses, the
+relay sees its public address, and the helper listens for UDP on all
+interfaces while it runs. Mark only exits whose operator you trust with
+that. Older apps ignore the key and use the relay. The status (`tunnels`,
+`iroh_path`) shows the share of time each such route went direct.
 
 ## License
 
