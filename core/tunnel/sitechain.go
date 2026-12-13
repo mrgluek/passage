@@ -297,6 +297,12 @@ func (r *siteRelay) down(c net.Conn, gen int, w siteWay) {
 	}
 	r.lastDown, r.downTotal = time.Now(), int64(n)
 	r.mu.Unlock()
+	// Counted here, before the event, so a freeze cannot come first.
+	if w.route == RouteSmart && r.t.rateStrategy(r.entry, w.strategy, true) {
+		r.mu.Lock()
+		r.successRated = true
+		r.mu.Unlock()
+	}
 	r.events <- relayEvent{gen: gen, answered: true}
 	fw := newFreezeWatch(func(kb int64) { r.frozenOn(c, w, kb) })
 	defer fw.stop()
@@ -520,9 +526,6 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 				// name failed to resolve keeps what it knew (see dialSiteRoutes).
 				if w.route != RouteTunnel || entry.tunnel {
 					entry.remember(w.route, exit, t.timeNow(), w.strategy)
-				}
-				if w.route == RouteSmart {
-					t.rateStrategy(entry, w.strategy, true)
 				}
 				t.siteLastOK.Store(t.timeNow().UnixNano())
 				t.wg.Add(1)

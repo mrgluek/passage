@@ -17,7 +17,8 @@
 // -log-file writes the log to a file (auto: passage.log in the state
 // directory), rotated by size; -quiet and -verbose set the terminal's detail.
 // -smart=false turns smart bypass off; -reset-strategies forgets what was
-// learned about strategies on this network and exits.
+// learned about strategies on this network and exits (stop the proxy first,
+// use the same -operator and -system-dns).
 // -test runs the network test once, prints it as JSON and exits.
 package main
 
@@ -84,7 +85,7 @@ func main() {
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
 	smart := flag.Bool("smart", true, "smart bypass: strategies that cut the TLS hello; -smart=false makes smart sites use the route pool as if no strategy existed")
-	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings, the remembered strategy and the saved holds of this network, and exit")
+	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
 
@@ -259,9 +260,9 @@ func main() {
 		}
 	}
 	if *resetStrategies {
-		t.ResetStrategies()
+		label := t.ResetStrategies()
 		t.Close()
-		fmt.Fprintln(os.Stderr, "passage-cli: strategies reset for this network")
+		fmt.Fprintf(os.Stderr, "passage-cli: strategies reset for network %s (the one the report shows; stop the proxy first and use its flags, or this was another network)\n", label)
 		return
 	}
 	if *test {

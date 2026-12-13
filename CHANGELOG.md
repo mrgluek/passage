@@ -16,12 +16,17 @@
   the report as `freeze=N`, so a strategy that keeps freezing drops down the
   order.
 - A new "Reset strategies for this network" button in the settings (Android
-  and desktop) and `passage-cli -reset-strategies` forget what was learned
-  about strategies on the current network. Other networks keep theirs.
+  and desktop) and `passage-cli -reset-strategies` forget the ratings and the
+  remembered strategy of the current network, and the router looks for a
+  strategy again. Other networks and the route holds are kept. The button
+  needs the proxy running. `passage-cli -reset-strategies` starts its own
+  router, so stop the running proxy first and give the same `-operator` and
+  `-system-dns` flags; it prints the network label the report shows.
 - A new "Smart bypass" switch (on by default) in the settings, and
-  `passage-cli -smart=false`. With it off, listed sites use only the proxy
-  routes and direct, and the report says "smart strategies: disabled by
-  user".
+  `passage-cli -smart=false`. With it off, no strategy is used: a site set
+  to smart goes direct, or to the tunnel where its list allows it, and the
+  apps' smart route is not used either. The report says "smart strategies:
+  disabled by user".
 
 ## 0.9.20
 

@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -177,14 +178,21 @@ func TestResetStrategiesClearsThisNetworkOnly(t *testing.T) {
 	record(path, theirs, "b", 3, 1, now)
 	rememberStrategy(cfg, "b")
 	rememberStrategy(Config{Operator: "elsewhere", StateFile: path}, "a")
-	rememberHold(cfg, "0123456789abcdef", savedHold{Route: "direct", Direct: savedStep{Step: 2, At: now}}, now)
+	rememberHold(cfg, "route:r1", savedHold{Until: now.Add(10 * time.Minute), Step: 2, At: now}, now)
+	tun.strategy = &strategy{name: "b"}
+	tun.ways[RouteSmart] = way{dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("x") }}
 	tun.mu.Lock()
 	if got := ratingNames(tun.orderedStrategiesLocked(now)); got != "b a" {
 		t.Fatalf("before the reset: %q", got)
 	}
 	tun.mu.Unlock()
 
-	tun.ResetStrategies()
+	if label := tun.ResetStrategies(); label != mine[:8] {
+		t.Fatalf("label %q", label)
+	}
+	if tun.strategy != nil || tun.ways[RouteSmart].dial != nil {
+		t.Fatal("the router kept its current strategy")
+	}
 
 	knownStrategies.Lock()
 	_, hasMine := knownStrategies.ratings[mine]
@@ -193,7 +201,7 @@ func TestResetStrategiesClearsThisNetworkOnly(t *testing.T) {
 	_, otherRemembered := knownStrategies.m[networkKey(Config{Operator: "elsewhere"})]
 	holds := len(knownStrategies.holds[networkKey(cfg)])
 	knownStrategies.Unlock()
-	if hasMine || !hasTheirs || remembered || !otherRemembered || holds != 0 {
+	if hasMine || !hasTheirs || remembered || !otherRemembered || holds != 1 {
 		t.Fatalf("ratings %v/%v remembered %v/%v holds %d", hasMine, hasTheirs, remembered, otherRemembered, holds)
 	}
 	tun.mu.Lock()
@@ -206,7 +214,7 @@ func TestResetStrategiesClearsThisNetworkOnly(t *testing.T) {
 	}
 	flushKnownState(path)
 	raw, err := os.ReadFile(path)
-	if err != nil || strings.Contains(string(raw), mine) || !strings.Contains(string(raw), theirs) {
+	if err != nil || strings.Contains(string(raw), `"`+mine+`":{"a"`) || strings.Contains(string(raw), `"`+mine+`":{"b"`) || !strings.Contains(string(raw), theirs) {
 		t.Fatalf("state file after the reset: %v %s", err, raw)
 	}
 	n := 0
@@ -278,5 +286,42 @@ func TestSmartOffSiteDialsOnlyTheRoutePool(t *testing.T) {
 	_, _, tried, _ := tt.dialSite(entry, "93.184.216.34:443")
 	if smart.Load() != 0 || slices.Contains(tried, RouteSmart) {
 		t.Fatalf("with smart off: strategy dials %d, tried %v", smart.Load(), tried)
+	}
+}
+
+// The real path: a smart connection answers, then freezes inside a record.
+func TestRealFreezeCancelsItsSuccess(t *testing.T) {
+	resetKnownStrategies()
+	defer resetKnownStrategies()
+	shortFreeze(t)
+	var closed atomic.Bool
+	tt := newBrowserTunnel(t, testSites, failDialer(new(atomic.Int32)), echoDialer("t:", new(atomic.Int32)))
+	tt.strategies = []strategy{{"tlsfrag:1", frozenServer(16<<10+700, 4096, &closed)}}
+	c, rep := browserSocks(t, tt, "example.org", nil)
+	if rep != 0 {
+		t.Fatal(rep)
+	}
+	c.Write([]byte("GET / first"))
+	io.ReadAll(c)
+	waitFor(t, closed.Load)
+	waitFor(t, func() bool { return freezeRate(tt, "tlsfrag:1", time.Now()).Freeze == 1 })
+	if r := freezeRate(tt, "tlsfrag:1", time.Now()); r.OK != 0 || r.Fail != 1 {
+		t.Fatalf("ok=%d fail=%d freeze=%d, want 0 1 1", r.OK, r.Fail, r.Freeze)
+	}
+}
+
+func TestFreezeCapSurvivesNetworkChanges(t *testing.T) {
+	resetKnownStrategies()
+	defer resetKnownStrategies()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	tun := newBrowserTunnel(t, testSites, failDialer(new(atomic.Int32)), echoDialer("t:", new(atomic.Int32)))
+	tun.now = func() time.Time { return now }
+	entry := tun.sites.match("example.org")
+	for range 10 {
+		frozenRelay(tun, entry, siteWay{RouteSmart, "tlsfrag:1"})
+		tun.NetworkChanged()
+	}
+	if r := freezeRate(tun, "tlsfrag:1", now); r.Freeze != ratingFreezeCap {
+		t.Fatalf("freeze=%d, want %d", r.Freeze, ratingFreezeCap)
 	}
 }

@@ -437,28 +437,33 @@ func (t *Tunnel) rateFreeze(entry *siteEntry, name string, cancel bool) bool {
 		return true
 	}
 	now := t.timeNow()
-	if entry != nil && !entry.freezeDue(now) {
+	if entry != nil && !freezeDue(t.ratingNetwork(), entry, now) {
 		return false
 	}
 	recordFreeze(t.cfg.StateFile, t.ratingNetwork(), name, cancel, now)
 	return true
 }
 
-// freezeDue reports whether this entry may still count a weighted failure
-// today, and counts it.
-func (e *siteEntry) freezeDue(now time.Time) bool {
+// freezeDue reports whether this site may still count a weighted failure
+// today on network, and counts it. The counts are kept in RAM by network,
+// site and day, so a network change or a router restart inside the process
+// does not reset them; they are never written to the state file.
+func freezeDue(network string, e *siteEntry, now time.Time) bool {
 	day := ratingDayOf(now)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.freezeDay != day {
-		e.freezeDay, e.freezeN = day, 0
+	key := network + "|" + e.name
+	knownStrategies.Lock()
+	defer knownStrategies.Unlock()
+	if knownStrategies.freezeN == nil || knownStrategies.freezeDay != day || len(knownStrategies.freezeN) > maxFreezeCaps {
+		knownStrategies.freezeDay, knownStrategies.freezeN = day, map[string]int{}
 	}
-	if e.freezeN >= ratingFreezeCap {
+	if knownStrategies.freezeN[key] >= ratingFreezeCap {
 		return false
 	}
-	e.freezeN++
+	knownStrategies.freezeN[key]++
 	return true
 }
+
+const maxFreezeCaps = 8192
 
 // rateDue reports whether (name, ok) was not counted for this entry in the
 // last hour, and marks it counted.

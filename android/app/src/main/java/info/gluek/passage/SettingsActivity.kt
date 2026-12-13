@@ -172,7 +172,6 @@ class SettingsActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
-    /** Full-width button with room above and below it inside a card. */
     private fun confirmResetStrategies() {
         AlertDialog.Builder(this)
             .setTitle(R.string.reset_strategies_title)
@@ -190,6 +189,7 @@ class SettingsActivity : ThemedActivity() {
             }.showStyled()
     }
 
+    /** Full-width button with room above and below it inside a card. */
     private fun spaced(button: android.widget.Button): android.widget.Button = button.apply {
         layoutParams = android.widget.LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = Ui.dp(this@SettingsActivity, 12)
