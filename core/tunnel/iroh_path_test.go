@@ -43,8 +43,8 @@ func TestIrohArgs(t *testing.T) {
 // A relay-only route gets exactly the options of 0.9.20.
 func TestIrohArgsRelayOnlyUnchanged(t *testing.T) {
 	p := links.IrohParams{Relay: "https://relay.example.org", Ticket: "nodeabc"}
-	for _, goos := range []string{"linux", "android", "windows"} {
-		want := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", irohConnSilence, "--keepalive", irohKeepalive(goos), "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
+	for goos, keepalive := range map[string]string{"linux": "3", "android": "5", "windows": "3"} {
+		want := []string{"--relay", p.Relay, "--no-direct", "--idle-timeout", "2400", "--keepalive", keepalive, "--ipv4-addr", "127.0.0.1:0", "--ipv6-addr", "[::1]:0", p.Ticket}
 		if got := irohArgs(p, false, goos); !slices.Equal(got, want) {
 			t.Fatalf("%s: %q", goos, got)
 		}

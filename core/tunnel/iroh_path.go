@@ -62,9 +62,10 @@ func parseIrohPath(line string) (string, bool) {
 }
 
 // IrohPathStats is how a direct iroh route's helper reached its exit since
-// the router started: seconds on a direct UDP path, through the relay, and
-// "mixed" (data on both while a direct address is not confirmed). Time
-// relay-only after a failed direct trial counts as relay. It names the
+// the router started: seconds on a direct UDP path and through the relay.
+// "mixed" (data on both paths) is kept apart; the current helper sends data
+// on the relay until a direct path is confirmed, so it does not report it.
+// Time relay-only after a failed direct trial counts as relay. It names the
 // route only, never an address.
 type IrohPathStats struct {
 	Path      string `json:"path,omitempty"` // now: direct, relay, mixed, none; empty while the helper is stopped
@@ -74,9 +75,9 @@ type IrohPathStats struct {
 	DirectPct int    `json:"direct_pct"`
 	RelayPct  int    `json:"relay_pct"`
 	MixedPct  int    `json:"mixed_pct,omitempty"`
-	Changes   int    `json:"changes"` // path changes reported by the helper
-	// RelayOnly is set while the route runs relay-only after a direct trial
-	// found no direct path; Fallbacks counts those trials.
+	Changes   int    `json:"changes"` // path changes, including the switch to a relay-only helper
+	// RelayOnly is set while the route is in its relay-only phase after a
+	// direct trial found no direct path; Fallbacks counts those trials.
 	RelayOnly bool   `json:"relay_only,omitempty"`
 	Fallbacks int    `json:"fallbacks,omitempty"`
 	Line      string `json:"line"` // "iroh route <id>: direct N% / relay M%[ / mixed K%]"
@@ -95,6 +96,7 @@ type irohPaths struct {
 	seen           bool
 	fallbacks      int
 	relayOnlyUntil time.Time
+	relayOnlyNow   bool // a relay-only helper of the direct route runs
 }
 
 func (p *irohPaths) clock() time.Time {
@@ -143,14 +145,21 @@ func (p *irohPaths) directAt(now time.Time) time.Time {
 	return p.lastDirect
 }
 
-// fallback notes a failed direct trial (until set) or its end (zero).
-func (p *irohPaths) fallback(until time.Time) {
+// fallback notes the end of a relay-only phase (zero: none); count is set
+// for a failed direct trial.
+func (p *irohPaths) fallback(until time.Time, count bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !until.IsZero() {
+	if count {
 		p.fallbacks++
 	}
 	p.relayOnlyUntil = until
+}
+
+func (p *irohPaths) relayOnlyHelper(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.relayOnlyNow = on
 }
 
 // snapshot is nil until the helper reported a path.
@@ -160,7 +169,7 @@ func (p *irohPaths) snapshot(id string) *IrohPathStats {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.seen && p.fallbacks == 0 {
+	if !p.seen && p.fallbacks == 0 && p.relayOnlyUntil.IsZero() {
 		return nil
 	}
 	now := p.clock()
@@ -176,7 +185,7 @@ func (p *irohPaths) snapshot(id string) *IrohPathStats {
 		}
 	}
 	s := &IrohPathStats{Path: p.kind, DirectS: int64(direct / time.Second), RelayS: int64(relay / time.Second), MixedS: int64(mixed / time.Second),
-		Changes: p.changes, RelayOnly: now.Before(p.relayOnlyUntil), Fallbacks: p.fallbacks}
+		Changes: p.changes, RelayOnly: p.relayOnlyNow || now.Before(p.relayOnlyUntil), Fallbacks: p.fallbacks}
 	if total := direct + relay + mixed; total > 0 {
 		pct := func(d time.Duration) int { return int((d*100 + total/2) / total) }
 		s.DirectPct, s.MixedPct = pct(direct), pct(mixed)

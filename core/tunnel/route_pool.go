@@ -176,6 +176,11 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			if r.Direct {
 				ic, id := client.(*irohClient), r.ID
 				ic.paths = &irohPaths{now: p.clock}
+				ic.network = p.network
+				if until := relayOnlyRemembered(p.network, id, p.clock()); !until.IsZero() {
+					ic.relayOnlyUntil = until
+					ic.paths.fallback(until, false)
+				}
 				ic.onFallback = func(now time.Time) {
 					if p.log != nil {
 						p.log.addAt(now, "iroh route %s: no direct path, relay only for %d min", id, int(irohRelayOnlyFor.Minutes()))
@@ -701,16 +706,6 @@ func (p *routePool) states() []RouteState {
 	return out
 }
 
-// resetDirect lets direct iroh routes try a direct path again after a
-// network change.
-func (p *routePool) resetDirect() {
-	for _, c := range p.clients {
-		if ic, ok := c.(*irohClient); ok {
-			ic.resetDirect()
-		}
-	}
-}
-
 // irohPathLines has one line per iroh route whose helper reported a path.
 func (p *routePool) irohPathLines() []string {
 	var lines []string
@@ -901,25 +896,17 @@ type irohClient struct {
 	afterFunc   func(time.Duration, func()) *time.Timer
 	onIdle      func(time.Time)
 	paths       *irohPaths // direct routes only: the path the helper reports
-	// direct is whether the running helper may use a direct path. A direct
-	// route that finds none within irohDirectTrial runs relay-only until
-	// relayOnlyUntil or the next network change.
-	direct          bool
-	directStart     time.Time
-	directTimer     *time.Timer
-	fallbackPending bool // relay only is due, the helper stops once its streams close
-	relayOnlyUntil  time.Time
-	onFallback      func(time.Time)
+	// direct is whether the running helper may use a direct path; see
+	// iroh_direct.go for the trial and the relay-only phase.
+	direct         bool
+	directStart    time.Time
+	directTimer    *time.Timer
+	relayOnlyUntil time.Time
+	network        string                  // the pool's network key, for the relay-only memory
+	retired        map[uint64]*irohRetired // replaced helpers that still carry streams, by generation
+	pathGen        atomic.Uint64           // the generation whose path lines count
+	onFallback     func(time.Time)
 }
-
-// A direct route whose helper has not held a direct path for irohDirectTrial
-// goes relay-only for irohRelayOnlyFor, or until the network changes: probes
-// and pings toward a blocked path stop. While streams are open the switch
-// waits for them, at most another irohDirectTrial.
-const (
-	irohDirectTrial  = 2 * time.Minute
-	irohRelayOnlyFor = 30 * time.Minute
-)
 
 func (c *irohClient) DialContext(ctx context.Context, n, a string) (net.Conn, error) {
 	return c.dialContext(ctx, n, a, irohTraffic)
@@ -956,17 +943,10 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 		}
 		life, cancel := context.WithCancel(context.Background())
 		c.direct = c.route.Direct && !c.clock().Before(c.relayOnlyUntil)
+		c.pathGen.Store(c.generation + 1)
 		start := c.start
 		if start == nil {
-			route, direct := c.route, c.direct
-			route.Direct = direct
-			start = func(ctx context.Context) (dialFunc, func(), error) {
-				var path func(string)
-				if c.paths != nil && direct {
-					path = c.paths.set
-				}
-				return startIroh(ctx, route, c.binary, c.dir, c.dns, path)
-			}
+			start = c.defaultStart()
 		}
 		c.startMu.Lock()
 		if c.closing {
@@ -994,12 +974,7 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 		c.generation++
 		c.dial = dial
 		c.cleanup = func() { cancel(); cleanup() }
-		if c.direct {
-			c.directStart = c.clock()
-			c.armDirectCheckLocked(irohDirectTrial)
-		} else if c.paths != nil {
-			c.paths.set("relay") // relay only after a failed trial
-		}
+		c.startedLocked()
 	}
 	c.active++
 	generation := c.generation
@@ -1048,11 +1023,23 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 					defer c.mu.Unlock()
 					if c.dial != nil && c.generation == generation {
 						c.releaseLocked(traffic)
+					} else {
+						c.releaseRetiredLocked(generation)
 					}
 				}}, nil
 			}
 			c.releaseLocked(false)
 		}
+	} else if c.retired[generation] != nil {
+		// The helper was replaced while this dial ran: it keeps the stream.
+		if err == nil {
+			return &irohStream{Conn: conn, release: func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				c.releaseRetiredLocked(generation)
+			}}, nil
+		}
+		c.releaseRetiredLocked(generation)
 	}
 	return conn, err
 }
@@ -1068,10 +1055,6 @@ func (c *irohClient) releaseLocked(traffic bool) {
 	c.active--
 	if traffic {
 		c.idleAt = c.clock().Add(irohIdleTimeout)
-	}
-	if c.fallbackPending && c.active == 0 {
-		c.stopLocked()
-		return
 	}
 	if c.active == 0 && c.timer == nil {
 		c.armIdleLocked()
@@ -1106,62 +1089,6 @@ func (c *irohClient) armIdleLocked() {
 	})
 }
 
-// armDirectCheckLocked checks after d whether the direct helper found a
-// direct path lately; if not, the route goes relay-only.
-func (c *irohClient) armDirectCheckLocked(d time.Duration) {
-	generation := c.generation
-	after := c.afterFunc
-	if after == nil {
-		after = time.AfterFunc
-	}
-	c.directTimer = after(d, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.generation != generation || c.dial == nil || !c.direct {
-			return
-		}
-		c.directTimer = nil
-		now := c.clock()
-		if c.fallbackPending {
-			c.stopLocked() // streams stayed open for another trial period
-			return
-		}
-		last := c.directStart
-		if c.paths != nil {
-			if at := c.paths.directAt(now); at.After(last) {
-				last = at
-			}
-		}
-		if wait := last.Add(irohDirectTrial).Sub(now); wait > 0 {
-			c.armDirectCheckLocked(wait)
-			return
-		}
-		c.relayOnlyUntil = now.Add(irohRelayOnlyFor)
-		if c.paths != nil {
-			c.paths.fallback(c.relayOnlyUntil)
-		}
-		if c.onFallback != nil {
-			c.onFallback(now)
-		}
-		if c.active == 0 {
-			c.stopLocked()
-			return
-		}
-		c.fallbackPending = true
-		c.armDirectCheckLocked(irohDirectTrial)
-	})
-}
-
-// resetDirect lets a direct route try a direct path again at its next start.
-func (c *irohClient) resetDirect() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.relayOnlyUntil = time.Time{}
-	if c.paths != nil {
-		c.paths.fallback(time.Time{})
-	}
-}
-
 func (c *irohClient) stopLocked() {
 	if c.timer != nil {
 		c.timer.Stop()
@@ -1171,12 +1098,12 @@ func (c *irohClient) stopLocked() {
 		c.directTimer.Stop()
 		c.directTimer = nil
 	}
-	c.fallbackPending = false
 	if c.cleanup != nil {
 		c.cleanup()
 		c.cleanup = nil
 		if c.paths != nil {
 			c.paths.set("")
+			c.paths.relayOnlyHelper(false)
 		}
 	}
 	c.dial = nil
@@ -1215,6 +1142,10 @@ func (c *irohClient) Close() error {
 	defer c.mu.Unlock()
 	c.closed = true
 	c.stopLocked()
+	for generation, r := range c.retired {
+		r.cleanup()
+		delete(c.retired, generation)
+	}
 	c.ready.Store(false)
 	return nil
 }
