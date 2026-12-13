@@ -176,11 +176,6 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			if r.Direct {
 				ic, id := client.(*irohClient), r.ID
 				ic.paths = &irohPaths{now: p.clock}
-				ic.network = p.network
-				if until := relayOnlyRemembered(p.network, id, p.clock()); !until.IsZero() {
-					ic.relayOnlyUntil = until
-					ic.paths.fallback(until, false)
-				}
 				ic.onFallback = func(now time.Time) {
 					if p.log != nil {
 						p.log.addAt(now, "iroh route %s: no direct path, relay only for %d min", id, int(irohRelayOnlyFor.Minutes()))
@@ -902,7 +897,6 @@ type irohClient struct {
 	directStart    time.Time
 	directTimer    *time.Timer
 	relayOnlyUntil time.Time
-	network        string                  // the pool's network key, for the relay-only memory
 	retired        map[uint64]*irohRetired // replaced helpers that still carry streams, by generation
 	pathGen        atomic.Uint64           // the generation whose path lines count
 	onFallback     func(time.Time)
@@ -1139,14 +1133,21 @@ func (c *irohClient) Close() error {
 	}
 	c.startMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
 	c.stopLocked()
+	var retired []func()
 	for generation, r := range c.retired {
-		r.cleanup()
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		retired = append(retired, r.cleanup)
 		delete(c.retired, generation)
 	}
 	c.ready.Store(false)
+	c.mu.Unlock()
+	for _, cleanup := range retired {
+		cleanup()
+	}
 	return nil
 }
 

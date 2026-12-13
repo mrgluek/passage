@@ -103,11 +103,12 @@ func TestIrohDirectFallbackKeepsOpenStreams(t *testing.T) {
 		if s := h.stats(); s == nil || !s.RelayOnly || s.Fallbacks != 1 || s.Path != "relay" {
 			t.Fatalf("stats %+v", s)
 		}
-		idleAdvance(4 * irohDirectTrial)
+		idleAdvance(irohDirectTrial - time.Second)
 		if _, stops := h.record(); len(stops) != 0 {
-			t.Fatal("helper with an open stream stopped later")
+			t.Fatal("helper with an open stream stopped before its limit")
 		}
 		old.Close()
+		synctest.Wait()
 		if _, stops := h.record(); len(stops) != 1 || stops[0] != 0 {
 			t.Fatalf("stops %v", stops)
 		}
@@ -155,35 +156,10 @@ func TestIrohNetworkChangeEndsRelayOnly(t *testing.T) {
 			t.Fatalf("relay only after a network change: %+v", s)
 		}
 		h.dial(t).Close()
+		synctest.Wait()
 		modes, stops := h.record()
 		if !equalBools(modes, []bool{true, false, true}) || len(stops) != 1 {
 			t.Fatalf("modes %v stops %v", modes, stops)
-		}
-	})
-}
-
-// A new pool on the same network keeps the relay-only phase: the trial does
-// not repeat after each tunnel restart.
-func TestIrohRelayOnlyRememberedPerNetwork(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newFallbackHelper(t, true, "remembered")
-		h.dial(t).Close()
-		idleAdvance(irohDirectTrial)
-		h.Close()
-		again := newFallbackHelper(t, true, "remembered")
-		defer again.Close()
-		again.dial(t).Close()
-		other := newFallbackHelper(t, true, "elsewhere")
-		defer other.Close()
-		other.dial(t).Close()
-		if modes, _ := again.record(); !equalBools(modes, []bool{false}) {
-			t.Fatalf("same network modes %v", modes)
-		}
-		if s := again.stats(); s == nil || !s.RelayOnly || s.Fallbacks != 0 {
-			t.Fatalf("stats %+v", s)
-		}
-		if modes, _ := other.record(); !equalBools(modes, []bool{true}) {
-			t.Fatalf("other network modes %v", modes)
 		}
 	})
 }
@@ -257,6 +233,76 @@ func TestIrohPathLinesOfCurrentHelperOnly(t *testing.T) {
 		first("direct") // the replaced helper
 		if s := h.stats(); s.Path != "relay" || !s.RelayOnly {
 			t.Fatalf("stats %+v", s)
+		}
+	})
+}
+
+// A replaced helper is closed after irohRetiredFor (irohDirectTrial for a
+// direct one, which still probes), and a route keeps at most one.
+func TestIrohRetiredHelpersAreBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newFallbackHelper(t, true, "bounded")
+		defer h.Close()
+		direct := h.dial(t) // helper 0, kept open
+		defer direct.Close()
+		idleAdvance(irohDirectTrial) // fallback: helper 0 retired
+		relay := h.dial(t)           // helper 1, relay only, kept open
+		defer relay.Close()
+		idleAdvance(irohDirectTrial - time.Second)
+		if _, stops := h.record(); len(stops) != 0 {
+			t.Fatalf("retired direct helper closed early: %v", stops)
+		}
+		idleAdvance(time.Second)
+		if _, stops := h.record(); len(stops) != 1 || stops[0] != 0 {
+			t.Fatalf("retired direct helper still running: %v", stops)
+		}
+		if s := h.stats(); s.RetiredS != int64(irohDirectTrial/time.Second) {
+			t.Fatalf("retired_s %d", s.RetiredS)
+		}
+		idleAdvance(irohRelayOnlyFor) // phase over: helper 1 retired
+		again := h.dial(t)            // helper 2, direct
+		defer again.Close()
+		idleAdvance(irohDirectTrial) // fallback: helper 2 retired, helper 1 closed
+		if _, stops := h.record(); len(stops) != 2 || stops[1] != 1 {
+			t.Fatalf("older retired helper kept: %v", stops)
+		}
+		h.irohClient.mu.Lock()
+		n := len(h.irohClient.retired)
+		h.irohClient.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("%d retired helpers", n)
+		}
+		idleAdvance(irohRetiredFor)
+		if _, stops := h.record(); len(stops) != 3 {
+			t.Fatalf("stops %v", stops)
+		}
+	})
+}
+
+// Stopping a replaced helper does not hold the route: dials go on while the
+// old process is still being stopped.
+func TestIrohRetiredStopOutsideLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newFallbackHelper(t, true, "outside")
+		defer h.Close()
+		release := make(chan struct{})
+		inner := startIrohFunc
+		startIrohFunc = func(ctx context.Context, r links.Route, b, d string, dns []string, path func(string)) (dialFunc, func(), error) {
+			dial, cleanup, err := inner(ctx, r, b, d, dns, path)
+			if r.Direct {
+				return dial, func() { <-release; cleanup() }, err
+			}
+			return dial, cleanup, err
+		}
+		old := h.dial(t)
+		idleAdvance(irohDirectTrial)
+		old.Close() // the slow stop starts
+		synctest.Wait()
+		h.dial(t).Close() // must not wait for it
+		close(release)
+		synctest.Wait()
+		if _, stops := h.record(); len(stops) != 1 {
+			t.Fatalf("stops %v", stops)
 		}
 	})
 }

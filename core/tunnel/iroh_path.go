@@ -76,6 +76,9 @@ type IrohPathStats struct {
 	RelayPct  int    `json:"relay_pct"`
 	MixedPct  int    `json:"mixed_pct,omitempty"`
 	Changes   int    `json:"changes"` // path changes, including the switch to a relay-only helper
+	// RetiredS is the time a replaced helper still carried open streams,
+	// next to the current one; the other counters follow the current helper.
+	RetiredS int64 `json:"retired_s,omitempty"`
 	// RelayOnly is set while the route is in its relay-only phase after a
 	// direct trial found no direct path; Fallbacks counts those trials.
 	RelayOnly bool   `json:"relay_only,omitempty"`
@@ -97,6 +100,8 @@ type irohPaths struct {
 	fallbacks      int
 	relayOnlyUntil time.Time
 	relayOnlyNow   bool // a relay-only helper of the direct route runs
+	retired        time.Duration
+	retiredSince   time.Time // a replaced helper runs since then
 }
 
 func (p *irohPaths) clock() time.Time {
@@ -156,6 +161,20 @@ func (p *irohPaths) fallback(until time.Time, count bool) {
 	p.relayOnlyUntil = until
 }
 
+// retiredHelper notes whether a replaced helper still runs.
+func (p *irohPaths) retiredHelper(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock()
+	switch {
+	case on && p.retiredSince.IsZero():
+		p.retiredSince = now
+	case !on && !p.retiredSince.IsZero():
+		p.retired += now.Sub(p.retiredSince)
+		p.retiredSince = time.Time{}
+	}
+}
+
 func (p *irohPaths) relayOnlyHelper(on bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -184,7 +203,11 @@ func (p *irohPaths) snapshot(id string) *IrohPathStats {
 			mixed += now.Sub(p.since)
 		}
 	}
-	s := &IrohPathStats{Path: p.kind, DirectS: int64(direct / time.Second), RelayS: int64(relay / time.Second), MixedS: int64(mixed / time.Second),
+	retired := p.retired
+	if !p.retiredSince.IsZero() && now.After(p.retiredSince) {
+		retired += now.Sub(p.retiredSince)
+	}
+	s := &IrohPathStats{RetiredS: int64(retired / time.Second), Path: p.kind, DirectS: int64(direct / time.Second), RelayS: int64(relay / time.Second), MixedS: int64(mixed / time.Second),
 		Changes: p.changes, RelayOnly: p.relayOnlyNow || now.Before(p.relayOnlyUntil), Fallbacks: p.fallbacks}
 	if total := direct + relay + mixed; total > 0 {
 		pct := func(d time.Duration) int { return int((d*100 + total/2) / total) }

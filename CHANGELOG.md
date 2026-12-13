@@ -5,10 +5,10 @@
 - An iroh route its publisher marks `direct` switches from the relay to a
   direct connection to the exit when the network allows it, with the relay
   as the fallback; after two minutes without a direct path, new connections
-  use only the relay for 30 minutes or until the network changes, without
-  cutting open ones. On such a route the exit operator sees the device's
-  public and local addresses. The status data in reports (`iroh_path`) shows
-  the share of time it went direct.
+  use only the relay for 30 minutes or until the network changes; open ones
+  stay on the old connection for up to 10 minutes. On such a route the exit
+  operator sees the device's public and local addresses. The status data in
+  reports (`iroh_path`) shows the share of time it went direct.
 
 ## 0.9.20
 

@@ -2,18 +2,21 @@ package tunnel
 
 import (
 	"context"
-	"sync"
 	"time"
 )
 
 // A direct route whose helper has not held a direct path for irohDirectTrial
-// goes relay-only for irohRelayOnlyFor, or until the network changes, and the
-// pool remembers that for its network. The switch never cuts open streams:
-// the replaced helper keeps them and stops when the last one closes, while
-// new connections go to a helper in the other mode. Variables for tests.
+// goes relay-only for irohRelayOnlyFor, or until the network changes. New
+// connections then go to a helper in the other mode; the replaced helper
+// keeps its open streams and stops when the last one closes, after
+// irohRetiredFor at the latest. A replaced direct helper still probes for a
+// direct path, so it gets only irohDirectTrial. A route keeps at most one
+// replaced helper: replacing another closes the older one. Variables for
+// tests.
 var (
 	irohDirectTrial  = 2 * time.Minute
 	irohRelayOnlyFor = 30 * time.Minute
+	irohRetiredFor   = 10 * time.Minute
 )
 
 // startIrohFunc is startIroh, replaced in tests.
@@ -23,6 +26,7 @@ var startIrohFunc = startIroh
 type irohRetired struct {
 	active  int
 	cleanup func()
+	timer   *time.Timer
 }
 
 // defaultStart starts the helper in the mode chosen in c.direct. Path lines
@@ -33,7 +37,8 @@ func (c *irohClient) defaultStart() func(context.Context) (dialFunc, func(), err
 	var path func(string)
 	if c.paths != nil {
 		path = func(kind string) {
-			if c.pathGen.Load() == generation {
+			// A relay-only helper never has a direct path.
+			if c.pathGen.Load() == generation && (route.Direct || kind != "direct") {
 				c.paths.set(kind)
 			}
 		}
@@ -99,7 +104,6 @@ func (c *irohClient) directCheckLocked(now time.Time) {
 		return
 	}
 	c.relayOnlyUntil = now.Add(irohRelayOnlyFor)
-	rememberRelayOnly(c.network, c.route.ID, c.relayOnlyUntil)
 	if c.paths != nil {
 		c.paths.fallback(c.relayOnlyUntil, true)
 	}
@@ -127,15 +131,31 @@ func (c *irohClient) retireLocked() {
 		c.directTimer.Stop()
 		c.directTimer = nil
 	}
+	for older := range c.retired {
+		c.closeRetiredLocked(older)
+	}
 	if c.retired == nil {
 		c.retired = map[uint64]*irohRetired{}
 	}
-	c.retired[c.generation] = &irohRetired{active: c.active, cleanup: c.cleanup}
+	generation, life := c.generation, irohRetiredFor
+	if c.direct {
+		life = irohDirectTrial
+	}
+	after := c.afterFunc
+	if after == nil {
+		after = time.AfterFunc
+	}
+	c.retired[generation] = &irohRetired{active: c.active, cleanup: c.cleanup, timer: after(life, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.closeRetiredLocked(generation)
+	})}
 	c.cleanup, c.dial, c.active = nil, nil, 0
 	c.pathGen.Store(0)
 	if c.paths != nil {
 		c.paths.set("")
 		c.paths.relayOnlyHelper(false)
+		c.paths.retiredHelper(true)
 	}
 }
 
@@ -145,9 +165,25 @@ func (c *irohClient) releaseRetiredLocked(generation uint64) {
 		return
 	}
 	if r.active--; r.active <= 0 {
-		delete(c.retired, generation)
-		r.cleanup()
+		c.closeRetiredLocked(generation)
 	}
+}
+
+// closeRetiredLocked stops a replaced helper, cutting what it still carries.
+// The process is stopped outside the lock: that can take seconds.
+func (c *irohClient) closeRetiredLocked(generation uint64) {
+	r := c.retired[generation]
+	if r == nil {
+		return
+	}
+	delete(c.retired, generation)
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	if len(c.retired) == 0 && c.paths != nil {
+		c.paths.retiredHelper(false)
+	}
+	go r.cleanup()
 }
 
 // resetDirect ends the relay-only phase of a direct route after a network
@@ -173,33 +209,4 @@ func (p *routePool) resetDirect() {
 			go ic.resetDirect()
 		}
 	}
-}
-
-// relayOnlyMemory keeps, per network and route, until when a direct route
-// runs relay-only, so a tunnel restart on the same network does not repeat
-// the trial. In memory only.
-var relayOnlyMemory struct {
-	sync.Mutex
-	m map[string]time.Time
-}
-
-func rememberRelayOnly(network, id string, until time.Time) {
-	relayOnlyMemory.Lock()
-	defer relayOnlyMemory.Unlock()
-	if relayOnlyMemory.m == nil {
-		relayOnlyMemory.m = map[string]time.Time{}
-	}
-	relayOnlyMemory.m[network+"|"+id] = until
-}
-
-// relayOnlyRemembered is the remembered end of the relay-only phase, or zero.
-func relayOnlyRemembered(network, id string, now time.Time) time.Time {
-	relayOnlyMemory.Lock()
-	defer relayOnlyMemory.Unlock()
-	for k, until := range relayOnlyMemory.m {
-		if !now.Before(until) {
-			delete(relayOnlyMemory.m, k)
-		}
-	}
-	return relayOnlyMemory.m[network+"|"+id]
 }

@@ -370,8 +370,11 @@ An iroh route with the route key `direct: true` (next to `wire` and
 `priority`, not in `params`) may move from the relay to a direct UDP path to
 its exit when the network allows it; the relay still carries the start and
 stays the fallback. If no direct path works within two minutes, new
-connections use only the relay for 30 minutes or until the network changes;
-open connections are not cut and stay where they started. On a direct
+connections use only the relay for 30 minutes or until the network changes.
+Open connections stay on the helper they started on, so a route can briefly
+run two helper processes; the old one stops when its last connection closes,
+and after 10 minutes at the latest (2 minutes after a failed direct trial)
+it closes what is left. On a direct
 route the exit sees the device's public and local network addresses, the
 relay sees its public address, and the helper listens for UDP on all
 interfaces while it runs. Mark only exits whose operator you trust with
