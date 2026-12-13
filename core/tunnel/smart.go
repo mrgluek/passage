@@ -35,6 +35,8 @@ var knownStrategies = struct {
 	ratingSeen    map[string]int64 // network|strategy|outcome -> hour, for network-wide results
 	ratingPending int              // counted since the last write request
 	ratingMarked  time.Time        // the last write request for ratings
+	freezeDay     int32            // the day of freezeN
+	freezeN       map[string]int   // network|site -> weighted failures that day (RAM only)
 }{m: map[string]knownStrategy{}, blocked: map[string]map[string]time.Time{}, clean: map[string]map[string]time.Time{}, loaded: map[string]bool{}, writers: map[string]*knownStateWriter{}}
 
 // blockedMemory is how long a group stays known as filtered on a network

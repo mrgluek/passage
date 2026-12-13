@@ -246,6 +246,19 @@ func Java_info_gluek_passage_Native_setMode(env *C.JNIEnv, cls C.jclass, mode C.
 	return result(env, map[string]bool{"ok": true})
 }
 
+// resetStrategies forgets the smart strategies learned on the current network.
+//
+//export Java_info_gluek_passage_Native_resetStrategies
+func Java_info_gluek_passage_Native_resetStrategies(env *C.JNIEnv, cls C.jclass) C.jbyteArray {
+	mu.Lock()
+	defer mu.Unlock()
+	if cur == nil {
+		return fail(env, errors.New("tunnel is not running"))
+	}
+	cur.ResetStrategies()
+	return result(env, map[string]bool{"ok": true})
+}
+
 //export Java_info_gluek_passage_Native_networkChanged
 func Java_info_gluek_passage_Native_networkChanged(env *C.JNIEnv, cls C.jclass) {
 	mu.Lock()

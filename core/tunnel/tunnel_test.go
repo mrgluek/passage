@@ -1039,6 +1039,7 @@ func resetKnownStrategies() {
 	}
 	knownStrategies.Lock()
 	knownStrategies.m = map[string]knownStrategy{}
+	knownStrategies.freezeN = nil
 	knownStrategies.blocked = map[string]map[string]time.Time{}
 	knownStrategies.clean = map[string]map[string]time.Time{}
 	knownStrategies.last = lastNetwork{}

@@ -39,6 +39,7 @@ type Settings struct {
 	WhatsAppChatPort  int
 	WhatsAppMediaPort int
 	Auth              bool
+	SmartOff          bool // smart bypass off
 	Mode              string
 	My                string
 	Running           bool
@@ -195,6 +196,8 @@ func loadSettings(path string) (Settings, bool, error) {
 			s.WhatsAppMediaPort, _ = strconv.Atoi(v)
 		case "auth":
 			s.Auth = v != "false" && v != "0"
+		case "smart_off":
+			s.SmartOff = v == "true" || v == "1"
 		case "mode":
 			s.Mode = v
 		case "my_route":
@@ -330,7 +333,8 @@ lang=%s
 browser_port=%d
 system_pac=%t
 browser_confirmed=%t
-`, s.Port, s.User, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed)
+smart_off=%t
+`, s.Port, s.User, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed, s.SmartOff)
 	if s.StoreLost {
 		text += "store_lost=true\n"
 	}

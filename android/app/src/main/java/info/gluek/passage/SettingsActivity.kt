@@ -172,6 +172,23 @@ class SettingsActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
+    private fun confirmResetStrategies() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.reset_strategies_title)
+            .setMessage(R.string.reset_strategies_body)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.reset_strategies_ok) { _, _ ->
+                worker.execute {
+                    val failed = try { Native.json(Native.resetStrategies()).optString("error") } catch (e: Throwable) { e.message ?: "error" }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        val text = if (failed.isEmpty()) R.string.reset_strategies_done else R.string.reset_strategies_stopped
+                        Toast.makeText(this, getString(text), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }.showStyled()
+    }
+
     /** Full-width button with room above and below it inside a card. */
     private fun spaced(button: android.widget.Button): android.widget.Button = button.apply {
         layoutParams = android.widget.LinearLayout.LayoutParams(-1, -2).apply {
@@ -335,6 +352,18 @@ class SettingsActivity : ThemedActivity() {
             Toast.makeText(this@SettingsActivity, getString(R.string.new_access_done), Toast.LENGTH_SHORT).show()
         }))
         accessCard.addView(Ui.hint(this, getString(R.string.new_access_help)))
+
+        val smartCard = Ui.card(this)
+        col.addView(smartCard)
+        smartCard.addView(Ui.heading(this, getString(R.string.smart_label)).apply { setPadding(0, 0, 0, Ui.dp(this@SettingsActivity, 8)) })
+        smartCard.addView(CheckBox(this).apply {
+            text = getString(R.string.smart_switch)
+            isChecked = !settings.smartOff
+            setOnCheckedChangeListener { _, on -> settings.setSmart(this@SettingsActivity, on) }
+        })
+        smartCard.addView(Ui.hint(this, getString(R.string.smart_help)))
+        smartCard.addView(spaced(Ui.outlinedButton(this, getString(R.string.reset_strategies)) { confirmResetStrategies() }))
+        smartCard.addView(Ui.hint(this, getString(R.string.reset_strategies_help)))
 
         col.addView(Ui.card(this).apply {
             addView(Ui.heading(this@SettingsActivity, getString(R.string.whatsapp)))
