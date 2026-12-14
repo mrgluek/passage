@@ -32,6 +32,9 @@ const (
 	subscriptionTunnelDelay   = 20 * time.Second
 	subscriptionDirectBackoff = 30 * time.Minute
 	subscriptionMaxRetryAfter = time.Hour
+	// The plain direct try gets this much of the direct window; each later step at most subscriptionStepTimeout.
+	subscriptionPlainTimeout = 20 * time.Second
+	subscriptionStepTimeout  = 10 * time.Second
 )
 
 type subscriptionNetworkSource struct {
@@ -48,6 +51,9 @@ type SubscriptionRefresher struct {
 
 	directTimeout time.Duration
 	directDial    SubscriptionDial
+	// directSteps lists the dials tried after the plain one fails without any
+	// answer; set per refresh, read under mu.
+	directSteps func() []SubscriptionDial
 }
 
 type SubscriptionRefreshResult struct {
@@ -98,6 +104,10 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	if direct == nil {
 		direct = (&net.Dialer{}).DialContext
 	}
+	var steps []SubscriptionDial
+	if r.directSteps != nil {
+		steps = r.directSteps()
+	}
 	available := func(pair subscriptionPair) bool {
 		source := strings.TrimRight(pair.source, "/")
 		return !busy[source] && !started.Before(r.retryAfter[source])
@@ -139,7 +149,13 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 		go func() {
 			stats := subscriptionFetchStats{tunnel: pair.dial < directIndex}
 			start := time.Now()
-			blob, etag, code := fetchSubscriptionWithStats(attempt, fetching, pair.source, dial, &stats)
+			var blob []byte
+			var etag, code string
+			if pair.dial < directIndex || len(steps) == 0 {
+				blob, etag, code = fetchSubscriptionWithStats(attempt, fetching, pair.source, dial, &stats)
+			} else {
+				blob, etag, code = fetchSubscriptionLadder(attempt, fetching, pair.source, dial, steps, &stats)
+			}
 			stats.elapsed = time.Since(start)
 			results <- subscriptionFetchResult{stats, pair, blob, etag, code}
 		}()
@@ -367,6 +383,30 @@ func subscriptionPairs(sources []string, first, end int, last subscriptionPair) 
 		}
 	}
 	return pairs
+}
+
+// fetchSubscriptionLadder tries the plain dial, then each step in turn, but
+// only while the network gave no answer at all: any reply, even an error
+// status or a bad file, ends the ladder. The steps share the caller's
+// deadline, so the whole ladder stays within it.
+func fetchSubscriptionLadder(ctx context.Context, sub Subscription, source string, plain SubscriptionDial, steps []SubscriptionDial, stats *subscriptionFetchStats) ([]byte, string, string) {
+	dials := append([]SubscriptionDial{plain}, steps...)
+	var blob []byte
+	var etag, code string
+	for i, dial := range dials {
+		limit := subscriptionStepTimeout
+		if i == 0 {
+			limit = subscriptionPlainTimeout
+		}
+		step, cancel := context.WithTimeout(ctx, limit)
+		*stats = subscriptionFetchStats{}
+		blob, etag, code = fetchSubscriptionWithStats(step, sub, source, dial, stats)
+		cancel()
+		if code != "network" || stats.answered || ctx.Err() != nil {
+			break
+		}
+	}
+	return blob, etag, code
 }
 
 func fetchSubscription(ctx context.Context, sub Subscription, source string, dial SubscriptionDial) ([]byte, string, string) {
