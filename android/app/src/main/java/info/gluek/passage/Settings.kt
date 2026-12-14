@@ -267,7 +267,7 @@ class Settings(context: Context) {
         if (PassageService.active) PassageService.start(context, "settings changed")
     }
 
-    /** Smart bypass strategies off: listed sites use only the route pool and direct. */
+    /** Smart strategies off: listed sites use only the route pool and direct. */
     var smartOff: Boolean
         get() = prefs.getBoolean("smart_off", false)
         private set(v) = prefs.edit().putBoolean("smart_off", v).apply()

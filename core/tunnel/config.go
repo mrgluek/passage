@@ -104,7 +104,7 @@ type Config struct {
 	My string `json:"my,omitempty"`
 	// Sites are extra site groups for browsers (subscriptions bring their own).
 	Sites []links.SiteGroup `json:"sites,omitempty"`
-	// SmartOff is the user's switch for smart bypass: no strategy is dialed,
+	// SmartOff is the user's switch for smart strategies: no strategy is dialed,
 	// found or remembered, and listed sites use the route pool and direct as
 	// if there were no strategies.
 	SmartOff bool `json:"smart_off,omitempty"`
@@ -179,10 +179,11 @@ func (c Config) Normalize() (Config, error) {
 		if c.User == "" || len(c.PassSep) > 32 || !validPassSep(c.PassSep) || strings.Index(c.User+c.PassSep, c.PassSep) != len(c.User) {
 			return Config{}, errors.New("pass separator needs a user and password, must not occur in or overlap the user name, and must be visible text without spaces")
 		}
-		if c.My == "" {
+		my := strings.TrimSpace(c.My)
+		if my == "" {
 			return Config{}, errors.New("pass separator needs a my route")
 		}
-		if _, auth, err := parseMy(c.My); err == nil && auth.Username != "" {
+		if _, auth, err := parseMy(my); err == nil && auth.Username != "" {
 			return Config{}, errors.New("pass separator cannot be used with a my route that has its own username and password: the id would replace them")
 		}
 	}

@@ -53,6 +53,7 @@ class SettingsActivity : ThemedActivity() {
     private lateinit var subscriptionsSection: LinearLayout
     private var shownSubscriptionConfig = ""
     private var shareDialog: AlertDialog? = null
+    private var resetDialog: AlertDialog? = null
     private var preparingShare = false
     private var subscriptionStatus = emptyList<org.json.JSONObject>()
     private var refreshingSubscriptions = false
@@ -160,6 +161,8 @@ class SettingsActivity : ThemedActivity() {
     override fun onDestroy() {
         shareDialog?.dismiss()
         shareDialog = null
+        resetDialog?.dismiss()
+        resetDialog = null
         worker.shutdown()
         super.onDestroy()
     }
@@ -173,7 +176,8 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun confirmResetStrategies() {
-        AlertDialog.Builder(this)
+        resetDialog?.dismiss()
+        resetDialog = AlertDialog.Builder(this)
             .setTitle(R.string.reset_strategies_title)
             .setMessage(R.string.reset_strategies_body)
             .setNegativeButton(android.R.string.cancel, null)
@@ -186,7 +190,7 @@ class SettingsActivity : ThemedActivity() {
                         Toast.makeText(this, getString(text), Toast.LENGTH_SHORT).show()
                     }
                 }
-            }.showStyled()
+            }.showStyled().also { it.setOnDismissListener { _ -> if (resetDialog === it) resetDialog = null } }
     }
 
     /** Full-width button with room above and below it inside a card. */

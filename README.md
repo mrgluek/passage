@@ -171,8 +171,8 @@ and the separator. The id is never logged.
 `-pass-separator` needs `-my` and `-mode my`, a `-my` address without its own
 user and password (the id replaces them), a `-user` that does not contain or
 overlap the separator, and a separator of visible characters without spaces.
-Sites a subscription routes direct or by a strategy still leave My route in
-this mode. Without `-pass-separator` nothing changes.
+In this mode every connection goes through My route, listed sites included.
+Without `-pass-separator` nothing changes.
 
 ### Proxy access
 

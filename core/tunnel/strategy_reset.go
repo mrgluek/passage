@@ -18,6 +18,11 @@ func (t *Tunnel) ResetStrategies() string {
 			delete(knownStrategies.ratingSeen, k)
 		}
 	}
+	for k := range knownStrategies.freezeN {
+		if len(k) > len(rating) && k[:len(rating)] == rating && k[len(rating)] == '|' {
+			delete(knownStrategies.freezeN, k)
+		}
+	}
 	knownStrategies.ratingPending = 0
 	dirtyKnownLocked(path)
 	knownStrategies.Unlock()

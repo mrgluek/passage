@@ -6,11 +6,12 @@
   direct connection to the exit when the network allows it, with the relay
   as the fallback; after two minutes without a direct path, new connections
   use only the relay for 30 minutes or until the network changes; open ones
-  stay on the old connection for up to 10 minutes. On such a route the exit
+  stay on the old connection for up to 2 minutes (10 minutes when a
+  relay-only connection is being replaced). On such a route the exit
   operator sees the device's public and local addresses. The status data in
   reports (`iroh_path`) shows the share of time it went direct.
 
-- Smart bypass strategies: a connection that froze or stalled right after its
+- Smart direct strategies: a connection that froze or stalled right after its
   first reply no longer counts as a success for its strategy. Freezes and
   early stalls count as failures (at most three per site a day) and show in
   the report as `freeze=N`, so a strategy that keeps freezing drops down the
@@ -22,11 +23,14 @@
   needs the proxy running. `passage-cli -reset-strategies` starts its own
   router, so stop the running proxy first and give the same `-operator` and
   `-system-dns` flags; it prints the network label the report shows.
-- A new "Smart bypass" switch (on by default) in the settings, and
+- A new "Smart direct" switch (on by default) in the settings, and
   `passage-cli -smart=false`. With it off, no strategy is used: a site set
   to smart goes direct, or to the tunnel where its list allows it, and the
   apps' smart route is not used either. The report says "smart strategies:
   disabled by user".
+- A mode that pins a route (`always`, `my`, a route id) no longer steps out to
+  direct during a slow period, and switching the mode clears that period.
+- passage-cli: `-mode my` without `-my` exits with status 2.
 
 - passage-cli: `-pass-separator S` (with `-user` and `-pass`) lets each app
   pick its own isolation id in the proxy username, `<user>S<id>`. The id is

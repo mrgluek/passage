@@ -39,7 +39,7 @@ type Settings struct {
 	WhatsAppChatPort  int
 	WhatsAppMediaPort int
 	Auth              bool
-	SmartOff          bool // smart bypass off
+	SmartOff          bool // smart strategies off
 	Mode              string
 	My                string
 	Running           bool

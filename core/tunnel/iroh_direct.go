@@ -195,9 +195,15 @@ func (c *irohClient) resetDirect() {
 	if c.paths != nil {
 		c.paths.fallback(time.Time{}, false)
 	}
-	if !c.closed && c.dial != nil && !c.direct {
-		c.retireLocked()
+	if c.closed || c.dial == nil {
+		return
 	}
+	if c.direct {
+		// A trial running on the old network does not count against this one.
+		c.directStart = c.clock()
+		return
+	}
+	c.retireLocked()
 }
 
 // resetDirect lets direct iroh routes try a direct path again after a
