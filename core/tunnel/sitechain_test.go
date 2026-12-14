@@ -510,6 +510,41 @@ func TestBrowserLeavingBeforeAReplyEndsTheConnection(t *testing.T) {
 	}
 }
 
+// slowCloseConn reports the close to its reader at once, but returns from
+// Close only later: the remote's end shows before the browser's departure.
+type slowCloseConn struct {
+	net.Conn
+	delay time.Duration
+}
+
+func (c slowCloseConn) Close() error {
+	err := c.Conn.Close()
+	time.Sleep(c.delay)
+	return err
+}
+
+// The way closing because the browser left is not the way failing.
+func TestWayClosedByTheBrowserLeavingIsNotMarked(t *testing.T) {
+	switchWait(t, 30*time.Millisecond)
+	silent := func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		go io.Copy(io.Discard, b)
+		return slowCloseConn{a, 100 * time.Millisecond}, nil
+	}
+	tt := newBrowserTunnel(t, testSites, silent, echoDialer("t:", new(atomic.Int32)))
+	c, rep := browserSocks(t, tt, "example.org", nil)
+	if rep != 0 {
+		t.Fatal(rep)
+	}
+	c.Write([]byte("hello"))
+	waitFor(t, func() bool { return tt.siteOpen.Load() == 1 })
+	c.Close()
+	waitFor(t, func() bool { return tt.siteOpen.Load() == 0 && tt.browserOpen.Load() == 0 })
+	if tt.sites.match("example.org").badUntil(RouteDirect).After(time.Now()) {
+		t.Fatal("a way was marked for a browser that left")
+	}
+}
+
 // helloHi is a tiny TLS handshake record: kept bytes are replayed on another
 // way only when they start one.
 var helloHi = []byte{0x16, 3, 1, 0, 2, 'h', 'i'}
