@@ -16,6 +16,12 @@
   in the status data of reports (`paths`, `relay_paths`). Routes that run a
   provider script are installed only from the trusted author's signed
   subscription, and a route from a later version is skipped, never fatal.
+  A route can list several providers; the route spreads its stream over up to
+  20 relay paths (8 by default), each paced to its provider's rate, keeps
+  working when a provider or a path fails, and reuses idle paths between
+  sessions. Status data shows per-provider path counts and states.
+- `passage-turn-exit` serves multi-path `turn-v2` sessions, with an optional
+  second listener address and per-session limits (see its README).
 
 ## 0.9.21
 

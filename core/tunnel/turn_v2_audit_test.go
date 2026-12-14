@@ -8,31 +8,40 @@ import (
 	"time"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
 // Sessions come and go (30 s idle, rotation); the relay keeps 10 allocations
-// per address for 10 minutes unless they are given back.
-func TestTURNV2AllocationsAreBoundedAndGivenBackAcrossSessions(t *testing.T) {
+// per address for 10 minutes unless they are given back, so an ending session
+// hands its working allocations to the next one instead of opening more.
+func TestTURNV2AllocationsAreBoundedAndReusedAcrossSessions(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 4}}})
 	v := env.client.turnV2
 	for i := 0; i < 6; i++ {
 		conn := env.dial(t)
-		waitUntil(t, 10*time.Second, func() bool { return v.mux.Load().count(v.entries[0]) == 4 })
+		stopBusy := env.busy(t)
+		waitUntil(t, 10*time.Second, func() bool { return v.cur.Load().count(v.entries[0]) == 4 })
+		stopBusy()
 		conn.SetDeadline(time.Now().Add(20 * time.Second))
 		if err := wssRoundTrip(conn, bytes.Repeat([]byte("s"), 3000)); err != nil {
 			t.Fatal(err)
 		}
-		v.mux.Load().arq.close() // the session ends, as when it sits idle
-		waitUntil(t, 10*time.Second, func() bool { return v.entries[0].allocs.Load() == 0 })
+		v.cur.Load().conn.Close() // the session ends, as when it sits idle
+		waitUntil(t, 10*time.Second, func() bool { return v.live.Load() == 0 })
 	}
 	srv := env.srvs[0]
 	if peak := srv.peak.Load(); peak > 5 {
 		t.Fatalf("%d allocations held at once, plan is 4", peak)
 	}
-	if srv.peers.Load() != 24 {
-		t.Fatalf("%d allocations opened over 6 sessions", srv.peers.Load())
+	if n := srv.peers.Load(); n > 8 {
+		t.Fatalf("%d allocations opened over 6 sessions, plan is 4: idle ones are not reused", n)
 	}
-	waitUntil(t, 5*time.Second, func() bool { return srv.released.Load() == srv.peers.Load() })
+	if v.events.reused.Load() == 0 {
+		t.Fatal("no allocation was taken from the idle pool")
+	}
+	// Idle allocations are not kept for ever: the sweep gives them all back.
+	v.sweep(true)
+	waitUntil(t, 5*time.Second, func() bool { return srv.released.Load() == srv.peers.Load() && v.entries[0].allocs.Load() == 0 })
 }
 
 func TestTURNV2NewSessionsWaitForABusyProvider(t *testing.T) {
@@ -49,39 +58,28 @@ func TestTURNV2NewSessionsWaitForABusyProvider(t *testing.T) {
 	}
 }
 
-func TestTURNV2DeadPathReleasesItsPacerAndALatePathIsClosed(t *testing.T) {
+func TestTURNV2DeadPathIsReleasedAndANewSessionDoesNotInheritIt(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 1}}})
 	v := env.client.turnV2
 	e := v.entries[0]
 	conn := env.dial(t)
 	_ = conn
-	m := v.mux.Load()
-	waitUntil(t, 5*time.Second, func() bool { return m.count(e) == 1 })
-	p := m.list()[0]
-	p.wire.close() // the relay link drops
-	select {
-	case <-p.out.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pacer of a dead path still runs")
+	sess := v.cur.Load()
+	waitUntil(t, 5*time.Second, func() bool { return sess.count(e) == 1 })
+	l := sess.list()[0]
+	l.p.wire.close() // the relay link drops
+	waitUntil(t, 5*time.Second, func() bool { return e.live.Load() == 1 && sess.list()[0] != l })
+	// The dead allocation is neither pooled nor counted.
+	waitUntil(t, 5*time.Second, func() bool { return e.allocs.Load() == 1 })
+	e.mu.Lock()
+	idle := len(e.idle)
+	e.mu.Unlock()
+	if idle != 0 {
+		t.Fatalf("%d idle allocations after a dead one", idle)
 	}
-	// An allocation that finishes opening after the session ended is closed, not kept.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	late, err := v.openPath(ctx, e)
-	if err != nil {
-		t.Fatal(err)
+	if v.events.lost.Load() != 1 {
+		t.Fatalf("lost %d", v.events.lost.Load())
 	}
-	m.close()
-	m.add(late)
-	select {
-	case <-late.out.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("path added after close stays open")
-	}
-	if len(m.list()) != 0 {
-		t.Fatal("path added after close is listed")
-	}
-	waitUntil(t, 5*time.Second, func() bool { return e.allocs.Load() == 0 })
 }
 
 // dial_ip belongs to one provider's relays, not to the route.
@@ -176,26 +174,38 @@ func TestPublicAddr(t *testing.T) {
 func TestTURNV2PathAnnouncesItsProvidersRate(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 1, rateKB: 123}}})
 	env.dial(t)
-	waitUntil(t, 5*time.Second, func() bool { return len(env.client.turnV2.mux.Load().list()) == 1 })
+	waitUntil(t, 5*time.Second, func() bool { return len(env.client.turnV2.cur.Load().list()) == 1 })
 	// The multipath transport reads Rate() (bytes a second) from a path.
-	if r, ok := any(env.client.turnV2.mux.Load().list()[0]).(interface{ Rate() int }); !ok || r.Rate() != 123000 {
+	if r, ok := any(env.client.turnV2.cur.Load().list()[0]).(mpath.Rater); !ok || r.Rate() != 123000 {
 		t.Fatal("path does not announce its provider's rate")
 	}
 }
 
 func TestTURNV2RejectedCredentialsSlowTheRetries(t *testing.T) {
 	env := v2Fixture(t, v2Opts{})
-	m := newTurnMux(env.client.turnV2, context.Background())
-	defer m.cancel()
-	e := env.client.turnV2.entries[0]
-	base := m.retryDelay(e)
-	e.authFails.Store(3)
-	if got := m.retryDelay(e); got != base<<3 {
-		t.Fatalf("delay %v after 3 rejections, base %v", got, base)
+	v := env.client.turnV2
+	e := v.entries[0]
+	hold := func() time.Duration {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return time.Until(e.holdOff)
 	}
-	e.authFails.Store(30)
-	if got := m.retryDelay(e); got != turnV2RetryMax {
-		t.Fatalf("delay %v is not capped", got)
+	v.failed(e, errRelayRefused)
+	first := hold()
+	v.failed(e, errRelayRefused)
+	v.failed(e, errRelayRefused)
+	if got := hold(); got < 3*first {
+		t.Fatalf("hold %v after 3 failures, first %v", got, first)
+	}
+	for i := 0; i < 30; i++ {
+		v.failed(e, errRelayRefused)
+	}
+	if got := hold(); got > turnV2RetryMax || got < turnV2RetryMax-time.Second {
+		t.Fatalf("hold %v is not capped at %v", got, turnV2RetryMax)
+	}
+	v.succeeded(e)
+	if e.onHold(time.Now()) {
+		t.Fatal("a working provider stays on hold")
 	}
 }
 
@@ -203,8 +213,9 @@ func TestTURNV2StatusCountsTheNewestSessionOnly(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 2}}})
 	v := env.client.turnV2
 	env.dial(t)
+	env.busy(t) // more paths are opened while the stream has a backlog
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 2 })
-	v.mux.Load().arq.close()
+	v.cur.Load().conn.Close()
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 0 })
 	if s := v.snapshot("r", time.Now()); s.Total != 2 {
 		t.Fatalf("%+v", s)

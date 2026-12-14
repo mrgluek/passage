@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,67 +77,6 @@ func TestCloakSelection(t *testing.T) {
 	}
 	if _, err := newCloak("dtls", nil); err == nil {
 		t.Fatal("unknown cloak accepted")
-	}
-}
-
-func TestPaceSenderKeepsRateAndNeverBursts(t *testing.T) {
-	var mu sync.Mutex
-	clock := time.Unix(1000, 0)
-	var writes []time.Time
-	p := &paceSender{rate: 200 * 1024, queue: make(chan paced, paceQueue), done: make(chan struct{}),
-		now:   func() time.Time { mu.Lock(); defer mu.Unlock(); return clock },
-		sleep: func(d time.Duration) { mu.Lock(); clock = clock.Add(d); mu.Unlock() }}
-	p.write = func([]byte, net.Addr) error { mu.Lock(); writes = append(writes, clock); mu.Unlock(); return nil }
-	for i := 0; i < 20; i++ {
-		if err := p.enqueue(make([]byte, 1100), nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	go p.run()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		mu.Lock()
-		n := len(writes)
-		mu.Unlock()
-		if n == 20 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	p.close()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(writes) != 20 {
-		t.Fatalf("%d writes", len(writes))
-	}
-	span := writes[19].Sub(writes[0])
-	want := time.Duration(19 * 1100 * int64(time.Second) / (200 * 1024))
-	if span < want-time.Millisecond || span > want+time.Millisecond {
-		t.Fatalf("19 packets took %v, want %v", span, want)
-	}
-	for i := 1; i < len(writes); i++ {
-		if gap := writes[i].Sub(writes[i-1]); gap < 5*time.Millisecond {
-			t.Fatalf("burst: gap %v", gap)
-		}
-	}
-}
-
-func TestPaceSenderQueueIsBoundedAndStops(t *testing.T) {
-	block := make(chan struct{})
-	p := newPaceSender(200, func([]byte, net.Addr) error { <-block; return nil })
-	var full bool
-	for i := 0; i < paceQueue+10; i++ {
-		if err := p.enqueue([]byte{1}, nil); errors.Is(err, errPaceFull) {
-			full = true
-		}
-	}
-	if !full {
-		t.Fatal("queue grew without a bound")
-	}
-	p.close()
-	close(block)
-	if err := p.enqueue([]byte{1}, nil); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("enqueue after close: %v", err)
 	}
 }
 

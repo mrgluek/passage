@@ -3,7 +3,6 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
 // v2Prov is one provider entry of a test route. Each gets its own fake relay.
@@ -23,16 +23,19 @@ type v2Prov struct {
 	paths   int
 	rateKB  int
 	failing error // the provider's Fetch returns this instead of credentials
+	relays  int   // fake relays offered by the provider; default 1
 }
 
 type v2Opts struct {
-	loss  bool
-	cloak string
-	provs []v2Prov // default: one secret provider
-	total int      // the route's total path count
-	deny  func(string) bool
-	log   func(string)
-	dir   string
+	loss   bool
+	cloak  string
+	provs  []v2Prov // default: one secret provider
+	total  int      // the route's total path count
+	deny   func(string) bool
+	log    func(string)
+	dir    string
+	exit   TURNExitV2Options
+	v2Only bool // the exit serves turn-v2 on a second socket and nothing else
 }
 
 type v2Env struct {
@@ -110,7 +113,12 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go exit.Serve(socket)
+	exit.SetV2Options(o.exit)
+	if o.v2Only {
+		go exit.ServeV2(socket)
+	} else {
+		go exit.Serve(socket)
+	}
 	t.Cleanup(func() { exit.Close(); socket.Close() })
 	provs := o.provs
 	if len(provs) == 0 {
@@ -119,34 +127,40 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 	p := links.TURNV2Params{Exit: socket.LocalAddr().String(), Key: wssTestKey, Cloak: o.cloak, Paths: uint8(o.total)}
 	for _, pv := range provs {
 		srv := &testTURN{t: t, exit: socket.LocalAddr(), loss: o.loss, maxData: turnV2MaxData, deny: o.deny}
-		relay, err := net.ListenPacket("udp4", "localhost:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { relay.Close() })
-		go func() {
-			peers := map[string]*testTURNPeer{}
-			for {
-				b := make([]byte, 65536)
-				n, addr, err := relay.ReadFrom(b)
-				if err != nil {
-					return
-				}
-				peer := peers[addr.String()]
-				if peer == nil {
-					peer = srv.peer(func(b []byte) error { _, err := relay.WriteTo(b, addr); return err })
-					peers[addr.String()] = peer
-				}
-				peer.handle(b[:n])
+		var uris []string
+		var dialIP string
+		for i := 0; i < max(pv.relays, 1); i++ {
+			relay, err := net.ListenPacket("udp4", "localhost:0")
+			if err != nil {
+				t.Fatal(err)
 			}
-		}()
-		host, port, _ := net.SplitHostPort(relay.LocalAddr().String())
-		p.Providers = append(p.Providers, links.ProviderEntry{Kind: "secret", Cfg: map[string]string{"secret": turnTestSecret},
-			Relays: []string{"turn:turn.example.com:" + port}, DialIP: host, Paths: uint8(max(pv.paths, 1)), RateKB: uint16(pv.rateKB)})
-		env.srvs = append(env.srvs, srv)
-		if env.relay == "" {
-			env.relay = relay.LocalAddr().String()
+			t.Cleanup(func() { relay.Close() })
+			go func() {
+				peers := map[string]*testTURNPeer{}
+				for {
+					b := make([]byte, 65536)
+					n, addr, err := relay.ReadFrom(b)
+					if err != nil {
+						return
+					}
+					peer := peers[addr.String()]
+					if peer == nil {
+						peer = srv.peer(func(b []byte) error { _, err := relay.WriteTo(b, addr); return err })
+						peers[addr.String()] = peer
+					}
+					peer.handle(b[:n])
+				}
+			}()
+			host, port, _ := net.SplitHostPort(relay.LocalAddr().String())
+			dialIP = host
+			uris = append(uris, "turn:turn.example.com:"+port)
+			if env.relay == "" {
+				env.relay = relay.LocalAddr().String()
+			}
 		}
+		p.Providers = append(p.Providers, links.ProviderEntry{Kind: "secret", Cfg: map[string]string{"secret": turnTestSecret},
+			Relays: uris, DialIP: dialIP, Paths: uint8(max(pv.paths, 1)), RateKB: uint16(pv.rateKB)})
+		env.srvs = append(env.srvs, srv)
 	}
 	client, err := NewTURNV2Client(p, TURNV2Options{Log: o.log, Dir: o.dir})
 	if err != nil {
@@ -175,10 +189,35 @@ func (e *v2Env) dial(t *testing.T) net.Conn {
 	return conn
 }
 
+// busy keeps a stream running that sends as fast as the paths allow, so the
+// transport has a backlog and opens its further paths. The returned function
+// stops it.
+func (e *v2Env) busy(t *testing.T) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := e.client.DialContext(ctx, "tcp", "sink.example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	stop = func() { once.Do(func() { conn.Close() }) }
+	t.Cleanup(stop)
+	go func() {
+		chunk := bytes.Repeat([]byte("b"), 32768)
+		for {
+			if _, err := conn.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	return stop
+}
+
 func (e *v2Env) sessions() int {
 	e.exit.mu.Lock()
 	defer e.exit.mu.Unlock()
-	return len(e.exit.sessions)
+	return len(e.exit.sessions) + e.exit.V2Stats().Sessions
 }
 
 func TestTURNV2EndToEnd(t *testing.T) {
@@ -279,7 +318,7 @@ func TestTURNV2LossReorderingAndDuplication(t *testing.T) {
 	if err := wssRoundTrip(conn, bytes.Repeat([]byte("loss"), 25000)); err != nil {
 		t.Fatal(err)
 	}
-	if env.client.turnV2.stats.resent.Load() == 0 {
+	if env.client.turnV2.cur.Load().conn.Stats().Resent == 0 {
 		t.Fatal("lossy relay and nothing resent")
 	}
 }
@@ -468,29 +507,40 @@ func TestTURNV2RefusedProviderFailsDialsWithoutRetrying(t *testing.T) {
 	}
 }
 
-// signedV2Hello builds the first packet a turn-v2 client sends, the way the
-// client's ARQ does, so exit tests need no relay.
-func signedV2Hello(t *testing.T, exit *TURNExit) (packet []byte, nonce []byte, key []byte) {
-	t.Helper()
-	token, nonce := wssToken(exit.key2, time.Now())
-	raw, _ := base64.RawURLEncoding.DecodeString(token)
-	out := make(chan []byte, 4)
-	a := newTurnARQ(exit.key2, nonce, raw, true, func(b []byte) error {
-		select {
-		case out <- bytes.Clone(b):
-		default:
-		}
-		return nil
-	})
-	a.hello, a.data = 3, 4
-	go a.run()
-	defer a.close()
+// capturePath records what a multipath client sends and sends nothing on.
+type capturePath struct {
+	out  chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+func (p *capturePath) Read([]byte) (int, error) { <-p.done; return 0, io.EOF }
+func (p *capturePath) Write(b []byte) (int, error) {
 	select {
-	case packet = <-out:
+	case p.out <- bytes.Clone(b):
+	default:
+	}
+	return len(b), nil
+}
+func (p *capturePath) Close() error { p.once.Do(func() { close(p.done) }); return nil }
+
+// signedV2Hello builds the first packet a turn-v2 client sends, so exit tests
+// need no relay.
+func signedV2Hello(t *testing.T, exit *TURNExit) []byte {
+	t.Helper()
+	p := &capturePath{out: make(chan []byte, 4), done: make(chan struct{})}
+	c, err := mpath.Dial(mpath.Config{Key: exit.v2.key, Dial: func() (mpath.Path, error) { return p, nil }, Paths: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	select {
+	case b := <-p.out:
+		return b
 	case <-time.After(5 * time.Second):
 		t.Fatal("no hello packet")
 	}
-	return packet, nonce, exit.cloakKey
+	return nil
 }
 
 func TestTURNExitV2Admission(t *testing.T) {
@@ -505,59 +555,48 @@ func TestTURNExitV2Admission(t *testing.T) {
 	}
 	defer socket.Close()
 	exit.conn = socket
+	exit.v2.start(exit)
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
-	count := func() int { exit.mu.Lock(); defer exit.mu.Unlock(); return len(exit.sessions) }
+	count := func() int { return exit.V2Stats().Sessions }
 
-	hello, nonce, cloakKey := signedV2Hello(t, exit)
+	hello := signedV2Hello(t, exit)
 	if hello[0] != 3 {
 		t.Fatalf("hello type %d", hello[0])
 	}
-	framed := newSRTPCloak(cloakKey).Wrap(0, hello)
-	// A bad tag, a stranger's key, and a v1 packet in a v2 frame are all dropped.
+	framed := newSRTPCloak(exit.v2.cloakKey).Wrap(0, hello)
+	// A bad tag, a stranger's key, a v1 packet in a v2 frame and a damaged hello are all dropped.
 	bad := bytes.Clone(framed)
 	bad[len(bad)-1] ^= 1
-	exit.packet(bad, peer)
-	exit.packet(newSRTPCloak(bytes.Repeat([]byte{1}, 32)).Wrap(0, hello), peer)
+	exit.v2.packet(bad, peer, socket)
+	exit.v2.packet(newSRTPCloak(bytes.Repeat([]byte{1}, 32)).Wrap(0, hello), peer, socket)
 	v1 := bytes.Clone(hello)
 	v1[0] = 1
-	exit.packet(newSRTPCloak(cloakKey).Wrap(0, v1), peer)
-	exit.packet(append([]byte{0x80, 100}, bytes.Repeat([]byte{0}, 80)...), peer)
+	exit.v2.packet(newSRTPCloak(exit.v2.cloakKey).Wrap(0, v1), peer, socket)
+	exit.v2.packet(append([]byte{0x80, 100}, bytes.Repeat([]byte{0}, 80)...), peer, socket)
+	damaged := bytes.Clone(hello)
+	damaged[len(damaged)-1] ^= 1
+	exit.v2.packet(damaged, peer, socket)
 	if count() != 0 {
 		t.Fatal("a session was created from a packet that is not valid")
 	}
-	// A v2 hello without the cloak is accepted, and the session has no framing.
-	exit.packet(hello, peer)
+	// A hello framed by the cloak opens a session; the same hello again, even
+	// from another address, is the same session, not a second one.
+	exit.v2.packet(framed, peer, socket)
 	if count() != 1 {
-		t.Fatal("unframed v2 hello rejected")
+		t.Fatal("framed v2 hello rejected")
 	}
-	exit.mu.Lock()
-	entry := exit.sessions[string(nonce)]
-	plainOut := entry.out
-	exit.mu.Unlock()
-	if plainOut != nil {
-		t.Fatal("unframed session got a cloak")
-	}
-	entry.arq.close()
-	if count() != 0 {
-		t.Fatal("closed session kept")
-	}
-
-	// A new session whose hello arrives framed answers framed and paced.
-	hello2, nonce2, _ := signedV2Hello(t, exit)
-	exit.packet(newSRTPCloak(cloakKey).Wrap(0, hello2), peer)
-	exit.mu.Lock()
-	entry2 := exit.sessions[string(nonce2)]
-	exit.mu.Unlock()
-	if entry2 == nil || entry2.out == nil {
-		t.Fatal("framed hello did not open a framed session")
-	}
-	if entry2.arq.hello != 3 || entry2.arq.stats == nil {
-		t.Fatal("session is not turn-v2")
-	}
-	// The same hello again is a retransmission, not a second session.
-	exit.packet(newSRTPCloak(cloakKey).Wrap(1, hello2), peer)
+	exit.v2.packet(newSRTPCloak(exit.v2.cloakKey).Wrap(1, hello), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 10}, socket)
 	if count() != 1 {
 		t.Fatal("replayed hello made another session")
+	}
+	// An unframed hello works too (cloak none), as another session.
+	exit.v2.packet(signedV2Hello(t, exit), peer, socket)
+	if count() != 2 {
+		t.Fatalf("unframed v2 hello rejected: %d sessions", count())
+	}
+	// turn-v1 packets are not touched by the v2 side.
+	if exit.v2.handles([]byte{1}) || exit.v2.handles([]byte{2}) || !exit.v2.handles([]byte{3}) || !exit.v2.handles([]byte{0x80}) {
+		t.Fatal("packet classes")
 	}
 }
 
@@ -681,7 +720,9 @@ func TestTURNV2PathsSplitPerProvider(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 3}, {paths: 2}}})
 	v := env.client.turnV2
 	conn := env.dial(t)
+	stopBusy := env.busy(t)
 	waitUntil(t, 10*time.Second, func() bool { return v.live.Load() == 5 })
+	stopBusy()
 	if env.srvs[0].peers.Load() != 3 || env.srvs[1].peers.Load() != 2 {
 		t.Fatalf("allocations %d and %d", env.srvs[0].peers.Load(), env.srvs[1].peers.Load())
 	}
@@ -796,14 +837,15 @@ func TestTURNV2LostPathIsReplacedFromItsProvider(t *testing.T) {
 	v := env.client.turnV2
 	v.retryEvery = 50 * time.Millisecond
 	conn := env.dial(t)
+	env.busy(t)
 	waitUntil(t, 10*time.Second, func() bool { return v.live.Load() == 4 })
 	rounds, finish := streamLoop(conn)
 	waitUntil(t, 5*time.Second, func() bool { return rounds.Load() > 3 })
 	// Kill one path of the second provider at the wire.
 	var victim *turnPath
-	for _, p := range v.mux.Load().list() {
-		if p.e == v.entries[1] {
-			victim = p
+	for _, l := range v.cur.Load().list() {
+		if l.p.e == v.entries[1] {
+			victim = l.p
 		}
 	}
 	victim.wire.close()
@@ -822,9 +864,6 @@ func TestTURNV2LostPathIsReplacedFromItsProvider(t *testing.T) {
 
 func TestTURNV2RateIsPerProvider(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 1, rateKB: 100}, {paths: 1, rateKB: 400}}})
-	conn := env.dial(t)
-	waitUntil(t, 10*time.Second, func() bool { return env.client.turnV2.live.Load() == 2 })
-	conn.Close()
 	conn, err := env.client.DialContext(context.Background(), "tcp", "sink.example.org:443")
 	if err != nil {
 		t.Fatal(err)

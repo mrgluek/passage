@@ -43,6 +43,7 @@ type testTURN struct {
 	released atomic.Int64           // allocations given back with lifetime 0
 	peak     atomic.Int64           // most allocations held at once
 	rx       atomic.Int64           // bytes of ChannelData received from clients
+	tx       atomic.Int64           // bytes sent down to clients
 	shaped   atomic.Int64           // ChannelData payloads that start like an RTP packet
 	plain    atomic.Int64
 }
@@ -73,6 +74,7 @@ func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
 				return
 			}
 			b = b[:n]
+			s.tx.Add(int64(n))
 			wire := []byte{0x40, 0}
 			wire = binary.BigEndian.AppendUint16(wire, uint16(n))
 			wire = append(wire, b...)

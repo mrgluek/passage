@@ -200,7 +200,7 @@ func (w *turnWire) readLoop() {
 		}
 		if len(b) >= 4 && binary.BigEndian.Uint16(b) == 0x4000 {
 			n := int(binary.BigEndian.Uint16(b[2:]))
-			if n <= len(b)-4 && n <= 1200 {
+			if n <= len(b)-4 && n <= cmp.Or(w.maxData, 1200) {
 				select {
 				case w.data <- bytes.Clone(b[4 : 4+n]):
 				case <-w.done:
@@ -392,9 +392,6 @@ type turnARQ struct {
 	nonce, token, sendKey, recvKey []byte
 	send                           func([]byte) error
 	cleanup                        func()
-	hello, data                    byte         // packet types: 1 and 2 on turn-v1, 3 and 4 on turn-v2
-	stats                          *turnV2Stats // nil on turn-v1; counts data packets and measures RTT
-	poke                           chan struct{}
 }
 
 func newTurnARQ(key, nonce, token []byte, client bool, send func([]byte) error) *turnARQ {
@@ -403,7 +400,7 @@ func newTurnARQ(key, nonce, token []byte, client bool, send func([]byte) error) 
 	if client {
 		tx, rx = rx, tx
 	}
-	return &turnARQ{conn: a, bridge: b, input: make(chan []byte, 128), done: make(chan struct{}), nonce: bytes.Clone(nonce), token: token, sendKey: wssKey(key, nonce, tx), recvKey: wssKey(key, nonce, rx), send: send, hello: 1, data: 2, poke: make(chan struct{}, 1)}
+	return &turnARQ{conn: a, bridge: b, input: make(chan []byte, 128), done: make(chan struct{}), nonce: bytes.Clone(nonce), token: token, sendKey: wssKey(key, nonce, tx), recvKey: wssKey(key, nonce, rx), send: send}
 }
 func (a *turnARQ) close() {
 	a.once.Do(func() {
@@ -417,10 +414,10 @@ func (a *turnARQ) close() {
 }
 func (a *turnARQ) valid(b []byte) bool {
 	h := 29
-	if len(b) > 0 && b[0] == a.hello {
+	if len(b) > 0 && b[0] == 1 {
 		h = 53
 	}
-	if len(b) < h+16 || len(b) > h+1024+16 || (b[0] != a.hello && b[0] != a.data) || !bytes.Equal(b[1:17], a.nonce) {
+	if len(b) < h+16 || len(b) > h+1024+16 || (b[0] != 1 && b[0] != 2) || !bytes.Equal(b[1:17], a.nonce) {
 		return false
 	}
 	m := hmac.New(sha256.New, a.recvKey)
@@ -468,18 +465,16 @@ func (a *turnARQ) run() {
 	}()
 	pending := map[uint32][]byte{}
 	received := map[uint32][]byte{}
-	var next, ack, acked uint32
+	var next, ack, base uint32
 	last := time.Now()
 	sent := time.Time{}
 	retry := time.Now()
-	rto := 200 * time.Millisecond // first retransmission delay; turn-v2 follows the measured RTT
-	backoff := rto
-	sentAt := map[uint32]time.Time{} // first transmission times, turn-v2 only
+	backoff := 200 * time.Millisecond
 	confirmed := false
 	packet := func(seq uint32, payload []byte) error {
-		b := []byte{a.data}
+		b := []byte{2}
 		if a.token != nil && !confirmed {
-			b[0] = a.hello
+			b[0] = 1
 			b = append(b, a.token...)
 		} else {
 			b = append(b, a.nonce...)
@@ -512,16 +507,12 @@ func (a *turnARQ) run() {
 	defer tick.Stop()
 	for {
 		var outgoing <-chan []byte
-		if next-acked < 32 && next < turnACK {
+		if next-base < 32 && next < turnACK {
 			outgoing = chunks
 		}
 		select {
 		case payload := <-outgoing:
 			pending[next] = payload
-			if a.stats != nil {
-				a.stats.tx.Add(1)
-				sentAt[next] = time.Now()
-			}
 			if packet(next, payload) != nil {
 				return
 			}
@@ -533,7 +524,7 @@ func (a *turnARQ) run() {
 			last = time.Now()
 			confirmed = true
 			h := 17
-			if b[0] == a.hello {
+			if b[0] == 1 {
 				h = 41
 			}
 			seq := binary.BigEndian.Uint32(b[h:])
@@ -542,18 +533,14 @@ func (a *turnARQ) run() {
 			if peerAck > next {
 				continue
 			}
-			if peerAck > acked {
-				acked = peerAck
-				backoff = rto
+			if peerAck > base {
+				base = peerAck
+				backoff = 200 * time.Millisecond
 				retry = time.Now()
 			}
 			for n := range pending {
 				if n < peerAck || n > peerAck && n-peerAck <= 32 && mask&(1<<(n-peerAck-1)) != 0 {
 					delete(pending, n)
-					if t, ok := sentAt[n]; ok {
-						delete(sentAt, n)
-						rto = a.stats.sample(time.Since(t))
-					}
 				}
 			}
 			if seq != turnACK {
@@ -587,10 +574,6 @@ func (a *turnARQ) run() {
 			}
 			if len(pending) > 0 && now.Sub(retry) >= backoff {
 				for n, p := range pending {
-					if a.stats != nil {
-						a.stats.resent.Add(1)
-						delete(sentAt, n)
-					}
 					if packet(n, p) != nil {
 						return
 					}
@@ -602,21 +585,9 @@ func (a *turnARQ) run() {
 					return
 				}
 			}
-		case <-a.poke:
-			if packet(turnACK, nil) != nil {
-				return
-			}
 		case <-a.done:
 			return
 		}
-	}
-}
-
-// ping sends an acknowledgement now, so a peer learns a new source address.
-func (a *turnARQ) ping() {
-	select {
-	case a.poke <- struct{}{}:
-	default:
 	}
 }
 
@@ -710,36 +681,37 @@ func (c *WSSClient) dialTURNSession(ctx context.Context) (*wssSession, error) {
 	}
 }
 
-// TURNExit serves turn-v1 and turn-v2 packets on one socket and one key.
-// Dial must enforce the destination policy.
+// TURNExit serves turn-v1 and turn-v2 packets. Dial must enforce the
+// destination policy. turn-v1 sessions are single-address ARQ sessions;
+// turn-v2 sessions are multipath sessions (see turn_v2_exit.go) and share the
+// socket, the key and the session cap with turn-v1.
 type TURNExit struct {
-	key      []byte // turn-v1 packet keys derive from this
-	key2     []byte // turn-v2 packet keys
-	cloakKey []byte
+	v2       *turnExitV2
+	key      []byte
 	dial     func(string, uint16) (net.Conn, byte)
 	mu       sync.Mutex
 	sessions map[string]*turnExitSession
 	used     map[string]time.Time
 	conn     net.PacketConn
+	conns    []net.PacketConn // ServeV2 sockets
 	closed   bool
-	rateKB   int // downstream pace of a cloaked turn-v2 session; 0 means the default
 }
 type turnExitSession struct {
 	arq  *turnARQ
 	addr net.Addr
-	out  *turnExitOut // turn-v2 only
 }
 
 func NewTURNExit(key []byte, dial func(string, uint16) (net.Conn, byte)) (*TURNExit, error) {
 	if len(key) != 32 || dial == nil {
 		return nil, errors.New("invalid TURN exit configuration")
 	}
-	return &TURNExit{key: wssKey(key, nil, "turn-v1"), key2: wssKey(key, nil, "turn-v2"), cloakKey: wssKey(key, nil, "turn-v2 cloak"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}}, nil
+	return &TURNExit{v2: newTURNExitV2(key), key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}}, nil
 }
 func (e *TURNExit) Close() error {
 	e.mu.Lock()
 	e.closed = true
 	conn := e.conn
+	extra := e.conns
 	all := make([]*turnARQ, 0, len(e.sessions))
 	for _, s := range e.sessions {
 		all = append(all, s.arq)
@@ -748,16 +720,21 @@ func (e *TURNExit) Close() error {
 	if conn != nil {
 		conn.Close()
 	}
+	for _, c := range extra {
+		c.Close()
+	}
+	e.v2.close()
 	for _, a := range all {
 		a.close()
 	}
 	return nil
 }
 
-// turnMaxPacket bounds what the exit reads: a turn-v2 packet carries the
-// cloak's 22 bytes on top of the ARQ packet.
+// turnMaxPacket bounds what the exit reads: a turn-v2 packet (at most 1179
+// bytes) carries the cloak's 22 on top.
 const turnMaxPacket = 1300
 
+// Serve reads turn-v1 and turn-v2 packets from conn until it fails.
 func (e *TURNExit) Serve(conn net.PacketConn) error {
 	e.mu.Lock()
 	if e.closed || e.conn != nil {
@@ -767,6 +744,24 @@ func (e *TURNExit) Serve(conn net.PacketConn) error {
 	e.conn = conn
 	e.mu.Unlock()
 	defer e.Close()
+	return e.read(conn, true)
+}
+
+// ServeV2 reads only turn-v2 packets from conn, a second socket for the v2
+// listener address (see passage-turn-exit). It returns when conn fails.
+func (e *TURNExit) ServeV2(conn net.PacketConn) error {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return net.ErrClosed
+	}
+	e.conns = append(e.conns, conn)
+	e.mu.Unlock()
+	return e.read(conn, false)
+}
+
+func (e *TURNExit) read(conn net.PacketConn, v1 bool) error {
+	e.v2.start(e)
 	for {
 		b := make([]byte, turnMaxPacket+1)
 		n, addr, err := conn.ReadFrom(b)
@@ -777,41 +772,29 @@ func (e *TURNExit) Serve(conn net.PacketConn) error {
 			continue
 		}
 		b = b[:n]
-		e.packet(b, addr)
+		if e.v2.handles(b) {
+			e.v2.packet(b, addr, conn)
+		} else if v1 && n <= 1200 {
+			e.packet(b, addr)
+		}
 	}
 }
 func (e *TURNExit) packet(b []byte, addr net.Addr) {
-	cloaked := false
-	if len(b) > 0 && b[0] == srtpFirstByte {
-		inner, ok := srtpUnwrap(e.cloakKey, b)
-		if !ok {
-			return
-		}
-		b, cloaked = inner, true
-	}
-	if len(b) < 45 {
+	if b[0] != 1 && b[0] != 2 {
 		return
-	}
-	v2 := b[0] == 3 || b[0] == 4
-	if !v2 && (cloaked || b[0] != 1 && b[0] != 2) {
-		return
-	}
-	key, hello := e.key, byte(1)
-	if v2 {
-		key, hello = e.key2, 3
 	}
 	nonce := b[1:17]
 	id := string(nonce)
 	e.mu.Lock()
 	entry := e.sessions[id]
 	if entry == nil {
-		if b[0] != hello || len(b) < 69 || e.closed {
+		if b[0] != 1 || len(b) < 69 || e.closed {
 			e.mu.Unlock()
 			return
 		}
 		raw := b[1:41]
 		sent := time.Unix(int64(binary.BigEndian.Uint64(raw[16:24])), 0)
-		m := hmac.New(sha256.New, wssKey(key, nil, "auth"))
+		m := hmac.New(sha256.New, wssKey(e.key, nil, "auth"))
 		m.Write(raw[:24])
 		if time.Since(sent).Abs() > 5*time.Minute || !hmac.Equal(m.Sum(nil)[:16], raw[24:]) {
 			e.mu.Unlock()
@@ -827,23 +810,13 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 			return
 		}
 		entry = &turnExitSession{addr: addr}
-		send := func(data []byte) error {
+		a := newTurnARQ(e.key, nonce, nil, false, func(data []byte) error {
 			e.mu.Lock()
-			peer, out := entry.addr, entry.out
+			peer := entry.addr
 			e.mu.Unlock()
-			if out != nil {
-				return out.send(data, peer)
-			}
 			_, err := e.conn.WriteTo(data, peer)
 			return err
-		}
-		a := newTurnARQ(key, nonce, nil, false, send)
-		if v2 {
-			a.hello, a.data, a.stats = 3, 4, &turnV2Stats{}
-			if cloaked {
-				entry.out = e.newOut()
-			}
-		}
+		})
 		entry.arq = a
 		if !a.valid(b) {
 			e.mu.Unlock()
@@ -852,14 +825,7 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 		}
 		e.sessions[id] = entry
 		e.used[id] = sent.Add(5 * time.Minute)
-		a.cleanup = func() {
-			e.mu.Lock()
-			delete(e.sessions, id)
-			e.mu.Unlock()
-			if entry.out != nil {
-				entry.out.close()
-			}
-		}
+		a.cleanup = func() { e.mu.Lock(); delete(e.sessions, id); e.mu.Unlock() }
 		go a.run()
 		go e.session(a)
 	}
@@ -869,20 +835,20 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 	}
 	e.mu.Unlock()
 }
-func (e *TURNExit) session(a *turnARQ) {
-	defer a.close()
+func (e *TURNExit) session(a *turnARQ) { e.records(a.conn, a.close, e.key, a.nonce) }
+
+// records runs the record layer of one session over conn; closer ends the
+// transport when the session ends.
+func (e *TURNExit) records(conn net.Conn, closer func(), key, nonce []byte) {
+	defer closer()
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	key := e.key
-	if a.hello == 3 {
-		key = e.key2
-	}
-	rec := &wssRecords{conn: a.conn, open: wssAEAD(wssKey(key, a.nonce, "c2s")), seal: wssAEAD(wssKey(key, slices.Concat(a.nonce, salt), "s2c"))}
+	rec := &wssRecords{conn: conn, open: wssAEAD(wssKey(key, nonce, "c2s")), seal: wssAEAD(wssKey(key, slices.Concat(nonce, salt), "s2c"))}
 	s := newWSSSession(context.Background(), nil, rec, 32, e.dial, nil)
-	stop := context.AfterFunc(s.life, a.close)
+	stop := context.AfterFunc(s.life, closer)
 	defer stop()
 	defer s.fail(net.ErrClosed)
-	if _, err := a.conn.Write(salt); err != nil {
+	if _, err := conn.Write(salt); err != nil {
 		return
 	}
 	if err := s.send(frameHello, 0, []byte{0, 32}); err != nil {
