@@ -8,10 +8,9 @@ import (
 	"errors"
 )
 
-// Cloak frames the turn-v2 packets of one relay path. The relay this route
-// is built for drops UDP that does not look like a real-time media stream, so
-// a cloak gives each packet the shape of one and the sender paces them like
-// one. Implementations must be safe for concurrent use.
+// Cloak frames the turn-v2 packets of one relay path: it wraps each packet in
+// a fixed header and authenticates it. Implementations must be safe for
+// concurrent use.
 type Cloak interface {
 	// Wrap frames b; seq counts the packets of the sending path.
 	Wrap(seq uint32, b []byte) []byte
@@ -79,7 +78,7 @@ func srtpUnwrap(key, b []byte) ([]byte, bool) {
 	return b[srtpHeader:n], true
 }
 
-// noCloak sends packets as they are, for relays that do not shape.
+// noCloak sends packets as they are.
 type noCloak struct{}
 
 func (noCloak) Wrap(_ uint32, b []byte) []byte { return b }

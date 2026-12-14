@@ -11,9 +11,8 @@ import (
 	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
-// Sessions come and go (30 s idle, rotation); the relay keeps 10 allocations
-// per address for 10 minutes unless they are given back, so an ending session
-// hands its working allocations to the next one instead of opening more.
+// Sessions come and go (30 s idle, rotation); an ending session hands its
+// working allocations to the next one instead of opening more.
 func TestTURNV2AllocationsAreBoundedAndReusedAcrossSessions(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 4}}})
 	v := env.client.turnV2

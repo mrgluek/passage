@@ -18,10 +18,10 @@ import (
 )
 
 // turn-v2 carries the same sealed record stream as turn-v1 over relay
-// allocations, with providers for the credentials, a cloak that gives each
-// packet the shape the relay lets through, and the multipath transport
-// (internal/mpath) that spreads the stream over the allocations and paces each
-// one under the rate its relay shapes at. A path is one allocation.
+// allocations, with providers for the credentials, a cloak that frames each
+// packet, and the multipath transport (internal/mpath) that spreads the
+// stream over the allocations and paces each one at its provider's rate. A
+// path is one allocation.
 // A route has one or more providers; their paths are mixed in one session,
 // whose sequence space is shared by all of them, so a provider only changes
 // which allocation a packet leaves on and how fast that allocation may go.
@@ -197,8 +197,8 @@ type turnPath struct {
 }
 
 // release gives the allocation back to the relay (a refresh with lifetime 0,
-// best effort) before the socket goes, so allocations are not left behind for
-// the relay's 10 per address. It is idempotent.
+// best effort) before the socket goes, so allocations are not left behind on
+// the relay. It is idempotent.
 func (p *turnPath) release() {
 	p.once.Do(func() {
 		go func() {
@@ -269,8 +269,7 @@ func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error
 		return p, nil
 	}
 	// A client never holds more allocations of a provider than it plans for
-	// plus one to replace a path with: sessions come and go, the relay keeps
-	// 10 per address.
+	// plus one to replace a path with: sessions come and go.
 	if e.allocs.Add(1) > int64(e.want+1) {
 		e.allocs.Add(-1)
 		return nil, errRelayBusy

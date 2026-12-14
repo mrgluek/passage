@@ -701,7 +701,7 @@ func TestTURNV2NothingSecretInLogsStatusReportsOrErrors(t *testing.T) {
 	guest, _ := json.Marshal(prov.guest)
 	var rec guestRecord
 	json.Unmarshal(guest, &rec)
-	secrets := []string{user, pass, "TOKSENTINEL", "SNSENTINEL", "AIMSENTINEL", "CALLSENTINEL", "SKSENTINEL", rec.Device,
+	secrets := []string{user, pass, "TOKSENTINEL", "SNSENTINEL", "SIDSENTINEL", "CALLSENTINEL", "SKSENTINEL", rec.Device,
 		strings.TrimPrefix(f.srv.URL, "https://"), env.relay, "turn.example.com"}
 	for _, s := range seen {
 		for _, secret := range secrets {
