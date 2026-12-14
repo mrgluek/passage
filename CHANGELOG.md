@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.22
+
+- Updates: a download that crawls (under 4 KiB/s for 10 seconds) moves to the
+  next update source and route, and fails with a clear error when none is
+  faster. Download progress is reported on every read.
+- The status data in reports shows whether an iroh route is set to `direct`
+  (`direct`), also before a path is reported, and keeps the last path
+  (`last_path`) after the helper stopped.
+
 ## 0.9.21
 
 - An iroh route its publisher marks `direct` switches from the relay to a
