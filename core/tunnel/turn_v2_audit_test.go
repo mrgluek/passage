@@ -68,7 +68,10 @@ func TestTURNV2DeadPathIsReleasedAndANewSessionDoesNotInheritIt(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return sess.count(e) == 1 })
 	l := sess.list()[0]
 	l.p.wire.close() // the relay link drops
-	waitUntil(t, 5*time.Second, func() bool { return e.live.Load() == 1 && sess.list()[0] != l })
+	waitUntil(t, 5*time.Second, func() bool {
+		ls := sess.list()
+		return len(ls) == 1 && ls[0] != l && e.live.Load() == 1
+	})
 	// The dead allocation is neither pooled nor counted.
 	waitUntil(t, 5*time.Second, func() bool { return e.allocs.Load() == 1 })
 	e.mu.Lock()
