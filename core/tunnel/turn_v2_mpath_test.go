@@ -239,6 +239,21 @@ func TestTURNExitV2Listener(t *testing.T) {
 		c1.Close()
 		t.Fatal("turn-v1 worked on the v2 listener")
 	}
+	// The same client works against an exit that serves turn-v1 (positive control).
+	main := v2Fixture(t, v2Opts{})
+	mp := main.params
+	ok, err := NewTURNClient(links.TURNParams{Relay: mp.Providers[0].Relays[0], Exit: mp.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: mp.Providers[0].DialIP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ok.Close()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
+	c2, err := ok.DialContext(ctx2, "tcp", "mail.example.org:443")
+	if err != nil {
+		t.Fatalf("turn-v1 control failed: %v", err)
+	}
+	c2.Close()
 }
 
 // Status and reports carry counts, states and rates, never an address, a
@@ -257,8 +272,14 @@ func TestTURNV2StatusHasStatesAndEventsButNothingSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, pass := turnSecretCredentials(turnTestSecret, time.Now())
-	for _, secret := range []string{env.relay, "turn.example.com", turnTestSecret, pass[:8], env.params.Providers[0].DialIP + ":"} {
+	e0 := v.entries[0].creds
+	e0.mu.Lock()
+	user, pass := e0.cur.Username, e0.cur.Credential // what the provider really handed out
+	e0.mu.Unlock()
+	if user == "" || pass == "" {
+		t.Fatal("no credentials to look for")
+	}
+	for _, secret := range []string{env.relay, "turn.example.com", turnTestSecret, user, pass, env.params.Providers[0].DialIP + ":"} {
 		if strings.Contains(string(raw), secret) || strings.Contains(s.Line, secret) {
 			t.Fatalf("%q in the status", secret)
 		}

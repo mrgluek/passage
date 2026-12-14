@@ -38,8 +38,8 @@ type turnExitV2 struct {
 	recKey        []byte // record-layer key of turn-v2 sessions
 	opt           TURNExitV2Options
 
-	mu     sync.Mutex
-	srv    *mpath.Server
+	srv    atomic.Pointer[mpath.Server]
+	mu     sync.Mutex // guards closed and cloaks
 	closed bool
 	cloaks map[string]*exitCloak // reply framing per source address, bounded
 }
@@ -62,9 +62,7 @@ func (e *TURNExit) SetV2Options(o TURNExitV2Options) { e.v2.opt = o }
 
 // V2Stats reports how many turn-v2 sessions and source addresses are live.
 func (e *TURNExit) V2Stats() TURNExitV2Stats {
-	e.v2.mu.Lock()
-	srv := e.v2.srv
-	e.v2.mu.Unlock()
+	srv := e.v2.srv.Load()
 	if srv == nil {
 		return TURNExitV2Stats{}
 	}
@@ -72,11 +70,11 @@ func (e *TURNExit) V2Stats() TURNExitV2Stats {
 }
 
 // start creates the session table and the accept loop, once.
-func (x *turnExitV2) start(e *TURNExit) {
+func (x *turnExitV2) start(e *TURNExit) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.srv != nil || x.closed {
-		return
+	if x.srv.Load() != nil || x.closed {
+		return nil
 	}
 	kb := func(n int) int { return n * 1000 }
 	srv, err := mpath.NewServer(mpath.ServerConfig{
@@ -89,9 +87,9 @@ func (x *turnExitV2) start(e *TURNExit) {
 		EgressRate:         kb(x.opt.EgressRateKB),
 	})
 	if err != nil {
-		return
+		return err
 	}
-	x.srv = srv
+	x.srv.Store(srv)
 	go func() {
 		for {
 			c, err := srv.Accept()
@@ -99,15 +97,16 @@ func (x *turnExitV2) start(e *TURNExit) {
 				return
 			}
 			id := c.Session()
-			go e.records(c, func() { c.Close() }, x.recKey, id[:])
+			go e.records(c, func() { c.Close() }, x.recKey, id[:], turnV2Streams)
 		}
 	}()
+	return nil
 }
 
 func (x *turnExitV2) close() {
 	x.mu.Lock()
 	x.closed = true
-	srv := x.srv
+	srv := x.srv.Load()
 	x.mu.Unlock()
 	if srv != nil {
 		srv.Close()
@@ -122,9 +121,7 @@ func (x *turnExitV2) handles(b []byte) bool {
 // packet hands one packet from addr to the session table; the reply goes back
 // to addr through conn, framed the way the packet arrived.
 func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
-	x.mu.Lock()
-	srv := x.srv
-	x.mu.Unlock()
+	srv := x.srv.Load()
 	if srv == nil {
 		return
 	}
@@ -136,8 +133,13 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 	if !ok || len(inner) == 0 || inner[0] != 3 && inner[0] != 4 {
 		return
 	}
-	cl := x.cloakFor(addr)
+	// The reply framing is made when there is a reply, which only happens for
+	// a source address the session table accepted: a replayed cloaked packet
+	// from a spoofed address costs no state here.
+	var cl *exitCloak
+	var once sync.Once
 	srv.Input(inner, addr, func(p []byte) error {
+		once.Do(func() { cl = x.cloakFor(addr) })
 		_, err := conn.WriteTo(cl.c.Wrap(cl.seq.Add(1)-1, p), addr)
 		return err
 	})

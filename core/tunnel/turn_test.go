@@ -47,6 +47,9 @@ type testTURN struct {
 	tx        atomic.Int64           // bytes sent down to clients
 	shaped    atomic.Int64           // ChannelData payloads that start like an RTP packet
 	plain     atomic.Int64
+	refreshes atomic.Int64 // allocation refreshes that ask for a lifetime
+	dropBind  atomic.Bool  // never answers a channel bind
+	mute      atomic.Bool  // drops all ChannelData both ways, as a relay whose permission ran out does
 }
 type testTURNPeer struct {
 	server *testTURN
@@ -89,6 +92,9 @@ func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
 	return p
 }
 func (s *testTURN) forward(send func()) {
+	if s.mute.Load() {
+		return
+	}
 	n := s.packets.Add(1)
 	if s.loss && (n <= 3 || n%7 == 0) {
 		return
@@ -169,6 +175,9 @@ func (p *testTURNPeer) handle(b []byte) {
 	// A client retransmits a request whose answer is slow (500 ms on a loaded
 	// machine); the copy carries the same transaction id and old nonce and gets
 	// the same answer again.
+	if kind == 9 && p.server.dropBind.Load() {
+		return
+	}
 	if kind == 9 && p.bindID != "" && string(id) == p.bindID {
 		if p.bound {
 			p.write(turnMessage(kind|0x100, id, []turnAttr{{0xd, turnU32(600)}}, p.key))
@@ -215,6 +224,8 @@ func (p *testTURNPeer) handle(b []byte) {
 	}
 	if kind == 4 && bytes.Equal(a[0xd], turnU32(0)) {
 		p.server.released.Add(1)
+	} else if kind == 4 {
+		p.server.refreshes.Add(1)
 	}
 	p.write(turnMessage(kind|0x100, id, []turnAttr{{0xd, turnU32(600)}}, p.key))
 }

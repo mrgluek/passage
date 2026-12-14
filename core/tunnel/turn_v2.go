@@ -49,11 +49,13 @@ const (
 	// on the relay is 600 s and is refreshed at least every 4 minutes while
 	// in use, so one that was refreshed less than turnV2PoolMaxAge ago is
 	// still good.
-	turnV2PoolIdle   = 2 * time.Minute
-	turnV2PoolMaxAge = 8 * time.Minute
-	turnV2OpenWait   = 20 * time.Second // one allocation attempt, credentials included
+	turnV2PoolIdle    = 2 * time.Minute
+	turnV2PoolMaxAge  = 4 * time.Minute  // permissions last 300 s, so a path not refreshed for this long is released
+	turnV2PoolFresh   = time.Minute      // an idle path older than this is refreshed before it is handed out
+	turnV2HeardWithin = 10 * time.Second // a path is pooled only if the exit answered on it this recently
+	turnV2OpenWait    = 20 * time.Second // one allocation attempt, credentials included
 	// Streams per session: the multipath session carries many.
-	turnV2Streams = 16
+	turnV2Streams = 64
 )
 
 // TURNV2Options are what the host gives a turn-v2 route besides its link.
@@ -109,6 +111,7 @@ type turnV2 struct {
 	mkey    []byte                        // multipath packet key
 	total   int                           // paths a session wants over all providers
 	janitor sync.Once
+	closed  atomic.Bool // the route is closed: nothing goes back to the pool
 
 	refreshEvery, ageEvery, retryEvery time.Duration
 
@@ -257,7 +260,7 @@ func relayError(err error) error {
 // rejects the credentials makes one new fetch; a relay that does not answer
 // is put aside for a while and the next address is tried.
 func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
-	if p := v.takeIdle(e); p != nil {
+	if p := v.takeIdle(ctx, e); p != nil {
 		v.events.reused.Add(1)
 		return p, nil
 	}
@@ -339,17 +342,32 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	return nil, last
 }
 
-// takeIdle returns a healthy idle allocation of e, newest first, or nil.
-func (v *turnV2) takeIdle(e *turnV2Entry) *turnPath {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	now := time.Now()
-	for len(e.idle) > 0 {
+// takeIdle returns a healthy idle allocation of e, newest first, or nil. One
+// that has waited a while is refreshed first (its permission on the relay
+// lasts 300 s); one that cannot be refreshed is released.
+func (v *turnV2) takeIdle(ctx context.Context, e *turnV2Entry) *turnPath {
+	for {
+		e.mu.Lock()
+		if len(e.idle) == 0 {
+			e.mu.Unlock()
+			return nil
+		}
 		p := e.idle[len(e.idle)-1]
 		e.idle = e.idle[:len(e.idle)-1]
+		e.mu.Unlock()
+		now := time.Now()
 		if !p.healthy(now) {
 			p.release()
 			continue
+		}
+		if now.Sub(time.Unix(0, p.refreshed.Load())) > turnV2PoolFresh {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := p.refresh(rctx)
+			cancel()
+			if err != nil {
+				p.release()
+				continue
+			}
 		}
 	drain:
 		for { // what arrived while it was idle belongs to an ended session
@@ -361,18 +379,17 @@ func (v *turnV2) takeIdle(e *turnV2Entry) *turnPath {
 		}
 		return p
 	}
-	return nil
 }
 
 // putIdle keeps p for the next session, or releases it when the pool is full.
 func (v *turnV2) putIdle(p *turnPath) {
 	e := p.e
-	if !p.healthy(time.Now()) {
+	if !p.healthy(time.Now()) || v.closed.Load() {
 		p.release()
 		return
 	}
 	e.mu.Lock()
-	if len(e.idle) >= e.want {
+	if v.closed.Load() || len(e.idle) >= e.want {
 		e.mu.Unlock()
 		p.release()
 		return
@@ -412,6 +429,7 @@ func (v *turnV2) runJanitor(life context.Context) {
 		case <-t.C:
 			v.sweep(false)
 		case <-life.Done():
+			v.closed.Store(true) // sessions that end later release their paths instead of pooling them
 			v.sweep(true)
 			return
 		}
@@ -448,10 +466,10 @@ type turnLease struct {
 	s        *turnV2Session
 	stop     chan struct{}
 	once     sync.Once
-	heard    atomic.Bool
-	dropped  atomic.Bool // closed on purpose by the session, not lost
-	retiring atomic.Bool // a replacement is being opened or is up
-	out      chan []byte // stream relays (TLS): writes must not block the session
+	heard    atomic.Int64 // unix nanoseconds of the last packet from the exit; 0 before the first
+	dropped  atomic.Bool  // closed on purpose by the session, not lost
+	retiring atomic.Bool  // a replacement is being opened or is up
+	out      chan []byte  // stream relays (TLS): writes must not block the session
 }
 
 func (l *turnLease) Rate() int { return l.p.e.rateKB * 1000 }
@@ -474,7 +492,7 @@ func (l *turnLease) Read(b []byte) (int, error) {
 				return 0, net.ErrClosed
 			default:
 			}
-			l.heard.Store(true)
+			l.heard.Store(time.Now().UnixNano())
 			l.p.v.bytes.Add(int64(len(d)))
 			l.s.agg.n.Add(int64(len(d)))
 			return copy(b, inner), nil
@@ -527,6 +545,7 @@ func (l *turnLease) Close() error {
 		close(l.stop)
 		s := l.s
 		s.mu.Lock()
+		ended := s.endedLocked()
 		delete(s.leases, l)
 		s.counts[l.p.e.idx]--
 		if len(s.leases) == 0 && s.conn != nil && !s.endedLocked() {
@@ -535,10 +554,14 @@ func (l *turnLease) Close() error {
 		s.mu.Unlock()
 		l.p.e.live.Add(-1)
 		l.p.v.live.Add(-1)
-		if !l.dropped.Load() && !s.ended() {
+		if !l.dropped.Load() && !ended {
 			l.p.v.events.lost.Add(1)
 		}
-		if l.heard.Load() && !l.p.stale.Load() {
+		// Only a path that was let go on purpose, or whose session ended, and
+		// that the exit answered a moment ago, is worth keeping: a path that
+		// went silent in a running session is dead or has lost its permission.
+		recent := time.Since(time.Unix(0, l.heard.Load())) < turnV2HeardWithin
+		if l.heard.Load() != 0 && recent && (l.dropped.Load() || ended) && !l.p.stale.Load() {
 			l.p.v.putIdle(l.p)
 		} else {
 			l.p.release()
@@ -731,20 +754,31 @@ func (s *turnV2Session) replace(old *turnLease, broken bool) {
 		return
 	}
 	c.AddPath(nl, 0)
-	time.AfterFunc(pathDrain, func() { s.drop(old, true) })
+	select { // the old path stays a moment so the new one is confirmed first
+	case <-time.After(pathDrain):
+	case <-s.ctx.Done():
+	}
+	s.drop(old, true)
 }
 
 // maintain refreshes the allocations, and replaces those opened with
 // credentials older than the current ones.
 func (s *turnV2Session) maintain() {
-	refresh := time.NewTicker(s.v.refreshEvery)
+	// Every path is refreshed when its own last refresh is older than
+	// refreshEvery, whatever sessions it has served: a path that moved
+	// through the pool keeps the rhythm its permission needs.
+	refresh := time.NewTicker(max(min(s.v.refreshEvery/4, 30*time.Second), 10*time.Millisecond))
 	defer refresh.Stop()
 	age := time.NewTicker(s.v.ageEvery)
 	defer age.Stop()
+	var rotating atomic.Bool
 	for {
 		select {
 		case <-refresh.C:
 			for _, l := range s.list() {
+				if time.Since(time.Unix(0, l.p.refreshed.Load())) < s.v.refreshEvery {
+					continue
+				}
 				rctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 				err := l.p.refresh(rctx)
 				cancel()
@@ -758,18 +792,30 @@ func (s *turnV2Session) maintain() {
 				go s.replace(l, true)
 			}
 		case <-age.C:
-			// Proactive refresh: new credentials, then new paths, then the old ones go.
-			for _, e := range s.v.entries {
-				_, gen, err := e.creds.Get(s.ctx)
-				if err != nil {
-					continue
-				}
-				for _, l := range s.list() {
-					if l.p.e == e && l.p.gen < gen {
-						go s.replace(l, false)
+			// Proactive refresh: new credentials, then new paths one at a time
+			// (each new path first, then its old one goes, which frees the
+			// slot for the next), so rotating all paths does not wait on the
+			// allocation bound.
+			if !rotating.CompareAndSwap(false, true) {
+				continue
+			}
+			go func() {
+				defer rotating.Store(false)
+				for _, e := range s.v.entries {
+					_, gen, err := e.creds.Get(s.ctx)
+					if err != nil {
+						continue
+					}
+					for _, l := range s.list() {
+						if s.ctx.Err() != nil {
+							return
+						}
+						if l.p.e == e && l.p.gen < gen {
+							s.replace(l, false)
+						}
 					}
 				}
-			}
+			}()
 		case <-s.ctx.Done():
 			return
 		}
@@ -847,6 +893,7 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 	id := conn.Session()
 	s := newWSSSession(c.life, nil, &wssRecords{conn: conn, seal: wssAEAD(wssKey(c.params.Key, id[:], "c2s"))}, turnV2Streams, nil, c.forget)
 	s.wire = sess.agg
+	s.noRotate = true
 	stop := context.AfterFunc(s.life, func() { conn.Close() })
 	go func() {
 		<-conn.Done()
@@ -948,10 +995,7 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 			haveAny = true
 			oldest = max(oldest, age)
 		}
-		up := 0
-		if cur != nil {
-			up = cur.count(e)
-		}
+		up := int(e.live.Load()) // over every live session of the route
 		state := "down"
 		switch {
 		case e.onHold(now):
@@ -963,9 +1007,10 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 		idle := len(e.idle)
 		e.mu.Unlock()
 		s.Up += up
-		s.Total += e.want
+		total := max(e.want, up)
+		s.Total += total
 		outcomes = append(outcomes, outcome)
-		s.Providers = append(s.Providers, TURNProviderStats{Kind: e.kind, Up: up, Total: e.want, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome, State: state, Idle: idle})
+		s.Providers = append(s.Providers, TURNProviderStats{Kind: e.kind, Up: up, Total: total, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome, State: state, Idle: idle})
 	}
 	s.Creds, s.Provider = credAgeBucket(oldest, haveAny), strings.Join(outcomes, ",")
 	sent, resent := v.events.sent.Load(), v.events.resent.Load()
