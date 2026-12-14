@@ -27,15 +27,16 @@ type v2Prov struct {
 }
 
 type v2Opts struct {
-	loss   bool
-	cloak  string
-	provs  []v2Prov // default: one secret provider
-	total  int      // the route's total path count
-	deny   func(string) bool
-	log    func(string)
-	dir    string
-	exit   TURNExitV2Options
-	v2Only bool // the exit serves turn-v2 on a second socket and nothing else
+	loss      bool
+	bindDelay time.Duration
+	cloak     string
+	provs     []v2Prov // default: one secret provider
+	total     int      // the route's total path count
+	deny      func(string) bool
+	log       func(string)
+	dir       string
+	exit      TURNExitV2Options
+	v2Only    bool // the exit serves turn-v2 on a second socket and nothing else
 }
 
 type v2Env struct {
@@ -126,7 +127,7 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 	}
 	p := links.TURNV2Params{Exit: socket.LocalAddr().String(), Key: wssTestKey, Cloak: o.cloak, Paths: uint8(o.total)}
 	for _, pv := range provs {
-		srv := &testTURN{t: t, exit: socket.LocalAddr(), loss: o.loss, maxData: turnV2MaxData, deny: o.deny}
+		srv := &testTURN{t: t, exit: socket.LocalAddr(), loss: o.loss, bindDelay: o.bindDelay, maxData: turnV2MaxData, deny: o.deny}
 		var uris []string
 		var dialIP string
 		for i := 0; i < max(pv.relays, 1); i++ {

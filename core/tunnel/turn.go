@@ -337,11 +337,21 @@ func openTURNTarget(ctx context.Context, p turnTarget) (*turnWire, error) {
 		w.username, w.password = turnSecretCredentials(p.Secret, time.Now().Add(time.Hour))
 	}
 	go w.readLoop()
-	ok := false
+	ok, allocated := false, false
 	defer func() {
-		if !ok {
-			w.close()
+		if ok {
+			return
 		}
+		if allocated { // give the allocation back: the relay keeps it for its whole lifetime otherwise
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				w.request(ctx, 4, []turnAttr{{0xd, turnU32(0)}}, true)
+				w.close()
+			}()
+			return
+		}
+		w.close()
 	}()
 	attrs := []turnAttr{{0x19, turnU32(17 << 24)}}
 	r, err := w.request(ctx, 3, attrs, false)
@@ -362,6 +372,7 @@ func openTURNTarget(ctx context.Context, p turnTarget) (*turnWire, error) {
 	if _, err = w.request(ctx, 3, attrs, true); err != nil {
 		return nil, err
 	}
+	allocated = true
 	if err = w.bind(ctx); err != nil {
 		return nil, err
 	}
@@ -761,7 +772,9 @@ func (e *TURNExit) ServeV2(conn net.PacketConn) error {
 }
 
 func (e *TURNExit) read(conn net.PacketConn, v1 bool) error {
-	e.v2.start(e)
+	if err := e.v2.start(e); err != nil {
+		return err
+	}
 	for {
 		b := make([]byte, turnMaxPacket+1)
 		n, addr, err := conn.ReadFrom(b)
@@ -835,23 +848,23 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 	}
 	e.mu.Unlock()
 }
-func (e *TURNExit) session(a *turnARQ) { e.records(a.conn, a.close, e.key, a.nonce) }
+func (e *TURNExit) session(a *turnARQ) { e.records(a.conn, a.close, e.key, a.nonce, 32) }
 
 // records runs the record layer of one session over conn; closer ends the
 // transport when the session ends.
-func (e *TURNExit) records(conn net.Conn, closer func(), key, nonce []byte) {
+func (e *TURNExit) records(conn net.Conn, closer func(), key, nonce []byte, streams int) {
 	defer closer()
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	rec := &wssRecords{conn: conn, open: wssAEAD(wssKey(key, nonce, "c2s")), seal: wssAEAD(wssKey(key, slices.Concat(nonce, salt), "s2c"))}
-	s := newWSSSession(context.Background(), nil, rec, 32, e.dial, nil)
+	s := newWSSSession(context.Background(), nil, rec, streams, e.dial, nil)
 	stop := context.AfterFunc(s.life, closer)
 	defer stop()
 	defer s.fail(net.ErrClosed)
 	if _, err := conn.Write(salt); err != nil {
 		return
 	}
-	if err := s.send(frameHello, 0, []byte{0, 32}); err != nil {
+	if err := s.send(frameHello, 0, []byte{byte(streams >> 8), byte(streams)}); err != nil {
 		return
 	}
 	s.run(func() error {

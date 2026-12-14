@@ -391,7 +391,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			if err != nil {
 				waited = time.Since(start)
 			}
-			if err != nil && !errors.Is(err, errIrohSleeping) && !errors.Is(err, context.Canceled) && !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) && !quiet {
+			if err != nil && !errors.Is(err, errIrohSleeping) && !errors.Is(err, context.Canceled) && !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) && !errors.Is(err, errRelayBusy) && !quiet { // our own allocation bound is not the route's fault
 				cooldown := routeCooldown
 				if routeGone(err) {
 					cooldown = routeGoneCooldown

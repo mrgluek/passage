@@ -68,7 +68,10 @@ func TestTURNV2DeadPathIsReleasedAndANewSessionDoesNotInheritIt(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return sess.count(e) == 1 })
 	l := sess.list()[0]
 	l.p.wire.close() // the relay link drops
-	waitUntil(t, 5*time.Second, func() bool { return e.live.Load() == 1 && sess.list()[0] != l })
+	waitUntil(t, 5*time.Second, func() bool {
+		ls := sess.list()
+		return len(ls) == 1 && ls[0] != l && e.live.Load() == 1
+	})
 	// The dead allocation is neither pooled nor counted.
 	waitUntil(t, 5*time.Second, func() bool { return e.allocs.Load() == 1 })
 	e.mu.Lock()
@@ -236,5 +239,17 @@ func TestTURNV2FutureRouteDoesNotDropASubscription(t *testing.T) {
 	}
 	if ids := routeIDs(cfg); len(ids) != 1 || ids[0] != "one" {
 		t.Fatalf("installed %v", ids)
+	}
+}
+
+// A relay that answers the first channel bind after the client's 500 ms
+// retransmission timer gets the same request twice. The fake relay used to
+// fail the test on the copy (a CI failure under load); it must answer it again.
+func TestTURNV2SlowChannelBindIsRetransmittedAndAnswered(t *testing.T) {
+	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 1}}, bindDelay: 700 * time.Millisecond})
+	conn := env.dial(t)
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if err := wssRoundTrip(conn, []byte("late bind")); err != nil {
+		t.Fatal(err)
 	}
 }

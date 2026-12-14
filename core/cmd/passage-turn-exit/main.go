@@ -85,7 +85,7 @@ func run() error {
 		buffers(v2conn)
 		go func() {
 			if err := exit.ServeV2(v2conn); err != nil && !errors.Is(err, net.ErrClosed) {
-				fmt.Fprintln(os.Stderr, "passage-turn-exit: v2 listener stopped")
+				fmt.Fprintln(os.Stderr, "passage-turn-exit: v2 listener stopped:", err)
 			}
 		}()
 	}
