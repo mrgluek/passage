@@ -53,7 +53,7 @@ func (c *Conn) manage() {
 		case <-tick.C:
 		}
 		c.mu.Lock()
-		if c.err != nil {
+		if c.err != nil || c.closing {
 			c.mu.Unlock()
 			return
 		}

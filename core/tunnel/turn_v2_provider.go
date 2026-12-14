@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -173,10 +174,27 @@ func (m *credManager) due(now time.Time) bool {
 	if f, ok := m.p.(fixedProvider); ok && f.Fixed() {
 		return false
 	}
-	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires.Add(-credExpiryMargin)) && now.Sub(m.attempt) >= time.Minute {
+	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires.Add(-m.margin())) && now.Sub(m.attempt) >= time.Minute {
 		return true // a short lifetime from the provider beats the fixed age
 	}
 	return now.Sub(m.fetched) >= credRefetchAge && now.Sub(m.attempt) >= credRefetchSpace
+}
+
+// margin is how long before expiry new credentials are wanted: the fixed
+// margin, or a third of the lifetime when that is shorter, so a short lifetime
+// is not spent before the first attempt.
+func (m *credManager) margin() time.Duration {
+	if life := m.cur.Expires.Sub(m.fetched); life > 0 {
+		return min(credExpiryMargin, life/3)
+	}
+	return credExpiryMargin
+}
+
+// Gen is the generation of the current credentials.
+func (m *credManager) Gen() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gen
 }
 
 // Get returns usable credentials: the cached ones while they are fresh, a new
@@ -257,10 +275,15 @@ func (m *credManager) fetch(f *credFlight) {
 	}
 	if err == nil {
 		cc := c
-		m.gen++
+		// A provider that hands back what it had (a cached answer) changes
+		// nothing for the paths: no new generation, no rotation.
+		same := m.cur != nil && !m.stale && m.cur.Username == c.Username && m.cur.Credential == c.Credential && slices.Equal(m.cur.Relays, c.Relays)
+		if !same {
+			m.gen++
+		}
 		m.cur, m.fetched, m.stale = &cc, now, false
 		m.outcome, m.failures, m.until, m.lastErr = "ok", 0, time.Time{}, nil
-		if m.gen > 1 {
+		if m.gen > 1 && !same {
 			m.say("credentials refreshed")
 		}
 	} else {

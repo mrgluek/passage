@@ -472,7 +472,12 @@ func (c *Conn) Read(b []byte) (int, error) {
 				}
 			}
 			c.stats.Delivered += int64(n)
+			before := c.rcv.next
 			c.deliverLocked()
+			if c.rcv.next != before { // the reader made room: tell the sender now, not at the next keep-alive
+				now := time.Now()
+				c.scheduleAck(now, now)
+			}
 			c.mu.Unlock()
 			c.kick()
 			return n, nil
@@ -542,6 +547,9 @@ func (c *Conn) Close() error {
 	return nil
 }
 
+// Abort ends the session at once, without a FIN or a linger.
+func (c *Conn) Abort() { c.fail(ErrClosed) }
+
 // ---- receive ----
 
 func (c *Conn) deliverLocked() {
@@ -572,7 +580,16 @@ func (c *Conn) receive(p *path, b []byte) {
 		return
 	}
 	pk, ok := parse(b, c.rxMac)
-	if !ok || pk.session != c.id || !p.win.accept(pk.pseq) {
+	if !ok || pk.session != c.id {
+		return
+	}
+	if pk.flags&flagReset != 0 && !c.closing {
+		// Authenticated under this session's key, so no replay window: the
+		// exit always sends its reset with the same packet number.
+		c.failLocked(ErrReset)
+		return
+	}
+	if !p.win.accept(pk.pseq) {
 		return
 	}
 	if c.ingress != nil && !c.ingress.allow(len(b), now) {

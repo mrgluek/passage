@@ -53,7 +53,8 @@ const (
 	turnV2PoolMaxAge  = 4 * time.Minute  // permissions last 300 s, so a path not refreshed for this long is released
 	turnV2PoolFresh   = time.Minute      // an idle path older than this is refreshed before it is handed out
 	turnV2HeardWithin = 10 * time.Second // a path is pooled only if the exit answered on it this recently
-	turnV2OpenWait    = 20 * time.Second // one allocation attempt, credentials included
+	turnV2OpenWait    = 20 * time.Second // one relay allocation attempt
+	turnV2CredWait    = 45 * time.Second // credentials: a cold paced flow alone takes about 20 s
 	// Streams per session: the multipath session carries many.
 	turnV2Streams = 64
 )
@@ -284,11 +285,15 @@ func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error
 func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
 	var last error = errRelayUnreachable
 	for attempt := 0; attempt < 2; attempt++ {
-		creds, gen, err := e.creds.Get(ctx)
+		cctx, cancel := context.WithTimeout(ctx, turnV2CredWait)
+		creds, gen, err := e.creds.Get(cctx)
+		cancel()
 		if err != nil {
 			return nil, err
 		}
-		w, err := v.allocate(ctx, e, creds)
+		actx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
+		w, err := v.allocate(actx, e, creds)
+		cancel()
 		if errors.Is(err, errTURNAuth) {
 			e.creds.Invalidate(gen)
 			e.authFails.Add(1)
@@ -359,10 +364,11 @@ func (v *turnV2) takeIdle(ctx context.Context, e *turnV2Entry) *turnPath {
 		e.idle = e.idle[:len(e.idle)-1]
 		e.mu.Unlock()
 		now := time.Now()
-		if !p.healthy(now) {
-			p.release()
+		if !p.healthy(now) || p.gen < e.creds.Gen() {
+			p.release() // dead, or from before the last credential rotation
 			continue
 		}
+		drainData(p.wire.data) // what arrived while idle must not starve the refresh
 		if now.Sub(time.Unix(0, p.refreshed.Load())) > turnV2PoolFresh {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := p.refresh(rctx)
@@ -372,15 +378,18 @@ func (v *turnV2) takeIdle(ctx context.Context, e *turnV2Entry) *turnPath {
 				continue
 			}
 		}
-	drain:
-		for { // what arrived while it was idle belongs to an ended session
-			select {
-			case <-p.wire.data:
-			default:
-				break drain
-			}
-		}
+		drainData(p.wire.data) // what arrived while it was idle belongs to an ended session
 		return p
+	}
+}
+
+func drainData(ch chan []byte) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
 	}
 }
 
@@ -657,9 +666,7 @@ func (s *turnV2Session) dial(ctx context.Context) (mpath.Path, error) {
 			break
 		}
 		e := c[0]
-		octx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
-		p, err := s.v.openPath(octx, e)
-		cancel()
+		p, err := s.v.openPath(ctx, e)
 		if err != nil {
 			skip[e] = true
 			if firstErr == nil || errors.Is(firstErr, errRelayBusy) {
@@ -737,9 +744,7 @@ func (s *turnV2Session) replace(old *turnLease, broken bool) {
 	if !old.retiring.CompareAndSwap(false, true) {
 		return
 	}
-	octx, cancel := context.WithTimeout(s.ctx, turnV2OpenWait)
-	defer cancel()
-	p, err := s.v.openPath(octx, old.p.e)
+	p, err := s.v.openPath(s.ctx, old.p.e)
 	if err != nil {
 		if broken {
 			s.drop(old, true)
@@ -829,6 +834,9 @@ func (s *turnV2Session) maintain() {
 func (s *turnV2Session) watch() {
 	<-s.conn.Done()
 	st := s.conn.Stats()
+	// Out of cur first: the totals below take over this session's counts, and
+	// a status read must not add them twice or report its stale RTT.
+	s.v.cur.CompareAndSwap(s, nil)
 	s.v.events.sent.Add(st.Sent)
 	s.v.events.resent.Add(st.Resent)
 	switch err := s.conn.Err(); {
@@ -916,9 +924,11 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 	case <-s.ready:
 		return s, nil
 	case <-s.done:
+		conn.Abort()
 		return nil, errors.New("TURN session refused")
 	case <-ctx.Done():
 		s.fail(ctx.Err())
+		conn.Abort() // no FIN linger: it would keep dialing and hold allocation slots
 		return nil, ctx.Err()
 	}
 }
@@ -988,7 +998,7 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	rate := v.rate
 	v.mu.Unlock()
 	s := &TURNPathStats{KBps: int(rate + 0.5), Providers: []TURNProviderStats{}}
-	cur := v.cur.Load() // the newest session: paths of older ones still closing do not count
+	cur := v.cur.Load() // the newest live session: its packet counts and RTTs; paths (up, total) sum every live session
 	var oldest time.Duration
 	haveAny := false
 	var outcomes []string

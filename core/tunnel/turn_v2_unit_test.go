@@ -45,7 +45,7 @@ func TestSRTPCloakShapeAndAuthentication(t *testing.T) {
 	for _, i := range []int{0, 1, 5, 12, len(b) - 1} {
 		bad := bytes.Clone(b)
 		bad[i] ^= 1
-		if _, ok := c.Unwrap(bad); ok && i != 5 { // the clock bytes are covered too: any change must fail
+		if _, ok := c.Unwrap(bad); ok { // the clock bytes are covered too: any change must fail
 			t.Errorf("tampered byte %d accepted", i)
 		}
 	}

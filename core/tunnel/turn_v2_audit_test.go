@@ -211,7 +211,9 @@ func TestTURNV2RejectedCredentialsSlowTheRetries(t *testing.T) {
 	}
 }
 
-func TestTURNV2StatusCountsTheNewestSessionOnly(t *testing.T) {
+// Paths (up, total) sum every live session; packet counts and RTTs come from
+// the newest live session, and an ended session is counted once, in the totals.
+func TestTURNV2StatusAfterASessionEnds(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 2}}})
 	v := env.client.turnV2
 	env.dial(t)
@@ -221,6 +223,18 @@ func TestTURNV2StatusCountsTheNewestSessionOnly(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 0 })
 	if s := v.snapshot("r", time.Now()); s.Total != 2 {
 		t.Fatalf("%+v", s)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return v.cur.Load() == nil })
+	if s := v.snapshot("r", time.Now()); len(s.RTTms) != 0 {
+		t.Fatalf("round-trip times of an ended session still reported: %v", s.RTTms)
+	}
+	sent, resent := v.events.sent.Load(), v.events.resent.Load()
+	want := 0.0
+	if sent > 0 {
+		want = float64(int(float64(resent)*1000/float64(sent)+0.5)) / 10
+	}
+	if s := v.snapshot("r", time.Now()); s.ResentPct != want {
+		t.Fatalf("resent %.1f%%, want %.1f%% from the totals alone (counted twice?)", s.ResentPct, want)
 	}
 }
 

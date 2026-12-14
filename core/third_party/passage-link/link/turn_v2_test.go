@@ -155,7 +155,7 @@ func TestTURNV2IsUnknownToTheV1Wire(t *testing.T) {
 // step over such a route and keep the rest of the bundle.
 func TestTURNV2FutureRouteIsSkippedNotFatal(t *testing.T) {
 	future := map[string]func(Route){
-		"kind":      func(r Route) { r.Params["providers"].([]any)[0].(map[string]any)["kind"] = "external-services" },
+		"kind":      func(r Route) { r.Params["providers"].([]any)[0].(map[string]any)["kind"] = "future-kind" },
 		"cloak":     func(r Route) { r.Params["cloak"] = "dtls" },
 		"route key": func(r Route) { r.Params["priority_hint"] = 3 },
 		"entry key": func(r Route) { r.Params["providers"].([]any)[0].(map[string]any)["burst"] = 9 },

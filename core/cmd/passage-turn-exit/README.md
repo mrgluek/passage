@@ -21,7 +21,7 @@ A private JSON file; unknown keys are refused.
 | --- | --- | --- |
 | `key` | required | Route key, base64, 32 bytes. |
 | `allowed` | required | Destination rules (`internal/exitpolicy`), the same for both wires. |
-| `v2_listen` | empty | A second UDP address that serves `turn-v2` only (`turn-v1` packets on it are dropped). Empty: `turn-v2` uses the main listener. Use it to open a separate port for the relay route. |
+| `v2_listen` | empty | A second UDP address that serves `turn-v2` only (`turn-v1` packets on it are dropped). The main listener keeps serving `turn-v2` as well, so this adds a port; it does not move the route. Empty: no second address. |
 | `v2_max_sessions` | 128 | `turn-v2` sessions at once (`turn-v1` has its own cap of 128). |
 | `v2_max_paths_session` | 24 | Source addresses of one session. |
 | `v2_max_paths` | 512 | Source addresses over all sessions. |

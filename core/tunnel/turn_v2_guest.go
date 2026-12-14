@@ -173,6 +173,10 @@ func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider,
 
 func (g *guestProvider) Kind() string { return "service-guest" }
 
+// PublicRelaysOnly makes the allocations dial public addresses only, checked
+// at connect time: the relay addresses come from a third party.
+func (g *guestProvider) PublicRelaysOnly() bool { return !g.allowHTTP }
+
 func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
