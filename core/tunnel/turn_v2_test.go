@@ -26,13 +26,14 @@ type v2Prov struct {
 }
 
 type v2Opts struct {
-	loss  bool
-	cloak string
-	provs []v2Prov // default: one secret provider
-	total int      // the route's total path count
-	deny  func(string) bool
-	log   func(string)
-	dir   string
+	loss      bool
+	bindDelay time.Duration
+	cloak     string
+	provs     []v2Prov // default: one secret provider
+	total     int      // the route's total path count
+	deny      func(string) bool
+	log       func(string)
+	dir       string
 }
 
 type v2Env struct {
@@ -118,7 +119,7 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 	}
 	p := links.TURNV2Params{Exit: socket.LocalAddr().String(), Key: wssTestKey, Cloak: o.cloak, Paths: uint8(o.total)}
 	for _, pv := range provs {
-		srv := &testTURN{t: t, exit: socket.LocalAddr(), loss: o.loss, maxData: turnV2MaxData, deny: o.deny}
+		srv := &testTURN{t: t, exit: socket.LocalAddr(), loss: o.loss, bindDelay: o.bindDelay, maxData: turnV2MaxData, deny: o.deny}
 		relay, err := net.ListenPacket("udp4", "localhost:0")
 		if err != nil {
 			t.Fatal(err)

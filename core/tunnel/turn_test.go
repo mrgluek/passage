@@ -30,21 +30,22 @@ import (
 const turnTestSecret = "test-secret"
 
 type testTURN struct {
-	t        *testing.T
-	exit     net.Addr
-	loss     bool
-	static   bool
-	padded   atomic.Int64
-	inits    atomic.Int64
-	packets  atomic.Int64
-	maxData  int                    // largest ChannelData payload; 0 means 1200
-	deny     func(user string) bool // answers 401 to authenticated requests of this user
-	peers    atomic.Int64           // allocations opened
-	released atomic.Int64           // allocations given back with lifetime 0
-	peak     atomic.Int64           // most allocations held at once
-	rx       atomic.Int64           // bytes of ChannelData received from clients
-	shaped   atomic.Int64           // ChannelData payloads that start like an RTP packet
-	plain    atomic.Int64
+	t         *testing.T
+	exit      net.Addr
+	loss      bool
+	static    bool
+	padded    atomic.Int64
+	inits     atomic.Int64
+	packets   atomic.Int64
+	bindDelay time.Duration          // answers the first channel bind this late, as a loaded machine does
+	maxData   int                    // largest ChannelData payload; 0 means 1200
+	deny      func(user string) bool // answers 401 to authenticated requests of this user
+	peers     atomic.Int64           // allocations opened
+	released  atomic.Int64           // allocations given back with lifetime 0
+	peak      atomic.Int64           // most allocations held at once
+	rx        atomic.Int64           // bytes of ChannelData received from clients
+	shaped    atomic.Int64           // ChannelData payloads that start like an RTP packet
+	plain     atomic.Int64
 }
 type testTURNPeer struct {
 	server *testTURN
@@ -53,6 +54,7 @@ type testTURNPeer struct {
 	key    []byte
 	bound  bool
 	stale  bool
+	bindID string // transaction id of the first bind, which was answered with a stale-nonce challenge
 }
 
 func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
@@ -162,8 +164,24 @@ func (p *testTURNPeer) handle(b []byte) {
 		p.server.t.Error("invalid request integrity")
 		return
 	}
+	// A client retransmits a request whose answer is slow (500 ms on a loaded
+	// machine); the copy carries the same transaction id and old nonce and gets
+	// the same answer again.
+	if kind == 9 && p.bindID != "" && string(id) == p.bindID {
+		if p.bound {
+			p.write(turnMessage(kind|0x100, id, []turnAttr{{0xd, turnU32(600)}}, p.key))
+		} else {
+			challenge(38, "fresh-nonce")
+		}
+		return
+	}
 	if kind == 9 && !p.stale {
 		p.stale = true
+		p.bindID = string(id)
+		if d := p.server.bindDelay; d > 0 {
+			time.AfterFunc(d, func() { challenge(38, "fresh-nonce") })
+			return
+		}
 		challenge(38, "fresh-nonce")
 		return
 	}
