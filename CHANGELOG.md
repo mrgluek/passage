@@ -11,6 +11,11 @@
 - After an upgrade, subscriptions saved by an older version are read again, so
   new route settings (such as `direct`) are picked up even when the revision
   number did not change.
+- Subscription refresh: when a direct request gets no answer at all (the
+  source name is blocked in DNS or the connection is cut), the app retries
+  with its own encrypted DNS, then with the working smart-route method, each
+  within the same time limit as before. Any answer from the source, including
+  errors, stops the retries; signature and size checks are unchanged.
 
 ## 0.9.21
 
