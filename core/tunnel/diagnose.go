@@ -25,6 +25,9 @@ type Diagnosis struct {
 	// IrohPaths has "iroh route <id>: direct N% / relay M%" for each iroh
 	// route whose helper reported its path.
 	IrohPaths []string `json:"iroh_paths,omitempty"`
+	// RelayPaths has one status line for each turn-v2 route: paths up, rate,
+	// resent share, credential age bucket and the provider's last outcome.
+	RelayPaths []string `json:"relay_paths,omitempty"`
 	// SitesNotTested counts listed sites beyond diagSiteRows.
 	SitesNotTested int `json:"sites_not_tested,omitempty"`
 }
@@ -200,6 +203,7 @@ func (t *Tunnel) Diagnose(ctx context.Context) Diagnosis {
 	wg.Wait()
 	if pool != nil {
 		d.IrohPaths = pool.irohPathLines()
+		d.RelayPaths = pool.turnPathLines()
 	}
 	t.log.add("network test: %d targets, %d ways", len(d.Rows), len(d.Ways))
 	return d

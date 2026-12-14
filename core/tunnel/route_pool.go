@@ -115,6 +115,26 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			probe := newIPv6Probe(hasIPv6Route)
 			client = newLazySoar(soar.Config{Zone: params.Zone, ServerKey: ed25519.PublicKey(params.Key), Resolvers: resolvers, TCP: "auto", SafeQName: cmp.Or(cfg.SafeQName, soarSafeQName), MaxPathWindow: soarPathWindow, ListenPacket: soarListenPacket(probe), DialTCP: soarDialTCP(probe), StreamOnly: isDoT, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		case "turn":
+			if r.Wire == "turn-v2" {
+				params, err := links.Params[links.TURNV2Params](r)
+				if err != nil {
+					continue // an unusable optional route must not take the others down
+				}
+				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, Log: func(s string) {
+					if p.log != nil {
+						p.log.add("relay route %s: %s", r.ID, s)
+					}
+				}})
+				if err != nil {
+					continue
+				}
+				if r.Use == "" {
+					r.Use = "reserve" // leans on a third party: tried only when nothing else is pending
+				}
+				client = c
+				server = routeServer{received: c.received} // no TLS server to probe: the network test has no stage for it
+				break
+			}
 			params, err := links.Params[links.TURNParams](r)
 			if err != nil {
 				p.Close()
@@ -670,6 +690,8 @@ type RouteState struct {
 	Direct bool `json:"direct,omitempty"`
 	// IrohPath is set for an iroh route once its helper reported a path.
 	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
+	// Paths is set for a turn-v2 route.
+	Paths *TURNPathStats `json:"paths,omitempty"`
 }
 
 func (p *routePool) states() []RouteState {
@@ -708,8 +730,22 @@ func (p *routePool) states() []RouteState {
 			out[i].Direct = ic.route.Direct
 			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
 		}
+		if wc, ok := c.(*WSSClient); ok && wc.turnV2 != nil {
+			out[i].Paths = wc.turnV2.snapshot(out[i].ID, now)
+		}
 	}
 	return out
+}
+
+// turnPathLines has one line per turn-v2 route.
+func (p *routePool) turnPathLines() []string {
+	var lines []string
+	for _, s := range p.states() {
+		if s.Paths != nil {
+			lines = append(lines, s.Paths.Line)
+		}
+	}
+	return lines
 }
 
 // irohPathLines has one line per iroh route whose helper reported a path.

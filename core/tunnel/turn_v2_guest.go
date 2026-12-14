@@ -1,0 +1,598 @@
+package tunnel
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	links "github.com/mrgluek/passage-link/link"
+)
+
+// The service-guest provider runs a short script of HTTPS requests that a
+// route carries in its provider settings: register an anonymous guest once,
+// then for every fetch open a session and start a call to be handed relay
+// credentials. The app ships the runner only. Addresses, keys, header values
+// and the request bodies are all route data, so a change on the service's
+// side is fixed by publishing a subscription, and nothing in the app names
+// the service.
+//
+// Settings (Provider.Cfg): "reg1".."reg4" run once per guest, "call1".."call8"
+// on every fetch; each is one JSON step. Every other key is a text variable
+// for {name} placeholders. Built-in placeholders: {uuid} (new each time),
+// {now} (Unix seconds) and {device} (a random identifier kept with the guest).
+// "ua", "origin" and "referer" set those headers on every request;
+// "refuse_words" adds comma-separated words that mark a refusal.
+//
+// A step is {"method","url","kind":"json"|"form","body","header","take","check"}:
+// take maps a variable name to a dotted path in the JSON reply (taken in
+// register steps they are kept with the guest); check lists {"path","eq","need"}
+// conditions. The call steps must take turn_user, turn_cred and turn_urls and
+// may take turn_ttl (seconds).
+const (
+	guestMaxRegSteps  = 4
+	guestMaxCallSteps = 8
+	guestReplyLimit   = 1 << 20
+	guestFloor        = 3 * time.Second // between two requests
+	guestFlowsPerHour = 6
+	guestFileName     = "relay-guest.json"
+)
+
+type guestStep struct {
+	Method string            `json:"method,omitempty"`
+	URL    string            `json:"url"`
+	Kind   string            `json:"kind,omitempty"`
+	Body   map[string]any    `json:"body,omitempty"`
+	Header map[string]string `json:"header,omitempty"`
+	Take   map[string]string `json:"take,omitempty"`
+	Check  []guestCheck      `json:"check,omitempty"`
+}
+type guestCheck struct {
+	Path string `json:"path"`
+	Eq   string `json:"eq"`
+	Need bool   `json:"need,omitempty"`
+}
+
+// guestRecord is what is kept on disk between runs. Nothing prints it.
+type guestRecord struct {
+	Device string            `json:"device"`
+	Vars   map[string]string `json:"vars,omitempty"`
+}
+
+func (guestRecord) String() string   { return "guest(redacted)" }
+func (guestRecord) GoString() string { return "guest(redacted)" }
+
+type guestProvider struct {
+	reg, call   []guestStep
+	cfg         map[string]string
+	refuseWords []string
+	dir         string
+	client      *http.Client
+	allowHTTP   bool // tests only
+	floor       time.Duration
+	now         func() time.Time
+	sleep       func(context.Context, time.Duration) error
+
+	mu     sync.Mutex // one flow at a time
+	guest  *guestRecord
+	loaded bool
+	lastAt time.Time
+	flows  []time.Time
+}
+
+var guestStepKey = regexp.MustCompile(`^(reg|call)[1-9]$`)
+var guestTemplate = regexp.MustCompile(`\{([a-z0-9_]+)\}`)
+var guestRequired = []string{"turn_user", "turn_cred", "turn_urls"}
+
+func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider, error) {
+	g := &guestProvider{cfg: map[string]string{}, dir: opt.Dir, floor: guestFloor, now: time.Now, sleep: sleepContext}
+	bad := &providerError{class: classConfig}
+	parse := func(prefix string, limit int) ([]guestStep, error) {
+		var steps []guestStep
+		for i := 1; i <= limit; i++ {
+			raw, ok := cfg[prefix+strconv.Itoa(i)]
+			if !ok {
+				break
+			}
+			var s guestStep
+			d := json.NewDecoder(strings.NewReader(raw))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&s); err != nil || s.URL == "" || (s.Kind != "" && s.Kind != "json" && s.Kind != "form") || (s.Method != "" && s.Method != "GET" && s.Method != "POST") {
+				return nil, bad
+			}
+			steps = append(steps, s)
+		}
+		return steps, nil
+	}
+	var err error
+	if g.reg, err = parse("reg", guestMaxRegSteps); err != nil {
+		return nil, err
+	}
+	if g.call, err = parse("call", guestMaxCallSteps); err != nil || len(g.call) == 0 {
+		return nil, bad
+	}
+	taken := map[string]bool{}
+	for _, s := range g.call {
+		for name := range s.Take {
+			taken[name] = true
+		}
+	}
+	for _, name := range guestRequired {
+		if !taken[name] {
+			return nil, bad
+		}
+	}
+	for k, v := range cfg {
+		switch {
+		case guestStepKey.MatchString(k):
+		case k == "refuse_words":
+			for _, w := range strings.Split(v, ",") {
+				if w = strings.ToLower(strings.TrimSpace(w)); w != "" {
+					g.refuseWords = append(g.refuseWords, w)
+				}
+			}
+		default:
+			g.cfg[k] = v
+		}
+	}
+	g.client = guestClient()
+	return g, nil
+}
+
+func (g *guestProvider) Kind() string { return "service-guest" }
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// guestClient never follows redirects or environment proxies and only dials
+// public addresses: the addresses come from a route, which may be someone
+// else's link.
+func guestClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = (&net.Dialer{Timeout: 15 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return errors.New("address not allowed")
+		}
+		return nil
+	}}).DialContext
+	return &http.Client{Transport: t, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// Fixed is false: the credentials come from a call and expire.
+func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	flows := g.flows[:0]
+	for _, t := range g.flows {
+		if now.Sub(t) < time.Hour {
+			flows = append(flows, t)
+		}
+	}
+	g.flows = flows
+	if len(g.flows) >= guestFlowsPerHour {
+		return Credentials{}, &providerError{class: classPaced}
+	}
+	g.flows = append(g.flows, now)
+
+	if !g.loaded {
+		g.guest, g.loaded = g.loadGuest(), true
+	}
+	fresh := false
+	if g.guest == nil {
+		if err := g.register(ctx); err != nil {
+			return Credentials{}, err
+		}
+		fresh = true
+	}
+	c, err := g.runCall(ctx)
+	if err != nil && !fresh {
+		if class, _ := providerClassOf(err); class == classRejected {
+			// The service no longer knows this guest: register once more, once.
+			g.forgetGuest()
+			if err := g.register(ctx); err != nil {
+				return Credentials{}, err
+			}
+			c, err = g.runCall(ctx)
+		}
+	}
+	return c, err
+}
+
+func (g *guestProvider) register(ctx context.Context) error {
+	device, err := newUUID()
+	if err != nil {
+		return &providerError{class: classConfig}
+	}
+	run := &guestRun{g: g, vars: map[string]string{"device": device}}
+	if err := run.steps(ctx, g.reg, "reg"); err != nil {
+		return err
+	}
+	rec := &guestRecord{Device: device, Vars: map[string]string{}}
+	for k, v := range run.vars {
+		if k != "device" {
+			rec.Vars[k] = v
+		}
+	}
+	g.guest = rec
+	g.saveGuest()
+	return nil
+}
+
+func (g *guestProvider) runCall(ctx context.Context) (Credentials, error) {
+	run := &guestRun{g: g, vars: map[string]string{"device": g.guest.Device}}
+	for k, v := range g.guest.Vars {
+		run.vars[k] = v
+	}
+	if err := run.steps(ctx, g.call, "call"); err != nil {
+		return Credentials{}, err
+	}
+	return run.credentials(g.now())
+}
+
+// guestRun is one pass over a list of steps.
+type guestRun struct {
+	g    *guestProvider
+	vars map[string]string
+}
+
+func (r *guestRun) steps(ctx context.Context, steps []guestStep, label string) error {
+	for i, s := range steps {
+		if err := r.step(ctx, s, label+strconv.Itoa(i+1)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *guestRun) expand(s string) (string, error) {
+	var err error
+	out := guestTemplate.ReplaceAllStringFunc(s, func(m string) string {
+		name := m[1 : len(m)-1]
+		switch name {
+		case "uuid":
+			v, e := newUUID()
+			err = errors.Join(err, e)
+			return v
+		case "now":
+			return strconv.FormatInt(r.g.now().Unix(), 10)
+		}
+		if v, ok := r.vars[name]; ok {
+			return v
+		}
+		if v, ok := r.g.cfg[name]; ok {
+			return v
+		}
+		err = errors.New("unknown variable")
+		return m
+	})
+	return out, err
+}
+
+func (r *guestRun) expandValue(v any) (any, error) {
+	switch v := v.(type) {
+	case string:
+		return r.expand(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			y, err := r.expandValue(x)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = y
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			y, err := r.expandValue(x)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = y
+		}
+		return out, nil
+	}
+	return v, nil
+}
+
+func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
+	fail := func(c providerClass) error { return &providerError{step: label, class: c} }
+	target, err := r.expand(s.URL)
+	if err != nil {
+		return fail(classConfig)
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && !(r.g.allowHTTP && u.Scheme == "http")) {
+		return fail(classConfig)
+	}
+	var body io.Reader
+	contentType := ""
+	if len(s.Body) > 0 {
+		expanded, err := r.expandValue(s.Body)
+		if err != nil {
+			return fail(classConfig)
+		}
+		fields := expanded.(map[string]any)
+		if s.Kind == "form" {
+			form := url.Values{}
+			for k, v := range fields {
+				switch v := v.(type) {
+				case string:
+					form.Set(k, v)
+				case map[string]any, []any:
+					raw, _ := json.Marshal(v)
+					form.Set(k, string(raw))
+				default:
+					form.Set(k, fmt.Sprint(v))
+				}
+			}
+			body, contentType = strings.NewReader(form.Encode()), "application/x-www-form-urlencoded"
+		} else {
+			raw, _ := json.Marshal(fields)
+			body, contentType = bytes.NewReader(raw), "application/json"
+		}
+	}
+	method := s.Method
+	if method == "" {
+		method = http.MethodPost
+	}
+	if err := r.g.pace(ctx); err != nil {
+		return fail(classNetwork)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return fail(classConfig)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for header, key := range map[string]string{"User-Agent": "ua", "Origin": "origin", "Referer": "referer"} {
+		if v := r.g.cfg[key]; v != "" {
+			req.Header.Set(header, v)
+		}
+	}
+	for k, v := range s.Header {
+		if v, err = r.expand(v); err != nil {
+			return fail(classConfig)
+		}
+		req.Header.Set(k, v)
+	}
+	resp, err := r.g.client.Do(req)
+	if err != nil {
+		return fail(classNetwork) // the error text holds the address: never keep it
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, guestReplyLimit))
+	if err != nil {
+		return fail(classNetwork)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden || r.g.refusal(raw) {
+		return fail(classRefused)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fail(classRejected)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var reply any
+	if err := dec.Decode(&reply); err != nil {
+		return fail(classRejected)
+	}
+	for _, c := range s.Check {
+		v, ok := jsonPath(reply, c.Path)
+		if !ok {
+			if c.Need {
+				return fail(classRejected)
+			}
+			continue
+		}
+		if text := jsonText(v); text != c.Eq {
+			if text == "403" || text == "429" {
+				return fail(classRefused)
+			}
+			return fail(classRejected)
+		}
+	}
+	for name, path := range s.Take {
+		v, ok := jsonPath(reply, path)
+		if !ok {
+			return fail(classRejected)
+		}
+		r.vars[name] = jsonText(v)
+	}
+	return nil
+}
+
+// refusal reports a reply that asks for a captcha or says to slow down.
+func (g *guestProvider) refusal(body []byte) bool {
+	lower := strings.ToLower(string(body))
+	for _, w := range append([]string{"captcha", "too many requests", "rate limit", "verify"}, g.refuseWords...) {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// pace keeps a floor between two requests of this provider.
+func (g *guestProvider) pace(ctx context.Context) error {
+	if wait := g.floor - g.now().Sub(g.lastAt); wait > 0 && !g.lastAt.IsZero() {
+		if err := g.sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+	g.lastAt = g.now()
+	return nil
+}
+
+func jsonPath(v any, path string) (any, bool) {
+	for _, part := range strings.Split(path, ".") {
+		switch node := v.(type) {
+		case map[string]any:
+			x, ok := node[part]
+			if !ok {
+				return nil, false
+			}
+			v = x
+		case []any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(node) {
+				return nil, false
+			}
+			v = node[i]
+		default:
+			return nil, false
+		}
+	}
+	return v, v != nil
+}
+
+func jsonText(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case bool:
+		return strconv.FormatBool(v)
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
+// credentials turns the variables a call took into relay credentials.
+func (r *guestRun) credentials(now time.Time) (Credentials, error) {
+	bad := &providerError{step: "result", class: classRejected}
+	c := Credentials{Username: r.vars["turn_user"], Credential: r.vars["turn_cred"]}
+	if c.Username == "" || c.Credential == "" {
+		return Credentials{}, bad
+	}
+	var urls []string
+	if err := json.Unmarshal([]byte(r.vars["turn_urls"]), &urls); err != nil {
+		urls = []string{r.vars["turn_urls"]}
+	}
+	seen := map[string]bool{}
+	for _, raw := range urls {
+		addr := strings.TrimSpace(strings.SplitN(raw, "?", 2)[0])
+		for _, prefix := range []string{"turns:", "turn:"} {
+			if strings.HasPrefix(strings.ToLower(addr), prefix) {
+				addr = strings.TrimPrefix(addr[len(prefix):], "//")
+				break
+			}
+		}
+		if addr == "" {
+			continue
+		}
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			addr = net.JoinHostPort(strings.Trim(addr, "[]"), "3478")
+		}
+		relay := "turn:" + addr
+		if _, err := links.TURNURL(relay); err != nil || seen[relay] {
+			continue
+		}
+		seen[relay] = true
+		c.Relays = append(c.Relays, relay)
+		if len(c.Relays) == 8 {
+			break
+		}
+	}
+	if len(c.Relays) == 0 {
+		return Credentials{}, bad
+	}
+	if ttl, err := strconv.Atoi(r.vars["turn_ttl"]); err == nil && ttl > 0 {
+		c.Expires = now.Add(time.Duration(ttl) * time.Second)
+	}
+	return c, nil
+}
+
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
+}
+
+// The guest is one small file in the private directory, readable by the
+// owner only. Without a directory it lives in memory for this run.
+func (g *guestProvider) path() string {
+	if g.dir == "" {
+		return ""
+	}
+	return filepath.Join(g.dir, guestFileName)
+}
+
+func (g *guestProvider) loadGuest() *guestRecord {
+	p := g.path()
+	if p == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	var rec guestRecord
+	if json.Unmarshal(raw, &rec) != nil || rec.Device == "" {
+		return nil // a damaged file means no guest
+	}
+	return &rec
+}
+
+func (g *guestProvider) saveGuest() {
+	p := g.path()
+	if p == "" || g.guest == nil {
+		return
+	}
+	raw, err := json.Marshal(g.guest)
+	if err != nil || os.MkdirAll(g.dir, 0o700) != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) != nil {
+		return
+	}
+	os.Chmod(tmp, 0o600)
+	if os.Rename(tmp, p) != nil {
+		os.Remove(tmp)
+	}
+}
+
+func (g *guestProvider) forgetGuest() {
+	g.guest = nil
+	if p := g.path(); p != "" {
+		os.Remove(p)
+	}
+}

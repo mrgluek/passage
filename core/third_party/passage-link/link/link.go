@@ -142,6 +142,92 @@ type TURNParams struct {
 	SNI        string `json:"sni,omitempty"`
 }
 
+// TURNV2Params carries turn-v2 parameters. TURNParams is frozen: a new key
+// there would make every older app drop the whole subscription.
+type TURNV2Params struct {
+	Exit     string         `json:"exit"`
+	Key      []byte         `json:"key"`
+	Provider ProviderParams `json:"provider"`
+	Relays   []string       `json:"relays,omitempty"` // fixed relay URIs of the static and secret kinds
+	Paths    uint8          `json:"paths,omitempty"`  // allocations to use; 0 means TURNV2DefaultPaths
+	RateKB   uint16         `json:"rate_kb,omitempty"`
+	Cloak    string         `json:"cloak,omitempty"` // "srtp" (default) or "none"
+	DialIP   string         `json:"dial_ip,omitempty"`
+	SNI      string         `json:"sni,omitempty"`
+}
+
+// ProviderParams says where turn-v2 gets relay credentials. Cfg holds opaque
+// strings the provider kind reads; nothing in the app names a service.
+type ProviderParams struct {
+	Kind string            `json:"kind"`
+	Cfg  map[string]string `json:"cfg,omitempty"`
+}
+
+const (
+	TURNV2DefaultPaths  = 8
+	TURNV2MaxPaths      = 20
+	TURNV2DefaultRateKB = 200
+	TURNV2MaxRateKB     = 1024
+)
+
+var providerCfgKey = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
+
+// validTURNV2 checks a turn-v2 route's parameters.
+func validTURNV2(p TURNV2Params) error {
+	if len(p.Key) != 32 {
+		return errors.New("invalid TURN key")
+	}
+	if err := validateHostPort(p.Exit, true); err != nil {
+		return err
+	}
+	if p.Paths > TURNV2MaxPaths || p.RateKB > TURNV2MaxRateKB {
+		return errors.New("invalid TURN limits")
+	}
+	if p.Cloak != "" && p.Cloak != "srtp" && p.Cloak != "none" {
+		return errors.New("invalid TURN cloak")
+	}
+	if p.DialIP != "" && net.ParseIP(p.DialIP) == nil {
+		return errors.New("invalid TURN dial IP")
+	}
+	if p.SNI != "" && (len(p.SNI) > 253 || net.ParseIP(p.SNI) != nil || !validZone(p.SNI)) {
+		return errors.New("invalid TURN SNI")
+	}
+	if len(p.Relays) > 8 {
+		return errors.New("too many TURN relays")
+	}
+	for _, relay := range p.Relays {
+		if _, err := TURNURL(relay); err != nil {
+			return err
+		}
+	}
+	if len(p.Provider.Cfg) > 32 {
+		return errors.New("invalid provider")
+	}
+	for k, v := range p.Provider.Cfg {
+		if !providerCfgKey.MatchString(k) || len(v) > 2048 || !utf8.ValidString(v) {
+			return errors.New("invalid provider")
+		}
+	}
+	cfg := p.Provider.Cfg
+	switch p.Provider.Kind {
+	case "static":
+		if len(p.Relays) == 0 || cfg["username"] == "" || cfg["credential"] == "" || len(cfg["username"]) > 255 || len(cfg["credential"]) > 255 {
+			return errors.New("invalid provider")
+		}
+	case "secret":
+		if len(p.Relays) == 0 || cfg["secret"] == "" || len(cfg["secret"]) > 255 {
+			return errors.New("invalid provider")
+		}
+	case "service-guest":
+		if cfg["call1"] == "" {
+			return errors.New("invalid provider")
+		}
+	default:
+		return errors.New("invalid provider")
+	}
+	return nil
+}
+
 // TURNURL accepts the hierarchical and opaque TURN URI forms.
 func TURNURL(raw string) (*url.URL, error) {
 	if len(raw) > 1024 || strings.ContainsAny(raw, "#\\") {
@@ -365,6 +451,14 @@ func ValidateRoute(r Route) (bool, error) {
 		}
 		if p.SNI != "" && (len(p.SNI) > 253 || net.ParseIP(p.SNI) != nil || !validZone(p.SNI)) {
 			return true, errors.New("invalid TURN SNI")
+		}
+	case "turn/turn-v2":
+		p, err := Params[TURNV2Params](r)
+		if err != nil {
+			return true, err
+		}
+		if err := validTURNV2(p); err != nil {
+			return true, err
 		}
 	case "soar/soar-v1":
 		p, err := Params[SoarParams](r)

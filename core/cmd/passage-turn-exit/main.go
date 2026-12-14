@@ -1,4 +1,5 @@
-// Command passage-turn-exit serves encrypted streams over UDP.
+// Command passage-turn-exit serves encrypted streams over UDP, for turn-v1
+// and turn-v2 clients on the same port and key.
 package main
 
 import (
@@ -21,6 +22,8 @@ import (
 type config struct {
 	Key     string            `json:"key"`
 	Allowed []exitpolicy.Rule `json:"allowed"`
+	// V2RateKB paces what a cloaked turn-v2 session receives, in KB/s; 0 means 200.
+	V2RateKB int `json:"v2_rate_kb,omitempty"`
 }
 
 func run() error {
@@ -50,11 +53,19 @@ func run() error {
 		return err
 	}
 	defer exit.Close()
+	if cfg.V2RateKB < 0 || cfg.V2RateKB > 1024 {
+		return errors.New("invalid v2_rate_kb")
+	}
+	exit.SetV2RateKB(cfg.V2RateKB)
 	conn, err := net.ListenPacket("udp", *listen)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	if uc, ok := conn.(*net.UDPConn); ok { // many clients at ~1 KB packets: room for bursts (the kernel caps this)
+		uc.SetReadBuffer(4 << 20)
+		uc.SetWriteBuffer(4 << 20)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() { <-ctx.Done(); exit.Close(); conn.Close() }()

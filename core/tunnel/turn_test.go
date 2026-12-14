@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
@@ -36,6 +37,12 @@ type testTURN struct {
 	padded  atomic.Int64
 	inits   atomic.Int64
 	packets atomic.Int64
+	maxData int                    // largest ChannelData payload; 0 means 1200
+	deny    func(user string) bool // answers 401 to authenticated requests of this user
+	peers   atomic.Int64           // allocations opened
+	rx      atomic.Int64           // bytes of ChannelData received from clients
+	shaped  atomic.Int64           // ChannelData payloads that start like an RTP packet
+	plain   atomic.Int64
 }
 type testTURNPeer struct {
 	server *testTURN
@@ -53,9 +60,10 @@ func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
 	}
 	s.t.Cleanup(func() { relay.Close() })
 	p := &testTURNPeer{server: s, relay: relay, write: write}
+	s.peers.Add(1)
 	go func() {
 		for {
-			b := make([]byte, 1200)
+			b := make([]byte, 2048)
 			n, _, err := relay.ReadFrom(b)
 			if err != nil {
 				return
@@ -89,7 +97,7 @@ func (s *testTURN) forward(send func()) {
 func (p *testTURNPeer) handle(b []byte) {
 	if len(b) >= 4 && binary.BigEndian.Uint16(b) == 0x4000 {
 		n := int(binary.BigEndian.Uint16(b[2:]))
-		if len(b) != (n+7)&^3 || n > 1200 || n > len(b)-4 {
+		if len(b) != (n+7)&^3 || n > cmp.Or(p.server.maxData, 1200) || n > len(b)-4 {
 			p.server.t.Error("ChannelData missing padding or exceeds MTU")
 			return
 		}
@@ -98,6 +106,12 @@ func (p *testTURNPeer) handle(b []byte) {
 			return
 		}
 		data := bytes.Clone(b[4 : 4+n])
+		p.server.rx.Add(int64(n))
+		if n > 1 && data[0] == 0x80 && data[1] == 100 {
+			p.server.shaped.Add(1)
+		} else {
+			p.server.plain.Add(1)
+		}
 		if len(data) > 0 && data[0] == 1 {
 			p.server.inits.Add(1)
 		}
@@ -118,6 +132,10 @@ func (p *testTURNPeer) handle(b []byte) {
 		return
 	}
 	username := string(a[6])
+	if p.server.deny != nil && p.server.deny(username) {
+		p.write(turnMessage(kind|0x110, id, []turnAttr{{9, []byte{0, 0, 4, 1}}, {0x14, []byte("example.org")}, {0x15, []byte("nonce")}}, nil))
+		return
+	}
 	password := "password"
 	if p.server.static {
 		if username != "user" {

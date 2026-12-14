@@ -11,6 +11,9 @@
 - After an upgrade, subscriptions saved by an older version are read again, so
   new route settings (such as `direct`) are picked up even when the revision
   number did not change.
+- A new relay route type, `turn-v2`, that older versions skip. It exists only
+  when a subscription carries it, is tried last, and shows one line per route
+  in the status data of reports (`paths`, `relay_paths`).
 
 ## 0.9.21
 

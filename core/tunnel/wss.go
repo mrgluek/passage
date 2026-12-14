@@ -68,6 +68,7 @@ var (
 type WSSClient struct {
 	turnMode    bool
 	turnParams  links.TURNParams
+	turnV2      *turnV2
 	httpMode    bool
 	httpSilence time.Duration
 	params      links.WSSParams
@@ -244,6 +245,9 @@ func (c *WSSClient) reserve(ctx context.Context) (*wssSession, *wssStream, error
 	}
 }
 func (c *WSSClient) dialSession(ctx context.Context) (*wssSession, error) {
+	if c.turnV2 != nil {
+		return c.dialTURNV2Session(ctx)
+	}
 	if c.turnMode {
 		return c.dialTURNSession(ctx)
 	}
