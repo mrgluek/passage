@@ -8,6 +8,9 @@
 - The status data in reports shows whether an iroh route is set to `direct`
   (`direct`), also before a path is reported, and keeps the last path
   (`last_path`) after the helper stopped.
+- After an upgrade, subscriptions saved by an older version are read again, so
+  new route settings (such as `direct`) are picked up even when the revision
+  number did not change.
 
 ## 0.9.21
 
