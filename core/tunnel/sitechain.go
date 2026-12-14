@@ -170,6 +170,7 @@ type siteRelay struct {
 	buf       []byte // client bytes since the start, until the first reply
 	overflow  bool   // more than siteReplayMax: no replay possible
 	answered  bool
+	gone      bool // the browser stopped sending
 	switching bool
 	wrote     chan struct{} // closed at the first client byte
 	wroteOnce sync.Once
@@ -234,6 +235,13 @@ func (r *siteRelay) dropRemote(c net.Conn) {
 
 // up copies the browser to the current remote, keeping the bytes for a
 // replay until the first reply.
+// browserGone says the browser left before any reply.
+func (r *siteRelay) browserGone() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gone && !r.answered
+}
+
 func (r *siteRelay) up() {
 	b := make([]byte, 32<<10)
 	for {
@@ -262,6 +270,7 @@ func (r *siteRelay) up() {
 		}
 		if err != nil {
 			r.mu.Lock()
+			r.gone = true // before the remote closes: that close is ours
 			cur := r.cur
 			r.mu.Unlock()
 			if cw, ok := cur.(interface{ CloseWrite() error }); ok {
@@ -552,6 +561,9 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			upDone, upEnded = nil, true
 			continue
 		case <-lastWait:
+			if r.browserGone() {
+				return
+			}
 			_, w, _ := r.current()
 			t.noReplyFinal(entry, w)
 			t.siteFailed(entry, host, siteNoReply, nil, t.timeNow().Sub(started), names...)
@@ -563,6 +575,10 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 		if r.answered {
 			r.mu.Unlock()
 			continue // its event is on the way
+		}
+		if r.gone {
+			r.mu.Unlock()
+			return // the browser left before any reply: the way did not fail
 		}
 		if closed && falls < maxFalls && r.way.route == RouteTunnel && r.tlsFlightLocked() &&
 			time.Since(wayStart) < siteSwitchWait && time.Since(requestAt) < firstResponseTimeout {
