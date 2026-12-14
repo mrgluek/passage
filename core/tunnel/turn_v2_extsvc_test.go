@@ -497,7 +497,7 @@ func TestExtServicesConfigValidation(t *testing.T) {
 
 func TestExtServicesNeedsTrustedAuthor(t *testing.T) {
 	r := links.Route{ID: "turn", Type: "turn", Wire: "turn-v2", Params: turnV2RouteParams(links.TURNV2Params{
-		Exit: "exit.example.org:443", Key: make([]byte, 32),
+		Exit: "8.8.8.8:443", Key: make([]byte, 32),
 		Providers: []links.ProviderEntry{{Kind: "external-services", Cfg: map[string]string{"site": "meet.example.org"}}}})}
 	if !needsTrustedAuthor(r) {
 		t.Fatal("an untrusted subscription could install it")
@@ -581,7 +581,7 @@ func TestTURNStreamFraming(t *testing.T) {
 }
 
 func TestExtServicesRouteBuilds(t *testing.T) {
-	p := links.TURNV2Params{Exit: "exit.example.org:443", Key: make([]byte, 32),
+	p := links.TURNV2Params{Exit: "8.8.8.8:443", Key: make([]byte, 32),
 		Providers: []links.ProviderEntry{{Kind: "external-services", Cfg: map[string]string{"site": "meet.example.org", "relay": "tls"}}}}
 	c, err := NewTURNV2Client(p, TURNV2Options{})
 	if err != nil {
