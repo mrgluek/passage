@@ -96,6 +96,15 @@ const (
 	maxIdleRounds = 2
 )
 
+// A response that brings less than minRate bytes a second over rateWindow is
+// dropped, so a trickle moves on to the next source and route.
+var (
+	minRate    int64 = 4 << 10
+	rateWindow       = 10 * time.Second
+)
+
+var errTooSlow = errors.New("download too slow")
+
 var fileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // File is one downloadable file of a release.
@@ -400,18 +409,23 @@ func (c *Client) Download(ctx context.Context, offer *Offer, dest string, progre
 			}
 			source := sources[turn%pairs%len(sources)]
 			dial := dials[(turn%pairs)/len(sources)]
-			n, err := fetchChunk(ctx, dial, source+"/"+offer.File.Name, f, done, size)
+			base := done
+			n, err := fetchChunk(ctx, dial, source+"/"+offer.File.Name, f, done, size, func(got int64) {
+				if progress != nil {
+					progress(base+got, size)
+				}
+			})
 			done += n
-			if progress != nil && n > 0 {
-				progress(done, size)
-			}
 			if n > 0 {
-				idle = 0
 				used[source] = true
+			}
+			slow := errors.Is(err, errTooSlow)
+			if n > 0 && !slow {
+				idle = 0
 			}
 			if err != nil {
 				last = moreInformative(last, err)
-				if n == 0 {
+				if n == 0 || slow {
 					idle++
 					turn++
 				}
@@ -551,19 +565,46 @@ func open(ctx context.Context, dial Dial, address, byteRange string) (*http.Resp
 		return nil, nil, nil, err
 	}
 	stall.Reset(stallTimeout)
-	body := watched{resp.Body, stall}
+	body := &watched{r: resp.Body, stall: stall, start: time.Now()}
 	return resp, body, func() { resp.Body.Close(); stop() }, nil
 }
 
 type watched struct {
 	r     io.Reader
 	stall *time.Timer
+	start time.Time
+	bytes int64
 }
 
-func (w watched) Read(p []byte) (int, error) {
+func (w *watched) Read(p []byte) (int, error) {
 	n, err := w.r.Read(p)
 	if n > 0 {
 		w.stall.Reset(stallTimeout)
+		w.bytes += int64(n)
+	}
+	if err == nil {
+		if el := time.Since(w.start); el >= rateWindow {
+			if w.bytes*int64(time.Second) < minRate*int64(el) {
+				return n, errTooSlow
+			}
+			w.start, w.bytes = time.Now(), 0
+		}
+	}
+	return n, err
+}
+
+// counter reports the bytes written so far.
+type counter struct {
+	w    io.Writer
+	n    int64
+	note func(int64)
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	if n > 0 && c.note != nil {
+		c.note(c.n)
 	}
 	return n, err
 }
@@ -588,8 +629,9 @@ func fetchAll(ctx context.Context, dial Dial, address string) ([]byte, error) {
 }
 
 // fetchChunk appends up to chunkSize bytes at offset and returns how many it
-// wrote, also when it fails partway.
-func fetchChunk(ctx context.Context, dial Dial, address string, f *os.File, offset, size int64) (int64, error) {
+// wrote, also when it fails partway. note gets the bytes written so far after
+// every read.
+func fetchChunk(ctx context.Context, dial Dial, address string, f *os.File, offset, size int64, note func(int64)) (int64, error) {
 	want := min(size-offset, chunkSize)
 	resp, body, closeBody, err := open(ctx, dial, address, fmt.Sprintf("bytes=%d-%d", offset, offset+want-1))
 	if err != nil {
@@ -611,7 +653,8 @@ func fetchChunk(ctx context.Context, dial Dial, address string, f *os.File, offs
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return 0, err
 	}
-	n, err := io.Copy(f, io.LimitReader(body, want))
+	out := &counter{w: f, note: note}
+	n, err := io.Copy(out, io.LimitReader(body, want))
 	if err == nil && n < want {
 		err = io.ErrUnexpectedEOF
 	}
