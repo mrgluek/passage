@@ -318,19 +318,22 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 	return nil, errors.New("unknown relay provider")
 }
 
-// needsTrustedAuthor reports a route that carries a provider script (the
-// service-guest kind): the app would send requests the route's publisher
-// wrote, so only the trusted author's signed subscription may install it.
+// needsTrustedAuthor reports a turn-v2 route that only the trusted author's
+// signed subscription may install: any entry of a kind other than the plain
+// static and secret ones (a provider script, or a kind this version does not
+// know), and a route this version cannot read. It is an allow list: a build
+// that predates a kind must not store it from an unsigned link, because a
+// later build would run it.
 func needsTrustedAuthor(r links.Route) bool {
 	if r.Type != "turn" || r.Wire != "turn-v2" {
 		return false
 	}
 	p, err := links.Params[links.TURNV2Params](r)
 	if err != nil {
-		return false // unsupported anyway
+		return true
 	}
 	for _, e := range p.Providers {
-		if e.Kind == "service-guest" {
+		if e.Kind != "static" && e.Kind != "secret" {
 			return true
 		}
 	}
