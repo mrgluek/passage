@@ -175,7 +175,7 @@ func TestExitAnswersLostSessionWithReset(t *testing.T) {
 	c.Write([]byte("more"))
 	select {
 	case <-c.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Second): // well under the dead-path timeout: the reset is not held back by the replay window
 		t.Fatal("client was never told the exit lost its session")
 	}
 	if c.Err() != ErrReset {

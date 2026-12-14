@@ -36,7 +36,8 @@ type fakeCallService struct {
 	forgetAll   bool   // session step rejects every known guest
 	ttl         int
 	onlyOneURLs bool
-	turnURL     string // overrides the relay list
+	turnURL     string   // overrides the relay list
+	urls        []string // overrides the relay list with several entries
 	turnUser    string
 	turnCred    string
 }
@@ -68,36 +69,36 @@ func (f *fakeCallService) handle(w http.ResponseWriter, r *http.Request) {
 		f.registered++
 		token := "TOKSENTINEL" + string(rune('A'+f.registered))
 		f.validGuest[token] = true
-		reply(map[string]any{"results": map[string]any{"token": token, "sn": "SNSENTINEL"}})
+		reply(map[string]any{"reg": map[string]any{"id": token, "key": "SNSENTINEL"}})
 	case "/session":
 		form, _ := url.ParseQuery(string(raw))
 		f.seenDevice = form.Get("device")
 		if f.forgetAll && !f.validGuest[form.Get("a")] || !f.validGuest[form.Get("a")] {
-			reply(map[string]any{"status": map[string]any{"code": 40100}})
+			reply(map[string]any{"state": "denied"})
 			return
 		}
-		reply(map[string]any{"status": map[string]any{"code": 20000}, "response": map[string]any{"data": map[string]any{"aimsid": "AIMSENTINEL"}}})
+		reply(map[string]any{"state": "ok", "session": map[string]any{"sid": "SIDSENTINEL"}})
 	case "/calltoken":
 		var body map[string]any
 		json.Unmarshal(raw, &body)
-		if body["aimsid"] != "AIMSENTINEL" || r.Header.Get("X-Aim") != "AIMSENTINEL" {
-			reply(map[string]any{"error_code": 7})
+		if body["sid"] != "SIDSENTINEL" || r.Header.Get("X-Session") != "SIDSENTINEL" {
+			reply(map[string]any{"fault": 7})
 			return
 		}
-		reply(map[string]any{"results": map[string]any{"token": "CALLSENTINEL"}})
+		reply(map[string]any{"grant": map[string]any{"token": "CALLSENTINEL"}})
 	case "/login":
 		form, _ := url.ParseQuery(string(raw))
 		var data map[string]any
-		json.Unmarshal([]byte(form.Get("session_data")), &data)
-		if data["auth_token"] != "CALLSENTINEL" || data["device_id"] != f.seenDevice {
-			reply(map[string]any{"error_code": 7})
+		json.Unmarshal([]byte(form.Get("client_info")), &data)
+		if data["grant"] != "CALLSENTINEL" || data["device"] != f.seenDevice {
+			reply(map[string]any{"fault": 7})
 			return
 		}
-		reply(map[string]any{"session_key": "SKSENTINEL"})
+		reply(map[string]any{"channel_key": "SKSENTINEL"})
 	case "/start":
 		form, _ := url.ParseQuery(string(raw))
-		if form.Get("session_key") != "SKSENTINEL" {
-			reply(map[string]any{"error_code": 7})
+		if form.Get("channel_key") != "SKSENTINEL" {
+			reply(map[string]any{"fault": 7})
 			return
 		}
 		f.calls++
@@ -105,15 +106,18 @@ func (f *fakeCallService) handle(w http.ResponseWriter, r *http.Request) {
 		if f.onlyOneURLs {
 			urls = urls[:1]
 		}
-		ts := map[string]any{"username": "USRSENTINEL", "credential": "CRDSENTINEL", "urls": urls}
+		ts := map[string]any{"user": "USRSENTINEL", "secret": "CRDSENTINEL", "addrs": urls}
 		if f.turnURL != "" {
-			ts["urls"] = []string{f.turnURL}
-			ts["username"], ts["credential"] = f.turnUser, f.turnCred
+			ts["addrs"] = []string{f.turnURL}
+			ts["user"], ts["secret"] = f.turnUser, f.turnCred
+		}
+		if len(f.urls) > 0 {
+			ts["addrs"] = f.urls
 		}
 		if f.ttl > 0 {
-			ts["ttl"] = f.ttl
+			ts["life"] = f.ttl
 		}
-		reply(map[string]any{"turn_server": ts})
+		reply(map[string]any{"relay_info": ts})
 	default:
 		http.NotFound(w, r)
 	}
@@ -132,17 +136,17 @@ func (f *fakeCallService) cfg() map[string]string {
 	return map[string]string{
 		"base": f.srv.URL, "ua": "TestAgent/1", "origin": "https://app.example.org",
 		"reg1": mustJSON(t, map[string]any{"url": "{base}/reg", "kind": "json", "body": map[string]any{"reqId": "{uuid}", "params": map[string]any{"name": "Guest"}},
-			"take": map[string]string{"g_token": "results.token", "g_sn": "results.sn"}}),
+			"take": map[string]string{"g_token": "reg.id", "g_sn": "reg.key"}}),
 		"call1": mustJSON(t, map[string]any{"url": "{base}/session", "kind": "form", "auth": true, "body": map[string]any{"a": "{g_token}", "device": "{device}", "ts": "{now}"},
-			"check": []map[string]any{{"path": "status.code", "eq": "20000"}}, "take": map[string]string{"aimsid": "response.data.aimsid"}}),
-		"call2": mustJSON(t, map[string]any{"url": "{base}/calltoken", "kind": "json", "body": map[string]any{"aimsid": "{aimsid}"}, "header": map[string]string{"X-Aim": "{aimsid}"},
-			"check": []map[string]any{{"path": "error_code", "eq": "0"}}, "take": map[string]string{"calltoken": "results.token"}}),
+			"check": []map[string]any{{"path": "state", "eq": "ok"}}, "take": map[string]string{"sid": "session.sid"}}),
+		"call2": mustJSON(t, map[string]any{"url": "{base}/calltoken", "kind": "json", "body": map[string]any{"sid": "{sid}"}, "header": map[string]string{"X-Session": "{sid}"},
+			"check": []map[string]any{{"path": "fault", "eq": "0"}}, "take": map[string]string{"calltoken": "grant.token"}}),
 		"call3": mustJSON(t, map[string]any{"url": "{base}/login", "kind": "form", "body": map[string]any{"method": "login",
-			"session_data": map[string]any{"version": 3, "device_id": "{device}", "auth_token": "{calltoken}"}},
-			"check": []map[string]any{{"path": "error_code", "eq": "0"}}, "take": map[string]string{"skey": "session_key"}}),
-		"call4": mustJSON(t, map[string]any{"url": "{base}/start", "kind": "form", "body": map[string]any{"session_key": "{skey}", "id": "{uuid}", "video": false},
-			"check": []map[string]any{{"path": "error_code", "eq": "0"}},
-			"take":  map[string]string{"turn_user": "turn_server.username", "turn_cred": "turn_server.credential", "turn_urls": "turn_server.urls", "turn_ttl": "turn_server.ttl"}}),
+			"client_info": map[string]any{"device": "{device}", "grant": "{calltoken}"}},
+			"check": []map[string]any{{"path": "fault", "eq": "0"}}, "take": map[string]string{"skey": "channel_key"}}),
+		"call4": mustJSON(t, map[string]any{"url": "{base}/start", "kind": "form", "body": map[string]any{"channel_key": "{skey}", "id": "{uuid}", "video": false},
+			"check": []map[string]any{{"path": "fault", "eq": "0"}},
+			"take":  map[string]string{"turn_user": "relay_info.user", "turn_cred": "relay_info.secret", "turn_urls": "relay_info.addrs", "turn_ttl": "relay_info.life"}}),
 	}
 }
 
@@ -181,8 +185,8 @@ func TestGuestFlowReusesTheGuestAndPaces(t *testing.T) {
 	if c.Username != "USRSENTINEL" || c.Credential != "CRDSENTINEL" || !c.Expires.IsZero() {
 		t.Fatalf("credentials %+v", []string{c.Username})
 	}
-	if want := []string{"turn:192.0.2.10:3478", "turn:192.0.2.11:3478"}; !slices.Equal(c.Relays, want) {
-		t.Fatalf("relays %v, want %v (stripped, default port, no duplicates)", c.Relays, want)
+	if want := []string{"turn:192.0.2.10:3478?transport=udp", "turns:192.0.2.10:3478?transport=tcp", "turn:192.0.2.11:3478"}; !slices.Equal(c.Relays, want) {
+		t.Fatalf("relays %v, want %v (offered scheme and transport kept, default port, no duplicates)", c.Relays, want)
 	}
 	if want := []string{"/reg", "/session", "/calltoken", "/login", "/start"}; !slices.Equal(f.order, want) {
 		t.Fatalf("request order %v", f.order)
@@ -251,10 +255,10 @@ func TestGuestRegistersAgainOnlyAfterAnAuthRejectionAndHours(t *testing.T) {
 			f.mu.Lock()
 			f.registered++
 			f.mu.Unlock()
-			io.WriteString(w, `{"results":{"token":"BADSENTINEL","sn":"x"}}`)
+			io.WriteString(w, `{"reg":{"id":"BADSENTINEL","key":"x"}}`)
 			return
 		}
-		io.WriteString(w, `{"status":{"code":40100}}`)
+		io.WriteString(w, `{"state":"denied"}`)
 	})
 	clock.Advance(guestReregisterFloor + time.Hour)
 	before := f.registered
@@ -413,7 +417,7 @@ func TestGuestErrorsNeverHoldDetail(t *testing.T) {
 	f.refuseAt = "/login"
 	_, err := g.Fetch(context.Background())
 	host := strings.TrimPrefix(f.srv.URL, "https://")
-	for _, bad := range []string{host, "SENTINEL", "https://", "login", "turn_server"} {
+	for _, bad := range []string{host, "SENTINEL", "https://", "login", "relay_info"} {
 		if strings.Contains(err.Error(), bad) {
 			t.Fatalf("error %q holds %q", err, bad)
 		}

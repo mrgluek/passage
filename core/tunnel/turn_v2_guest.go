@@ -39,6 +39,8 @@ import (
 // for {name} placeholders. Built-in placeholders: {uuid} (new each time),
 // {now} (Unix seconds) and {device} (a random identifier kept with the guest).
 // "ua", "origin" and "referer" set those headers on every request;
+// "relay_transport" ("auto", the default, "udp", "tcp" or "turns") keeps the
+// scheme and transport the service offered, or forces one;
 // "refuse_words" adds comma-separated words that mark a refusal.
 //
 // A step is {"method","url","kind":"json"|"form","body","header","take","check"}:
@@ -156,6 +158,11 @@ func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider,
 					g.refuseWords = append(g.refuseWords, w)
 				}
 			}
+		case k == "relay_transport":
+			if v != "auto" && v != "udp" && v != "tcp" && v != "turns" {
+				return nil, bad
+			}
+			g.cfg[k] = v
 		default:
 			g.cfg[k] = v
 		}
@@ -165,6 +172,10 @@ func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider,
 }
 
 func (g *guestProvider) Kind() string { return "service-guest" }
+
+// PublicRelaysOnly makes the allocations dial public addresses only, checked
+// at connect time: the relay addresses come from a third party.
+func (g *guestProvider) PublicRelaysOnly() bool { return !g.allowHTTP }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
@@ -559,21 +570,8 @@ func (r *guestRun) credentials(now time.Time) (Credentials, error) {
 	}
 	seen := map[string]bool{}
 	for _, raw := range urls {
-		addr := strings.TrimSpace(strings.SplitN(raw, "?", 2)[0])
-		for _, prefix := range []string{"turns:", "turn:"} {
-			if strings.HasPrefix(strings.ToLower(addr), prefix) {
-				addr = strings.TrimPrefix(addr[len(prefix):], "//")
-				break
-			}
-		}
-		if addr == "" {
-			continue
-		}
-		if _, _, err := net.SplitHostPort(addr); err != nil {
-			addr = net.JoinHostPort(strings.Trim(addr, "[]"), "3478")
-		}
-		relay := "turn:" + addr
-		if _, err := links.TURNURL(relay); err != nil || seen[relay] {
+		relay := guestRelay(raw, r.g.cfg["relay_transport"])
+		if relay == "" || seen[relay] {
 			continue
 		}
 		seen[relay] = true
@@ -589,6 +587,69 @@ func (r *guestRun) credentials(now time.Time) (Credentials, error) {
 		c.Expires = now.Add(time.Duration(ttl) * time.Second)
 	}
 	return c, nil
+}
+
+// guestRelay builds one relay URI from what the service offered. It keeps the
+// offered scheme and transport when links.TURNURL accepts them; a value that
+// does not parse falls back to plain UDP on the same host. mode is the
+// "relay_transport" setting: "" or "auto" keeps the offer, "udp", "tcp" and
+// "turns" force that transport. It returns "" for an unusable entry.
+func guestRelay(raw, mode string) string {
+	raw = strings.TrimSpace(raw)
+	if i := strings.IndexByte(raw, ':'); i > 0 {
+		switch strings.ToLower(raw[:i]) {
+		case "turn", "turns":
+			raw = strings.ToLower(raw[:i]) + raw[i:]
+		}
+	}
+	scheme, query := "turn", ""
+	addr, q, _ := strings.Cut(raw, "?")
+	for _, prefix := range []string{"turns:", "turn:"} {
+		if strings.HasPrefix(addr, prefix) {
+			scheme, addr = strings.TrimSuffix(prefix, ":"), strings.TrimPrefix(addr[len(prefix):], "//")
+			break
+		}
+	}
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		port := "3478"
+		if scheme == "turns" {
+			port = "443"
+		}
+		addr = net.JoinHostPort(strings.Trim(addr, "[]"), port)
+	}
+	offered := scheme + ":" + addr
+	if q != "" {
+		offered += "?" + q
+	}
+	if _, err := links.TURNURL(offered); err == nil {
+		query = q
+	} else {
+		scheme, query = "turn", ""
+	}
+	host, port, _ := net.SplitHostPort(addr)
+	switch mode {
+	case "udp":
+		scheme, query = "turn", ""
+	case "tcp":
+		scheme, query = "turn", "transport=tcp"
+	case "turns":
+		if scheme != "turns" {
+			port = "443"
+		}
+		scheme, query = "turns", ""
+	}
+	relay := scheme + ":" + net.JoinHostPort(host, port)
+	if query != "" {
+		relay += "?" + query
+	}
+	if _, err := links.TURNURL(relay); err != nil {
+		return ""
+	}
+	return relay
 }
 
 func newUUID() (string, error) {

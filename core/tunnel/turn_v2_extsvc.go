@@ -166,6 +166,7 @@ func (p *extProvider) Fetch(ctx context.Context) (Credentials, error) {
 	}
 	p.flows = append(p.flows, now)
 	c, until, err := p.flow(ctx)
+	now = p.now() // the paced flow took a while: everything below counts from its end
 	if err != nil {
 		if class, _ := providerClassOf(err); class == classRefused {
 			p.refusals++
@@ -177,7 +178,7 @@ func (p *extProvider) Fetch(ctx context.Context) (Credentials, error) {
 	p.refusals, p.refusedTil = 0, time.Time{}
 	p.invalid.Store(false) // a rejection that came while this flow ran was of the older credentials
 	p.cached, p.until = &c, until
-	p.life = until.Sub(now)
+	p.life = min(until.Sub(now), extMaxLife)
 	p.save()
 	return c, nil
 }
@@ -516,9 +517,7 @@ func (p *extProvider) credentials(ctx context.Context, iq *xmlIQ) (Credentials, 
 		if (s.Type != "turn" && s.Type != "turns") || s.Username == "" || s.Password == "" || len(s.Username) > 255 || len(s.Password) > 255 {
 			continue
 		}
-		if c.Username == "" {
-			c.Username, c.Credential = s.Username, s.Password
-		} else if s.Username != c.Username || s.Password != c.Credential {
+		if c.Username != "" && (s.Username != c.Username || s.Password != c.Credential) {
 			continue
 		}
 		port, err := strconv.Atoi(s.Port)
@@ -541,6 +540,7 @@ func (p *extProvider) credentials(ctx context.Context, iq *xmlIQ) (Credentials, 
 			continue
 		}
 		seen[uri] = true
+		c.Username, c.Credential = s.Username, s.Password // from the first entry that passed every check
 		all = append(all, relay{uri, kind})
 		if t := parseExpires(s.Expires, now); !t.IsZero() && (expires.IsZero() || t.Before(expires)) {
 			expires = t

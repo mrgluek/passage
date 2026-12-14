@@ -332,7 +332,13 @@ func TestTURNV2CredentialRefreshKeepsTheSession(t *testing.T) {
 	v := env.client.turnV2
 	v.entries[0].creds.now = clock.Now
 	real := v.entries[0].creds.p
-	counted := &countingProvider{kind: "secret", result: func(int64) (Credentials, error) { return real.Fetch(context.Background()) }}
+	counted := &countingProvider{kind: "secret", result: func(n int64) (Credentials, error) {
+		c, err := real.Fetch(context.Background())
+		if n > 1 { // new credentials, as a real refresh brings: unchanged ones do not rotate the paths
+			c.Username, c.Credential = turnSecretCredentials(turnTestSecret, time.Now().Add(2*time.Hour))
+		}
+		return c, err
+	}}
 	v.entries[0].creds.p = counted
 	v.ageEvery = 30 * time.Millisecond
 
@@ -701,7 +707,7 @@ func TestTURNV2NothingSecretInLogsStatusReportsOrErrors(t *testing.T) {
 	guest, _ := json.Marshal(prov.guest)
 	var rec guestRecord
 	json.Unmarshal(guest, &rec)
-	secrets := []string{user, pass, "TOKSENTINEL", "SNSENTINEL", "AIMSENTINEL", "CALLSENTINEL", "SKSENTINEL", rec.Device,
+	secrets := []string{user, pass, "TOKSENTINEL", "SNSENTINEL", "SIDSENTINEL", "CALLSENTINEL", "SKSENTINEL", rec.Device,
 		strings.TrimPrefix(f.srv.URL, "https://"), env.relay, "turn.example.com"}
 	for _, s := range seen {
 		for _, secret := range secrets {

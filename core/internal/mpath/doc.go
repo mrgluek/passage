@@ -60,8 +60,7 @@ type Path interface {
 }
 
 // Rater is an optional interface of a Path: the pacing rate, in bytes per
-// second, that the provider of this path allows (200000 for the shared call
-// service relays, about 1.9 MB/s for an own coturn allocation).
+// second, that the provider of this path allows.
 type Rater interface{ Rate() int }
 
 var (

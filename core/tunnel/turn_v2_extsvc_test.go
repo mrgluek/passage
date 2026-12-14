@@ -22,8 +22,8 @@ import (
 	links "github.com/mrgluek/passage-link/link"
 )
 
-// fakeConference stands in for a conference server: a /config.js in the
-// docker-jitsi style and an XMPP websocket that answers the guest flow.
+// fakeConference stands in for a conference server: a /config.js and
+// an XMPP websocket that answers the guest flow.
 type fakeConference struct {
 	t   *testing.T
 	srv *httptest.Server

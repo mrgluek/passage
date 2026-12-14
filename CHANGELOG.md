@@ -18,10 +18,11 @@
   new route settings (such as `direct`) are picked up even when the revision
   number did not change.
 - A new relay route type, `turn-v2`, that older versions skip. It exists only
-  when a subscription carries it, is tried last, and shows one line per route
-  in the status data of reports (`paths`, `relay_paths`). Routes that run a
-  provider script are installed only from the trusted author's signed
-  subscription, and a route from a later version is skipped, never fatal.
+  when a subscription or a link carries it, is tried last, and shows one line
+  per route in the status data of reports (`paths`, `relay_paths`). A route
+  whose providers are all `static` or `secret` installs from any link or
+  subscription; one with any other provider is installed only when signed by
+  the trusted author. A route from a later version is skipped, never fatal.
   A route can list several providers; the route spreads its stream over up to
   20 relay paths (8 by default), each paced to its provider's rate, keeps
   working when a provider or a path fails, and reuses idle paths between
