@@ -11,14 +11,14 @@ func TestWireRoundTripAndTamper(t *testing.T) {
 	mac := newMac(bytes.Repeat([]byte{5}, 32), "c2s", id)
 	for _, typ := range []byte{typeHello, typeData} {
 		in := packet{typ: typ, flags: flagFin | flagPing, session: id, pseq: 7, seq: 11, cum: 5, wnd: 512, echo: 3,
-			sack: []rng{{6, 8}, {10, 11}}, pathID: [8]byte{1, 2, 3}, unix: 1700000000, payload: []byte("payload")}
+			sack: []rng{{6, 8}, {10, 11}}, pathID: [8]byte{1, 2, 3}, unix: 1700000000, rate: 123456, payload: []byte("payload")}
 		if typ == typeData {
-			in.pathID, in.unix = [8]byte{}, 0
+			in.pathID, in.unix, in.rate = [8]byte{}, 0, 0
 		}
 		b := in.marshal(nil, mac)
 		out, ok := parse(b, mac)
 		if !ok || out.typ != in.typ || out.seq != 11 || out.cum != 5 || len(out.sack) != 2 || out.sack[1] != (rng{10, 11}) ||
-			string(out.payload) != "payload" || out.pathID != in.pathID || out.unix != in.unix || out.flags != in.flags {
+			string(out.payload) != "payload" || out.pathID != in.pathID || out.unix != in.unix || out.rate != in.rate || out.flags != in.flags {
 			t.Fatalf("round trip failed: %+v ok=%v", out, ok)
 		}
 		for i := range b {

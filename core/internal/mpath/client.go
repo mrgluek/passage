@@ -1,6 +1,7 @@
 package mpath
 
 import (
+	"context"
 	crand "crypto/rand"
 	"errors"
 	"time"
@@ -12,19 +13,23 @@ import (
 // (the session id stays the same, so the exit takes the new paths into the
 // same session: that is the rejoin).
 func Dial(cfg Config) (*Conn, error) {
-	if len(cfg.Key) != 32 || cfg.Dial == nil {
+	if len(cfg.Key) != 32 || cfg.Dial == nil && cfg.DialContext == nil {
 		return nil, errors.New("mpath: key and Dial are required")
 	}
 	id := cfg.Session
 	if id == ([16]byte{}) {
 		crand.Read(id[:])
 	}
-	first, err := cfg.Dial()
+	dial := cfg.DialContext
+	if dial == nil {
+		dial = func(context.Context) (Path, error) { return cfg.Dial() }
+	}
+	first, err := dial(context.Background())
 	if err != nil {
 		return nil, err
 	}
 	c := newConn(cfg, id, true)
-	c.dialFn = cfg.Dial
+	c.dialFn = dial
 	if _, err := c.AddPath(first, 0); err != nil {
 		return nil, err
 	}
@@ -61,7 +66,22 @@ func (c *Conn) manage() {
 		if !need {
 			continue
 		}
-		p, err := c.dialFn()
+		c.mu.Lock()
+		penalty := time.Duration(0)
+		if c.unconfDeaths > 0 {
+			// Paths that die without ever being answered: the exit may have
+			// lost the session. Slow down instead of burning allocations.
+			penalty = min(time.Second<<min(c.unconfDeaths-1, 5), 30*time.Second)
+		}
+		c.mu.Unlock()
+		if penalty > 0 {
+			select {
+			case <-time.After(penalty):
+			case <-c.done:
+				return
+			}
+		}
+		p, err := c.dialFn(c.ctx)
 		if err != nil {
 			backoff = min(max(backoff*2, 500*time.Millisecond), 8*time.Second)
 			select {

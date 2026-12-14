@@ -1,7 +1,5 @@
 package mpath
 
-import "slices"
-
 type rpkt struct {
 	payload []byte
 	fin     bool
@@ -22,6 +20,7 @@ type reorder struct {
 	next uint32
 	max  int
 	buf  map[uint32]rpkt
+	high uint32 // highest held seq
 }
 
 func newReorder(max int) *reorder { return &reorder{max: max, buf: map[uint32]rpkt{}} }
@@ -37,6 +36,9 @@ func (r *reorder) insert(seq uint32, p rpkt) insertResult {
 		return insertDup
 	}
 	r.buf[seq] = p
+	if seq > r.high {
+		r.high = seq
+	}
 	return insertOK
 }
 
@@ -58,13 +60,13 @@ func (r *reorder) ranges(n int) []rng {
 	if len(r.buf) == 0 {
 		return nil
 	}
-	keys := make([]uint32, 0, len(r.buf))
-	for k := range r.buf {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
 	var out []rng
-	for _, k := range keys {
+	seen := 0
+	for k := r.next; seen < len(r.buf) && k <= r.high; k++ {
+		if _, ok := r.buf[k]; !ok {
+			continue
+		}
+		seen++
 		if m := len(out); m > 0 && out[m-1].end == k {
 			out[m-1].end++
 			continue

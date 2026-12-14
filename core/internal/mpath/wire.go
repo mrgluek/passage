@@ -11,14 +11,15 @@ const (
 	typeHello byte = 3
 	typeData  byte = 4
 
-	flagFin   byte = 1
-	flagPing  byte = 2
-	flagReset byte = 4
+	flagFin    byte = 1
+	flagPing   byte = 2
+	flagReset  byte = 4
+	flagRejoin byte = 8 // hello of a client that has already heard from the exit
 
 	noSeq     uint32 = 0xffffffff
 	fixedLen         = 39
 	tagLen           = 16
-	helloLen         = 16
+	helloLen         = 20
 	maxRanges        = 8
 )
 
@@ -33,6 +34,7 @@ type packet struct {
 	sack       []rng
 	pathID     [8]byte
 	unix       int64
+	rate       uint32 // announced pacing rate of this path (hello)
 	payload    []byte
 }
 
@@ -61,6 +63,7 @@ func (p *packet) marshal(dst []byte, mac hash.Hash) []byte {
 	if p.typ == typeHello {
 		dst = append(dst, p.pathID[:]...)
 		dst = binary.BigEndian.AppendUint64(dst, uint64(p.unix))
+		dst = binary.BigEndian.AppendUint32(dst, p.rate)
 	}
 	dst = append(dst, p.payload...)
 	mac.Reset()
@@ -115,6 +118,7 @@ func parse(b []byte, mac hash.Hash) (packet, bool) {
 		}
 		copy(p.pathID[:], rest[:8])
 		p.unix = int64(binary.BigEndian.Uint64(rest[8:]))
+		p.rate = binary.BigEndian.Uint32(rest[16:])
 		rest = rest[helloLen:]
 	}
 	if len(rest) > maxPayload || p.pseq == 0 {

@@ -1,9 +1,11 @@
 package mpath
 
 import (
+	"context"
 	"crypto/hmac"
 	crand "crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"hash"
 	"io"
 	"net"
@@ -24,7 +26,7 @@ type path struct {
 	pacer    pacer
 
 	nextPseq uint32
-	ring     [512]struct {
+	ring     [2048]struct {
 		pseq uint32
 		t    time.Time
 	}
@@ -99,6 +101,9 @@ func (p *path) sample(rtt time.Duration) {
 // effRate lowers the pacing rate of a lossy path a little: sending more
 // into a shaper only feeds the shaper.
 func (p *path) effRate() float64 { return p.baseRate * (1 - min(0.5, 2*p.loss)) }
+
+// applyRate paces the path at its loss-adjusted rate.
+func (p *path) applyRate() { p.pacer.rate = p.effRate() }
 
 type txPkt struct {
 	seq     uint32
@@ -181,7 +186,8 @@ type Conn struct {
 
 	created      time.Time
 	heard        bool
-	noPathSince  time.Time
+	lastHeard    time.Time
+	unconfDeaths int
 	backlogSince time.Time
 	err          error
 	rdl, wdl     time.Time
@@ -190,6 +196,7 @@ type Conn struct {
 	rtxN  int64
 
 	capPacer *pacer
+	ingress  *dropper
 	global   *sharedPacer
 
 	wake     chan struct{}
@@ -198,7 +205,9 @@ type Conn struct {
 	done     chan struct{}
 	mgr      chan struct{}
 	onClose  func()
-	dialFn   func() (Path, error)
+	dialFn   func(ctx context.Context) (Path, error)
+	ctx      context.Context
+	cancel   context.CancelFunc
 }
 
 func newConn(cfg Config, id [16]byte, client bool) *Conn {
@@ -213,10 +222,11 @@ func newConn(cfg Config, id [16]byte, client bool) *Conn {
 		rxMac:   hmac.New(sha256.New, deriveKey(cfg.Key, rx, id)),
 		rcv:     newReorder(cfg.RecvWindow),
 		peerWnd: uint32(cfg.RecvWindow),
-		created: time.Now(),
-		wake:    make(chan struct{}, 1), readSig: make(chan struct{}, 1), writeSig: make(chan struct{}, 1),
+		created: time.Now(), lastHeard: time.Now(),
+		wake: make(chan struct{}, 1), readSig: make(chan struct{}, 1), writeSig: make(chan struct{}, 1),
 		done: make(chan struct{}), mgr: make(chan struct{}, 1),
 	}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
 	return c
 }
 
@@ -248,6 +258,7 @@ func (c *Conn) failLocked(err error) {
 	}
 	c.err = err
 	close(c.done)
+	c.cancel()
 	for _, p := range append([]*path(nil), c.paths...) {
 		c.closePathLocked(p)
 	}
@@ -270,6 +281,9 @@ func (c *Conn) closePathLocked(p *path) {
 		return
 	}
 	p.dead = true
+	if c.client && !p.confirmed {
+		c.unconfDeaths++
+	}
 	for _, t := range c.infl {
 		if t.p == p && !t.acked && !t.lost {
 			t.lost = true
@@ -321,12 +335,14 @@ func (c *Conn) AddPath(pio Path, rate int) (int, error) {
 		pio.Close()
 		return 0, err
 	}
+	if r, ok := pio.(Rater); ok && rate <= 0 {
+		rate = r.Rate()
+	}
 	p := c.attach(&path{io: pio, lastRecv: now}, rate)
 	c.nextID++
 	p.id = c.nextID
 	rand8(p.pathID[:])
 	c.paths = append(c.paths, p)
-	c.noPathSince = time.Time{}
 	c.mu.Unlock()
 	go c.readLoop(p)
 	c.kick()
@@ -438,6 +454,10 @@ func (c *Conn) Read(b []byte) (int, error) {
 	}
 	for {
 		c.mu.Lock()
+		if c.closing {
+			c.mu.Unlock()
+			return 0, ErrClosed
+		}
 		if c.readBytes > 0 {
 			n := 0
 			for n < len(b) && len(c.readQ) > 0 {
@@ -516,6 +536,8 @@ func (c *Conn) Close() error {
 		c.closeAt = time.Now().Add(10 * time.Second)
 	}
 	c.mu.Unlock()
+	signal(c.readSig)
+	signal(c.writeSig)
 	c.kick()
 	return nil
 }
@@ -553,12 +575,17 @@ func (c *Conn) receive(p *path, b []byte) {
 	if !ok || pk.session != c.id || !p.win.accept(pk.pseq) {
 		return
 	}
+	if c.ingress != nil && !c.ingress.allow(len(b), now) {
+		return
+	}
 	c.heard = true
+	c.lastHeard = now
 	p.lastRecv = now
 	p.waitSince = time.Time{}
 	if !p.confirmed {
 		p.confirmed = true
 	}
+	c.unconfDeaths = 0
 	if pk.flags&flagReset != 0 {
 		c.failLocked(ErrReset)
 		return
@@ -570,12 +597,9 @@ func (c *Conn) receive(p *path, b []byte) {
 			p.sample(now.Sub(e.t))
 		}
 	}
-	c.peerWnd = pk.wnd
+	c.peerWnd = min(pk.wnd, 1<<24)
 	c.onAck(pk, now)
 	if pk.seq != noSeq && !c.peerFin {
-		if len(pk.payload) > c.cfg.Chunk+64 {
-			return
-		}
 		res := c.rcv.insert(pk.seq, rpkt{payload: append([]byte(nil), pk.payload...), fin: pk.flags&flagFin != 0})
 		c.unackedRcv++
 		c.ackPath = p
@@ -626,6 +650,7 @@ func (c *Conn) onAck(pk packet, now time.Time) {
 		if t.retx == 0 {
 			p.acked++
 			p.loss *= 0.98
+			p.applyRate()
 			p.highAcked = max(p.highAcked, t.pseq)
 		}
 		t.payload = nil
@@ -724,6 +749,10 @@ func (c *Conn) build(p *path, t *txPkt, flags byte, now time.Time) []byte {
 		pk.typ = typeHello
 		pk.pathID = p.pathID
 		pk.unix = now.Unix()
+		pk.rate = uint32(p.baseRate)
+		if c.heard {
+			pk.flags |= flagRejoin
+		}
 	}
 	p.ring[pk.pseq%uint32(len(p.ring))] = struct {
 		pseq uint32
@@ -737,16 +766,18 @@ func (c *Conn) build(p *path, t *txPkt, flags byte, now time.Time) []byte {
 	}
 	c.ackPending, c.unackedRcv = false, 0
 	c.lastAck = now
-	return pk.marshal(make([]byte, 0, fixedLen+len(pk.sack)*8+helloLen+len(pk.payload)+tagLen), c.txMac)
-}
-
-func (c *Conn) transmit(p *path, t *txPkt, now time.Time, out *[]outPkt) {
-	b := c.build(p, t, 0, now)
+	b := pk.marshal(make([]byte, 0, fixedLen+len(pk.sack)*8+helloLen+len(pk.payload)+tagLen), c.txMac)
+	// Every packet, acks and pings included, counts against the pacers.
 	p.pacer.take(len(b), now)
 	if c.capPacer != nil {
 		c.capPacer.take(len(b), now)
 	}
 	c.global.take(len(b), now)
+	return b
+}
+
+func (c *Conn) transmit(p *path, t *txPkt, now time.Time, out *[]outPkt) {
+	b := c.build(p, t, 0, now)
 	p.sent++
 	p.inflight++
 	c.stats.Sent++
@@ -769,6 +800,7 @@ func (c *Conn) detectLoss(now time.Time) (next time.Time) {
 			p.inflight--
 			p.lost++
 			p.loss = p.loss*0.98 + 0.02
+			p.applyRate()
 			continue
 		}
 		if at := t.sentAt.Add(rto); next.IsZero() || at.Before(next) {
@@ -804,18 +836,17 @@ func (c *Conn) step(now time.Time) (out []outPkt, next time.Time) {
 			upd(p.waitSince.Add(c.cfg.DeadAfter + time.Millisecond))
 		}
 	}
-	if len(c.paths) == 0 {
-		if c.noPathSince.IsZero() {
-			c.noPathSince = now
-		}
-		if now.Sub(c.noPathSince) > c.cfg.Grace {
+	// Grace counts silence from the peer, not the number of paths: a client
+	// whose exit lost the session keeps getting fresh, unanswered paths.
+	if now.Sub(c.lastHeard) > c.cfg.Grace {
+		if c.client && !c.heard {
+			c.failLocked(ErrHandshake)
+		} else {
 			c.failLocked(ErrNoPaths)
-			return
 		}
-		upd(c.noPathSince.Add(c.cfg.Grace + time.Millisecond))
-	} else {
-		c.noPathSince = time.Time{}
+		return
 	}
+	upd(c.lastHeard.Add(c.cfg.Grace + time.Millisecond))
 	if c.client && !c.heard {
 		if now.Sub(c.created) > c.cfg.Handshake {
 			c.failLocked(ErrHandshake)
@@ -865,6 +896,10 @@ func (c *Conn) step(now time.Time) (out []outPkt, next time.Time) {
 			break
 		}
 		if len(c.infl) >= min(c.windowTarget(), int(c.peerWnd)) || c.nextSeq == noSeq-1 {
+			if c.nextSeq == noSeq-1 {
+				c.failLocked(errSeqSpace)
+				return
+			}
 			break
 		}
 		p, at := c.pick(now, nil, true)
@@ -967,3 +1002,5 @@ func (c *Conn) busyLocked(now time.Time) bool {
 }
 
 func rand8(b []byte) { crand.Read(b) }
+
+var errSeqSpace = errors.New("mpath: sequence space exhausted")

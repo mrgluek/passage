@@ -106,7 +106,9 @@ func TestServerSpentNonceStaysSpent(t *testing.T) {
 func TestServerEgressStaysPerPathPaced(t *testing.T) {
 	// Downstream over a 2-address session never exceeds the per-path rate.
 	n := newTestNet(t, ServerConfig{Config: Config{Rate: 100000}})
-	c, s := n.client(n.cfg(2))
+	cfg := n.cfg(2)
+	cfg.Rate = 100000
+	c, s := n.client(cfg)
 	readN(t, s, 2, 5*time.Second)
 	c.Write(pattern(600<<10, 12)) // a backlog makes the client open its second path
 	readN(t, s, 600<<10, 20*time.Second)
@@ -129,5 +131,158 @@ func TestServerEgressStaysPerPathPaced(t *testing.T) {
 	t.Logf("downstream %.0f KB/s over %d exit paths at 100 KB/s each", rate/1000, len(s.Stats().Paths))
 	if rate > 2*100000*1.15 {
 		t.Errorf("downstream %.0f B/s exceeds 2 paths x 100 KB/s", rate)
+	}
+}
+
+// helloWith builds a hello with an announced rate and flags.
+func helloWith(key []byte, id [16]byte, pathID [8]byte, unix int64, rate uint32, flags byte) []byte {
+	pk := packet{typ: typeHello, flags: flags, session: id, pseq: 1, seq: noSeq, wnd: 512, pathID: pathID, unix: unix, rate: rate}
+	return pk.marshal(nil, newMac(key, "c2s", id))
+}
+
+func TestServerPrunesSpentIDsBeforeCap(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	n.srv.mu.Lock()
+	for i := 0; i < maxUsed; i++ {
+		var id [16]byte
+		id[0], id[1] = byte(i), byte(i>>8)
+		id[15] = 0xee
+		n.srv.used[id] = time.Now().Add(-time.Minute)
+	}
+	n.srv.mu.Unlock()
+	p := newProbe("a")
+	n.srv.Input(hello(n.key, [16]byte{42}, [8]byte{1}, time.Now().Unix(), 1, 0, []byte("x")), p.addr, p.send)
+	if n.srv.Sessions() != 1 {
+		t.Fatal("a full table of expired ids locks out new sessions")
+	}
+	n.srv.mu.Lock()
+	left := len(n.srv.used)
+	n.srv.mu.Unlock()
+	if left > 1 {
+		t.Fatalf("%d expired ids kept", left)
+	}
+}
+
+func TestExitAnswersLostSessionWithReset(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	cfg := n.cfg(2)
+	c, s := n.client(cfg)
+	readN(t, s, 2, 5*time.Second)
+	s.Write([]byte("x"))
+	readN(t, c, 1, 5*time.Second)
+	s.fail(ErrClosed) // the exit forgets the session
+	time.Sleep(50 * time.Millisecond)
+	c.Write([]byte("more"))
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("client was never told the exit lost its session")
+	}
+	if c.Err() != ErrReset {
+		t.Fatalf("client error %v, want reset", c.Err())
+	}
+}
+
+func TestRejoinHelloNeverCreatesSession(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	id := [16]byte{5}
+	p := newProbe("a")
+	n.srv.Input(helloWith(n.key, id, [8]byte{1}, time.Now().Unix(), 100000, flagRejoin), p.addr, p.send)
+	if n.srv.Sessions() != 0 {
+		t.Fatal("a rejoin hello created a session")
+	}
+	select {
+	case b := <-p.got:
+		pk, ok := parse(b, newMac(n.key, "s2c", id))
+		if !ok || pk.flags&flagReset == 0 {
+			t.Fatalf("answer is not an authentic reset: %v", ok)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no reset for an unknown session")
+	}
+	// Garbage gets no answer.
+	q := newProbe("b")
+	n.srv.Input(helloWith(bytes.Repeat([]byte{1}, 32), id, [8]byte{1}, time.Now().Unix(), 1, flagRejoin), q.addr, q.send)
+	select {
+	case <-q.got:
+		t.Fatal("unauthentic packet was answered")
+	default:
+	}
+}
+
+func TestSpoofedGarbageDoesNotBurnIngressCap(t *testing.T) {
+	n := newTestNet(t, ServerConfig{SessionRate: 20000})
+	id := [16]byte{6}
+	a := newProbe("a")
+	n.srv.Input(hello(n.key, id, [8]byte{1}, time.Now().Unix(), 1, 0, []byte("first")), a.addr, a.send)
+	s, _ := n.srv.Accept()
+	readN(t, s, 5, 5*time.Second)
+	junk := make([]byte, 1100)
+	junk[0] = typeData
+	copy(junk[2:], id[:])
+	for i := 0; i < 200; i++ {
+		n.srv.Input(junk, a.addr, a.send)
+	}
+	time.Sleep(200 * time.Millisecond)
+	d := packet{typ: typeData, session: id, pseq: 2, seq: 1, wnd: 512, payload: []byte("real")}
+	n.srv.Input(d.marshal(nil, newMac(n.key, "c2s", id)), a.addr, a.send)
+	if got := readN(t, s, 4, 3*time.Second); string(got) != "real" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestExitHonoursAnnouncedRateWithinCaps(t *testing.T) {
+	n := newTestNet(t, ServerConfig{MaxPathRate: 500000})
+	rateOf := func(id byte, announced uint32) float64 {
+		p := newProbe("r" + string(rune('a'+id)))
+		sid := [16]byte{id}
+		n.srv.Input(helloWith(n.key, sid, [8]byte{1}, time.Now().Unix(), announced, 0), p.addr, p.send)
+		s, _ := n.srv.Accept()
+		return s.Stats().Paths[0].Rate
+	}
+	if r := rateOf(1, 50000); r != 50000 {
+		t.Errorf("announced 50000, exit paces %.0f", r)
+	}
+	if r := rateOf(2, 100<<20); r != 500000 {
+		t.Errorf("announced 100 MB/s, exit paces %.0f, want the cap 500000", r)
+	}
+	if r := rateOf(3, 0); r != defaultRate {
+		t.Errorf("no rate announced, exit paces %.0f", r)
+	}
+	if r := rateOf(4, 10); r != minPathRate {
+		t.Errorf("tiny rate gives %.0f", r)
+	}
+}
+
+func TestReplayedHelloCannotReopenClosedPath(t *testing.T) {
+	n := newTestNet(t, ServerConfig{MaxPathsPerSession: 3})
+	id := [16]byte{8}
+	a := newProbe("a")
+	h := helloWith(n.key, id, [8]byte{1}, time.Now().Unix(), 100000, 0)
+	n.srv.Input(h, a.addr, a.send)
+	s, _ := n.srv.Accept()
+	s.DropPath(s.Stats().Paths[0].ID)
+	time.Sleep(100 * time.Millisecond)
+	if n.srv.Paths() != 0 {
+		t.Fatalf("%d paths after drop", n.srv.Paths())
+	}
+	n.srv.Input(h, a.addr, a.send)
+	if n.srv.Paths() != 0 {
+		t.Fatal("replayed hello brought a closed path back")
+	}
+	// Tombstones stay bounded.
+	for i := 0; i < 100; i++ {
+		q := newProbe("q" + string(rune(i)))
+		n.srv.Input(helloWith(n.key, id, [8]byte{2, byte(i)}, time.Now().Unix(), 100000, 0), q.addr, q.send)
+		for _, st := range s.Stats().Paths {
+			s.DropPath(st.ID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	n.srv.mu.Lock()
+	ids := len(n.srv.sessions[id].ids)
+	n.srv.mu.Unlock()
+	if ids > 4*3+1 {
+		t.Fatalf("%d path ids remembered", ids)
 	}
 }

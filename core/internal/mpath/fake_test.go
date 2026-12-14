@@ -195,6 +195,7 @@ func (n *testNet) dial() (Path, error) {
 	n.mu.Lock()
 	n.pairs = append(n.pairs, a)
 	n.mu.Unlock()
+	n.t.Cleanup(func() { a.Close(); b.Close() })
 	return a, nil
 }
 

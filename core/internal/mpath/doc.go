@@ -34,6 +34,7 @@
 package mpath
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -58,8 +59,13 @@ type Path interface {
 	Close() error
 }
 
+// Rater is an optional interface of a Path: the pacing rate, in bytes per
+// second, that the provider of this path allows (200000 for the shared call
+// service relays, about 1.9 MB/s for an own coturn allocation).
+type Rater interface{ Rate() int }
+
 var (
-	// ErrNoPaths ends a session whose paths were all gone for longer than the grace window.
+	// ErrNoPaths ends a session that heard nothing from the peer for longer than the grace window.
 	ErrNoPaths = errors.New("mpath: no usable path")
 	// ErrHandshake ends a client session that never heard from the peer.
 	ErrHandshake = errors.New("mpath: no answer from peer")
@@ -77,11 +83,19 @@ type Config struct {
 	Session [16]byte
 
 	// Dial opens one more path (client only). It is called one at a time.
+	// A returned Path may also implement Rater to announce its own pacing rate.
 	Dial func() (Path, error)
+	// DialContext is used instead of Dial when set; its context ends when
+	// the session ends, so a dial in progress can be abandoned.
+	DialContext func(ctx context.Context) (Path, error)
 	// Paths is the number of paths to keep: default 8, at most 20.
 	Paths int
 
-	// Rate is the pacing rate of one path in bytes per second (default 200000).
+	// Rate is the pacing rate of one path in bytes per second (default
+	// 200000), used for paths that do not announce their own (see Rater).
+	// It is a per-provider value: every path is paced at its own rate, and the
+	// exit paces its downstream on that path at the rate the path announced
+	// in its hello, within the exit's caps.
 	Rate int
 	// Chunk is the payload bytes per packet (default 1024).
 	Chunk int
@@ -107,11 +121,19 @@ type Config struct {
 }
 
 const (
-	maxPaths       = 20
-	defaultPaths   = 8
-	defaultRate    = 200000
-	maxPayload     = 1280
-	maxPacketBytes = 1500
+	maxPaths     = 20
+	defaultPaths = 8
+	defaultRate  = 200000
+	// maxPayload bounds the data bytes of one packet. Worst case on a relay
+	// over IPv6, in bytes: payload 1040 + fixed header 39 + 8 sack ranges 64
+	// + hello fields 20 + tag 16 = 1179 per mpath packet. The RTP-shaped cloak
+	// adds 22, ChannelData framing 4, IPv6 and UDP headers 48: 1253 on the
+	// wire, under the 1280 IPv6 minimum MTU. A Send indication (about 36 bytes
+	// instead of 4) fits too once the hello fields are gone. Keep any cloak
+	// at 24 bytes or less.
+	maxPayload = 1040
+	// maxPacketBytes is the largest mpath packet a Path may carry (1300).
+	maxPacketBytes = 1300
 )
 
 func (c Config) withDefaults() Config {
@@ -122,14 +144,18 @@ func (c Config) withDefaults() Config {
 	if c.Rate <= 0 {
 		c.Rate = defaultRate
 	}
-	if c.Chunk <= 0 || c.Chunk > maxPayload {
+	if c.Chunk <= 0 {
 		c.Chunk = 1024
 	}
+	c.Chunk = min(c.Chunk, maxPayload)
+	// Windows follow the aggregate rate times about 500 ms of round trip,
+	// within 512..4096 packets; set them explicitly for faster paths.
+	win := min(max(c.Paths*c.Rate/2/c.Chunk, 512), 4096)
 	if c.SendWindow <= 0 {
-		c.SendWindow = 512
+		c.SendWindow = win
 	}
 	if c.RecvWindow <= 0 {
-		c.RecvWindow = 512
+		c.RecvWindow = win
 	}
 	if c.SendBuf <= 0 {
 		c.SendBuf = 256 << 10

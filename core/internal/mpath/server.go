@@ -1,6 +1,7 @@
 package mpath
 
 import (
+	"cmp"
 	"errors"
 	"net"
 	"sync"
@@ -18,6 +19,8 @@ type ServerConfig struct {
 	EgressRate int
 	// HelloSkew bounds the clock difference accepted on a new session (default 5 min).
 	HelloSkew time.Duration
+	// MaxPathRate caps the pacing rate a path may announce (default 2 MB/s).
+	MaxPathRate int
 }
 
 // Server accepts sessions from many source addresses. A session owns a set
@@ -28,21 +31,22 @@ type Server struct {
 	cfg ServerConfig
 	pc  net.PacketConn
 
-	mu       sync.Mutex
-	sessions map[[16]byte]*srvSession
-	used     map[[16]byte]time.Time
-	total    int
-	closed   bool
-	accept   chan *Conn
-	done     chan struct{}
-	global   *sharedPacer
+	mu        sync.Mutex
+	sessions  map[[16]byte]*srvSession
+	used      map[[16]byte]time.Time
+	total     int
+	closed    bool
+	accept    chan *Conn
+	done      chan struct{}
+	global    *sharedPacer
+	resets    dropper
+	lastPrune time.Time
 }
 
 type srvSession struct {
 	conn  *Conn
 	paths map[string]*path
 	ids   map[[8]byte]string
-	in    dropper
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
@@ -61,10 +65,16 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.SessionRate <= 0 {
 		cfg.SessionRate = 4 << 20
 	}
+	if cfg.MaxPathRate <= 0 {
+		cfg.MaxPathRate = 2 << 20
+	}
+	if cfg.Paths <= 0 {
+		cfg.Paths = maxPaths // sizes the default windows
+	}
 	if cfg.HelloSkew <= 0 {
 		cfg.HelloSkew = 5 * time.Minute
 	}
-	return &Server{cfg: cfg, sessions: map[[16]byte]*srvSession{}, used: map[[16]byte]time.Time{}, accept: make(chan *Conn, 16), done: make(chan struct{}), global: newSharedPacer(cfg.EgressRate)}, nil
+	return &Server{cfg: cfg, sessions: map[[16]byte]*srvSession{}, used: map[[16]byte]time.Time{}, accept: make(chan *Conn, 16), done: make(chan struct{}), global: newSharedPacer(cfg.EgressRate), resets: dropper{rate: 50, burst: 50}}, nil
 }
 
 // Accept returns the next new session.
@@ -144,63 +154,67 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	e := s.sessions[id]
 	if e != nil {
 		if p := e.paths[key]; p != nil {
-			if !e.in.allow(len(b), now) {
-				s.mu.Unlock()
-				return
-			}
 			c := e.conn
 			s.mu.Unlock()
-			c.receive(p, b)
+			c.receive(p, b) // verifies the tag, then charges the ingress cap
 			return
 		}
+	}
+	if e == nil && typ != typeHello {
+		// Data for a session this exit does not hold (restart, grace expiry):
+		// tell an authentic sender, so it fails fast instead of waiting.
+		s.resetLocked(b, id, now, send)
+		s.mu.Unlock()
+		return
 	}
 	if typ != typeHello {
 		s.mu.Unlock()
 		return
 	}
 	// Hello from an unknown address: verify before touching any state.
-	mac := newMac(s.cfg.Key, "c2s", id)
-	pk, ok := parse(b, mac)
+	pk, ok := parse(b, newMac(s.cfg.Key, "c2s", id))
 	if !ok || pk.session != id {
 		s.mu.Unlock()
 		return
 	}
+	skew := now.Sub(time.Unix(pk.unix, 0))
+	if skew > s.cfg.HelloSkew || -skew > s.cfg.HelloSkew {
+		s.mu.Unlock()
+		return
+	}
 	if e == nil {
-		if s.cfg.MaxSessions <= len(s.sessions) || len(s.used) >= 4096 {
+		s.prune(now)
+		if _, spent := s.used[id]; spent || pk.flags&flagRejoin != 0 {
+			// Never start a new session from a rejoin or a spent id.
+			s.resetLocked(b, id, now, send)
 			s.mu.Unlock()
 			return
 		}
-		for k, t := range s.used {
-			if now.After(t) {
-				delete(s.used, k)
-			}
-		}
-		skew := now.Sub(time.Unix(pk.unix, 0))
-		if _, spent := s.used[id]; spent || skew > s.cfg.HelloSkew || -skew > s.cfg.HelloSkew {
+		if s.cfg.MaxSessions <= len(s.sessions) || len(s.used) >= maxUsed {
 			s.mu.Unlock()
 			return
 		}
 		c := newConn(s.cfg.Config, id, false)
 		c.global = s.global
 		c.capPacer = &pacer{rate: float64(s.cfg.SessionRate)}
-		e = &srvSession{conn: c, paths: map[string]*path{}, ids: map[[8]byte]string{}, in: dropper{rate: float64(s.cfg.SessionRate), burst: float64(s.cfg.SessionRate) / 4}}
+		c.ingress = &dropper{rate: float64(s.cfg.SessionRate), burst: float64(s.cfg.SessionRate) / 4}
+		e = &srvSession{conn: c, paths: map[string]*path{}, ids: map[[8]byte]string{}}
 		c.onClose = func() { s.drop(id, e) }
-		s.sessions[id] = e
-		s.used[id] = now.Add(s.cfg.HelloSkew * 2)
-		go c.pump()
 		select {
 		case s.accept <- c:
 		default:
 			// Nobody accepts: refuse rather than hold state.
-			delete(s.sessions, id)
 			s.mu.Unlock()
 			c.fail(ErrClosed)
 			return
 		}
+		s.sessions[id] = e
+		s.used[id] = now.Add(s.cfg.HelloSkew * 2)
+		go c.pump()
 	}
-	// A path id is bound to the first address that used it: a replayed hello
-	// from another address cannot take over a path.
-	if bound, ok := e.ids[pk.pathID]; ok && bound != key {
+	// A path id is bound to the first address that used it, for good: a
+	// replayed hello cannot take a path over or bring a closed one back.
+	if bound, ok := e.ids[pk.pathID]; ok && (bound != key || e.paths[key] == nil) {
 		s.mu.Unlock()
 		return
 	}
@@ -208,7 +222,22 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		s.mu.Unlock()
 		return
 	}
+	if len(e.ids) >= 4*s.cfg.MaxPathsPerSession {
+		for id, k := range e.ids {
+			if e.paths[k] == nil {
+				delete(e.ids, id)
+			}
+			if len(e.ids) < 2*s.cfg.MaxPathsPerSession {
+				break
+			}
+		}
+	}
 	c := e.conn
+	rate := int(pk.rate)
+	if rate <= 0 {
+		rate = cmp.Or(s.cfg.Rate, defaultRate)
+	}
+	rate = min(max(rate, minPathRate), s.cfg.MaxPathRate)
 	p := &path{sendFn: send, addr: a, pathID: pk.pathID, confirmed: true, lastRecv: now}
 	e.paths[key] = p
 	e.ids[pk.pathID] = key
@@ -227,13 +256,45 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		c.mu.Unlock()
 		return
 	}
-	c.attach(p, 0)
+	c.attach(p, rate)
 	c.nextID++
 	p.id = c.nextID
 	c.paths = append(c.paths, p)
-	c.noPathSince = time.Time{}
 	c.mu.Unlock()
 	c.receive(p, b)
+}
+
+const (
+	maxUsed     = 4096
+	minPathRate = 10000
+)
+
+// prune forgets spent session ids whose time is up. At most once a second
+// unless the table is full.
+func (s *Server) prune(now time.Time) {
+	if len(s.used) < maxUsed && now.Sub(s.lastPrune) < time.Second {
+		return
+	}
+	s.lastPrune = now
+	for k, t := range s.used {
+		if now.After(t) {
+			delete(s.used, k)
+		}
+	}
+}
+
+// resetLocked answers an authentic packet of an unknown session with an
+// authenticated reset. Tag checks cost a key derivation, so the whole thing
+// is rate limited; an unauthentic packet gets no answer.
+func (s *Server) resetLocked(b []byte, id [16]byte, now time.Time, send func([]byte) error) {
+	if !s.resets.allow(1, now) {
+		return
+	}
+	if _, ok := parse(b, newMac(s.cfg.Key, "c2s", id)); !ok {
+		return
+	}
+	pk := packet{typ: typeData, flags: flagReset, session: id, pseq: 1, seq: noSeq}
+	send(pk.marshal(nil, newMac(s.cfg.Key, "s2c", id)))
 }
 
 func (s *Server) drop(id [16]byte, e *srvSession) {

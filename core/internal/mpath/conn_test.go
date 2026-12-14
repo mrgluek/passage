@@ -249,6 +249,8 @@ func TestGraceExpires(t *testing.T) {
 	cfg.DeadAfter = 500 * time.Millisecond
 	n.outage.Store(false)
 	c, s := n.client(cfg)
+	s.Write([]byte("x"))
+	readN(t, c, 1, 5*time.Second) // the client has heard from the exit
 	n.outage.Store(true)
 	for _, p := range n.live() {
 		p.holed.Store(true)
@@ -389,6 +391,171 @@ func TestBothDirectionsAndClose(t *testing.T) {
 	case <-s.Done():
 	case <-time.After(10 * time.Second):
 		t.Fatal("exit session did not end")
+	}
+}
+
+func TestClientGivesUpWhenExitLostEverything(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	cfg := n.cfg(3)
+	cfg.Grace = 2 * time.Second
+	cfg.DeadAfter = 500 * time.Millisecond
+	c, s := n.client(cfg)
+	s.Write([]byte("x"))
+	readN(t, c, 1, 5*time.Second)
+	n.srv.Close() // exit gone: it answers nothing, paths can still be dialled
+	before := n.dials.Load()
+	c.Write(pattern(50000, 20))
+	select {
+	case <-c.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatalf("client keeps trying, %d dials", n.dials.Load()-before)
+	}
+	if c.Err() != ErrNoPaths {
+		t.Fatalf("error %v", c.Err())
+	}
+	if d := n.dials.Load() - before; d > 8 {
+		t.Fatalf("%d allocations opened against a dead exit", d)
+	}
+}
+
+func TestChunkMismatchStillWorks(t *testing.T) {
+	n := newTestNet(t, ServerConfig{Config: Config{Chunk: 400}})
+	cfg := n.cfg(2)
+	cfg.Chunk = 5000 // clamped
+	c, s := n.client(cfg)
+	data := pattern(300<<10, 21)
+	done := sendAll(c, data)
+	got := readN(t, s, len(data)+2, 30*time.Second)
+	<-done
+	if !bytes.Equal(got[2:], data) {
+		t.Fatal("mismatch")
+	}
+	back := pattern(200<<10, 22)
+	sendAll(s, back)
+	if got := readN(t, c, len(back), 30*time.Second); !bytes.Equal(got, back) {
+		t.Fatal("downstream mismatch")
+	}
+}
+
+func TestConfigSizesFromPathsAndRate(t *testing.T) {
+	if c := (Config{Chunk: 1280}).withDefaults(); c.Chunk != maxPayload {
+		t.Fatalf("chunk %d", c.Chunk)
+	}
+	c8 := (Config{}).withDefaults()
+	c20 := (Config{Paths: 20}).withDefaults()
+	if c20.SendWindow <= c8.SendWindow || c20.SendWindow < 1900 {
+		t.Fatalf("windows do not follow the path count: %d and %d", c8.SendWindow, c20.SendWindow)
+	}
+	fast := (Config{Paths: 20, Rate: 2 << 20}).withDefaults()
+	if fast.SendWindow != 4096 {
+		t.Fatalf("window %d, want the cap", fast.SendWindow)
+	}
+	// The largest packet stays under the 1300 limit.
+	pk := packet{typ: typeHello, session: [16]byte{1}, pseq: 1, sack: make([]rng, maxRanges), payload: make([]byte, maxPayload)}
+	for i := range pk.sack {
+		pk.sack[i] = rng{uint32(2 * i), uint32(2*i + 1)}
+	}
+	if n := len(pk.marshal(nil, newMac(make([]byte, 32), "c2s", pk.session))); n > 1200 {
+		t.Fatalf("largest packet is %d bytes", n)
+	}
+}
+
+func TestManyPathsNeedBiggerWindows(t *testing.T) {
+	n := newTestNet(t, ServerConfig{SessionRate: 16 << 20})
+	n.delay = 150 * time.Millisecond
+	c, s := n.client(n.cfg(12))
+	readN(t, s, 2, 5*time.Second)
+	data := pattern(12<<20, 23)
+	done := sendAll(c, data)
+	start := time.Now()
+	var mark time.Time
+	var markBytes, total int
+	tmp := make([]byte, 128<<10)
+	s.SetReadDeadline(time.Now().Add(60 * time.Second))
+	for total < len(data) {
+		k, err := s.Read(tmp)
+		total += k
+		if err != nil {
+			t.Fatal(err, total)
+		}
+		if mark.IsZero() && time.Since(start) > 3*time.Second {
+			mark, markBytes = time.Now(), total
+		}
+	}
+	rate := float64(total-markBytes) / time.Since(mark).Seconds()
+	<-done
+	t.Logf("12 paths, 300 ms round trip: steady %.0f KB/s", rate/1000)
+	if rate < 2.0e6 {
+		t.Errorf("steady %.0f KB/s with 12 paths, want >= 2000", rate/1000)
+	}
+}
+
+func TestLossLowersPacerRate(t *testing.T) {
+	c := newConn(Config{Key: make([]byte, 32)}, [16]byte{1}, true)
+	p := c.attach(&path{}, 200000)
+	c.paths = append(c.paths, p)
+	now := time.Now()
+	for i := 0; i < 30; i++ {
+		c.infl = append(c.infl, &txPkt{seq: uint32(i), p: p, sentAt: now.Add(-10 * time.Second)})
+		p.inflight++
+	}
+	c.nextSeq = 30
+	c.detectLoss(now)
+	if p.pacer.rate >= 200000 {
+		t.Fatalf("pacer still at %.0f after 30 losses", p.pacer.rate)
+	}
+	if p.pacer.rate < 100000 {
+		t.Fatalf("pacer %.0f, below the floor", p.pacer.rate)
+	}
+}
+
+func TestAcksAndPingsCountAgainstPacers(t *testing.T) {
+	c := newConn(Config{Key: make([]byte, 32)}, [16]byte{1}, false)
+	c.global = newSharedPacer(1 << 20)
+	c.capPacer = &pacer{rate: 1 << 20}
+	p := c.attach(&path{}, 200000)
+	c.paths = append(c.paths, p)
+	c.mu.Lock()
+	c.build(p, nil, 0, time.Now())
+	c.build(p, nil, flagPing, time.Now())
+	c.mu.Unlock()
+	if p.pacer.next.IsZero() || c.capPacer.next.IsZero() || c.global.readyAt().IsZero() {
+		t.Fatal("ack-only packets bypass the pacers")
+	}
+}
+
+func TestCloseUnblocksRead(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	c, s := n.client(n.cfg(2))
+	readN(t, s, 2, 5*time.Second)
+	res := make(chan error, 1)
+	go func() { _, err := c.Read(make([]byte, 10)); res <- err }()
+	time.Sleep(100 * time.Millisecond)
+	c.Close()
+	select {
+	case err := <-res:
+		if err != ErrClosed {
+			t.Fatalf("read after close: %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("Close left Read blocked")
+	}
+}
+
+func TestSequenceSpaceEndsWithError(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	c, _ := n.client(n.cfg(1))
+	c.mu.Lock()
+	c.infl, c.inflBase, c.nextSeq = nil, noSeq-1, noSeq-1
+	c.mu.Unlock()
+	c.Write([]byte("x"))
+	select {
+	case <-c.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("stalled silently at the end of the sequence space")
+	}
+	if c.Err() != errSeqSpace {
+		t.Fatalf("error %v", c.Err())
 	}
 }
 
