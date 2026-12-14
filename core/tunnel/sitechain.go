@@ -84,7 +84,7 @@ func (t *Tunnel) siteNextWays(entry *siteEntry, first siteWay) []siteWay {
 }
 
 // dialWay dials one way of a chain.
-func (t *Tunnel) dialWay(entry *siteEntry, w siteWay, addr string) (net.Conn, error) {
+func (t *Tunnel) dialWay(base context.Context, entry *siteEntry, w siteWay, addr string) (net.Conn, error) {
 	t.mu.Lock()
 	ways := t.ways
 	strategies := t.siteStrategiesLocked()
@@ -100,7 +100,7 @@ func (t *Tunnel) dialWay(entry *siteEntry, w siteWay, addr string) (net.Conn, er
 	if ways[w.route].dial == nil {
 		return nil, errNoWay
 	}
-	ctx, cancel := context.WithTimeout(t.ctx, ways[w.route].timeout)
+	ctx, cancel := context.WithTimeout(base, ways[w.route].timeout)
 	defer cancel()
 	return t.siteDial(entry, w.route, ways, "")(ctx, "tcp", addr)
 }
@@ -413,13 +413,13 @@ func (r *siteRelay) replay(c net.Conn, w siteWay, upEnded bool) bool {
 
 // tunnelFallThrough redials the tunnel for addr without the route that
 // carried cur, which closed before the site's first byte.
-func (t *Tunnel) tunnelFallThrough(entry *siteEntry, cur net.Conn, addr string, deadline time.Time) (net.Conn, error) {
+func (t *Tunnel) tunnelFallThrough(base context.Context, entry *siteEntry, cur net.Conn, addr string, deadline time.Time) (net.Conn, error) {
 	// Without another usable route the drop is left unmarked: a mark would
 	// fail every retry for a while.
 	if !markConnRefusedIfAlternative(cur, addr) {
 		return nil, errNoWay
 	}
-	ctx, cancel := context.WithDeadline(t.ctx, deadline)
+	ctx, cancel := context.WithDeadline(base, deadline)
 	defer cancel()
 	t.mu.Lock()
 	ways := t.ways
@@ -441,10 +441,14 @@ func (t *Tunnel) maxTunnelFallThroughs() int {
 // Until the site's first byte it may move to the next way (see siteSwitchWait).
 // socks says whether c still waits for the SOCKS reply (the browser port and
 // the main port); a plain connection (a tun flow) gets none.
-func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, socks bool) {
+func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, socks bool, iso ...string) {
+	base := t.ctx
+	if len(iso) > 0 && iso[0] != "" {
+		base = withIsolation(base, iso[0])
+	}
 	started := t.timeNow()
 	entry = entry.forHost(host, started) // memory per host, not per listed entry
-	remote, route, strat, tried, err := t.dialSiteWay(entry, addr)
+	remote, route, strat, tried, err := t.dialSiteWay(base, entry, addr)
 	if err != nil {
 		t.siteFailed(entry, host, siteFailStage(err), tried, t.timeNow().Sub(started))
 		if socks {
@@ -568,7 +572,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			r.mu.Unlock()
 			falls++
 			entry.forgetExit(routeIDOf(cur)) // the remembered exit failed: not preferred again
-			nc, err := t.tunnelFallThrough(entry, cur, addr, requestAt.Add(firstResponseTimeout))
+			nc, err := t.tunnelFallThrough(base, entry, cur, addr, requestAt.Add(firstResponseTimeout))
 			r.dropRemote(cur)
 			if err != nil {
 				t.noReplyFinal(entry, siteWay{route: RouteTunnel})
@@ -618,7 +622,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			r.canSwitch = len(next) > 0
 			r.mu.Unlock()
 			names = append(names, nw.String())
-			conn, err := t.dialWay(entry, nw, addr)
+			conn, err := t.dialWay(base, entry, nw, addr)
 			if err != nil {
 				t.siteDialFailed(entry, nw.route, err, t.timeNow())
 				var dnsErr *net.DNSError

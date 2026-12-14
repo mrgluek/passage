@@ -1059,6 +1059,9 @@ func (t *Tunnel) SetMode(mode string) error {
 	}
 	for _, g := range t.groupsLocked() {
 		g.failStreak, g.okStreak = 0, 0
+		if mode != ModeAuto {
+			g.slow = slowTrack{}
+		}
 		switch mode {
 		case ModeAlways:
 			t.setRouteLocked(g, RouteTunnel, "mode always")
@@ -1236,16 +1239,29 @@ func (t *Tunnel) serveListener(ln net.Listener, forward int) {
 func (t *Tunnel) handle(c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(handshakeTimeout))
-	addr, err := socksHandshake(c, t.cfg.User, t.cfg.Pass)
+	addr, iso, err := socksHandshakeIso(c, t.cfg.User, t.cfg.Pass, t.cfg.PassSep)
 	if err != nil {
 		t.log.add("socks: %v", err)
 		return
 	}
 	c.SetDeadline(time.Time{})
+	if iso != "" {
+		t.connectIso(c, addr, iso)
+		return
+	}
 	t.connect(c, addr, true)
 }
 
 func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
+	t.connectWith(c, addr, "", socks, forward...)
+}
+
+// connectIso is connect for an app connection with an isolation id.
+func (t *Tunnel) connectIso(c net.Conn, addr, iso string) {
+	t.connectWith(c, addr, iso, true)
+}
+
+func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward ...int) {
 	t.mu.Lock()
 	if t.clients[c] {
 		t.clients[c] = false
@@ -1256,7 +1272,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		// no stall statistic. Telegram (IP only) and app groups come first.
 		if entry, host := t.listedSiteLocked(addr); entry != nil {
 			t.mu.Unlock()
-			t.connectSite(c, entry, host, addr, true)
+			t.connectSite(c, entry, host, addr, true, iso)
 			return
 		}
 	}
@@ -1272,7 +1288,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 	}
 
 	started := t.timeNow()
-	remote, route, err := t.dialWithHistory(g, addr, socks)
+	remote, route, err := t.dialWithHistoryCtx(withIsolation(t.ctx, iso), g, addr, socks)
 	if settle {
 		t.settleRelay(g, addr, err, started)
 	}
@@ -1294,7 +1310,7 @@ func (t *Tunnel) connect(c net.Conn, addr string, socks bool, forward ...int) {
 		}
 		t.mu.Lock()
 		t.stats[route].Fails++
-		if route == RouteTunnel && !errors.Is(err, errDestinationRefused) {
+		if route == RouteTunnel && !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) {
 			g.tunnelFails++
 		}
 		t.mu.Unlock()
@@ -1548,6 +1564,12 @@ func (t *Tunnel) dial(g *group, addr string) (net.Conn, Route, error) {
 }
 
 func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.Conn, Route, error) {
+	return t.dialWithHistoryCtx(t.ctx, g, addr, logFailures)
+}
+
+// dialWithHistoryCtx is dialWithHistory with a base context for the dials; it
+// may carry an isolation id, which only the my route reads.
+func (t *Tunnel) dialWithHistoryCtx(base context.Context, g *group, addr string, logFailures bool) (net.Conn, Route, error) {
 	t.tick(t.timeNow())
 	ipv6 := isIPv6Address(addr)
 	localIPv6 := !ipv6 || t.hasIPv6Route()
@@ -1620,7 +1642,7 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 				hedge, hedgeRoute, hedgeDelayFor = t.ways[RouteDirect], RouteDirect, preferDelay
 			}
 		}
-		if next == r && trial == nil && r == RouteTunnel && hedge.dial == nil && !tried[RouteDirect] && g.slow.active(t.timeNow()) && usable(RouteDirect) {
+		if next == r && trial == nil && r == RouteTunnel && hedge.dial == nil && mode == ModeAuto && !tried[RouteDirect] && g.slow.active(t.timeNow()) && usable(RouteDirect) {
 			next = RouteDirect
 		}
 		t.mu.Unlock()
@@ -1653,7 +1675,7 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 					return w.dial(observe(ctx), network, addr)
 				}
 			}
-			o := raceDial(t.ctx, primary, hedge.dial, w.timeout, hedge.timeout, hedgeDelayFor, addr)
+			o := raceDial(base, primary, hedge.dial, w.timeout, hedge.timeout, hedgeDelayFor, addr)
 			t.noteRace(g, r, o)
 			if o.hedged {
 				tried[hedgeRoute] = true
@@ -1681,7 +1703,7 @@ func (t *Tunnel) dialWithHistory(g *group, addr string, logFailures bool) (net.C
 			}
 			t.mu.Unlock()
 		} else {
-			ctx, cancel := context.WithTimeout(t.ctx, w.timeout)
+			ctx, cancel := context.WithTimeout(base, w.timeout)
 			if r == RouteTunnel {
 				ctx = observe(ctx)
 			}
