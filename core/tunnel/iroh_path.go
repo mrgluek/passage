@@ -84,6 +84,8 @@ type IrohPathStats struct {
 	RelayOnly bool   `json:"relay_only,omitempty"`
 	Fallbacks int    `json:"fallbacks,omitempty"`
 	Line      string `json:"line"` // "iroh route <id>: direct N% / relay M%[ / mixed K%]"
+	// LastPath is the last path reported, set only while Path is empty.
+	LastPath string `json:"last_path,omitempty"`
 }
 
 // irohPaths keeps one route's path times across helper restarts. It has its
@@ -92,6 +94,7 @@ type irohPaths struct {
 	mu             sync.Mutex
 	now            func() time.Time
 	kind           string
+	last           string // last non-empty kind
 	since          time.Time
 	total          map[string]time.Duration // direct, relay, mixed
 	lastDirect     time.Time                // when a direct path last ended
@@ -122,6 +125,9 @@ func (p *irohPaths) set(kind string) {
 		p.seen = true
 	}
 	p.kind, p.since = kind, now
+	if kind != "" {
+		p.last = kind
+	}
 }
 
 func (p *irohPaths) closeLocked(now time.Time) {
@@ -220,6 +226,9 @@ func (p *irohPaths) snapshot(id string) *IrohPathStats {
 			}
 		}
 		s.RelayPct = 100 - s.DirectPct - s.MixedPct
+	}
+	if p.kind == "" {
+		s.LastPath = p.last
 	}
 	s.Line = fmt.Sprintf("iroh route %s: direct %d%% / relay %d%%", id, s.DirectPct, s.RelayPct)
 	if s.MixedPct > 0 {

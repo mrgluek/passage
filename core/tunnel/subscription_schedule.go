@@ -123,6 +123,7 @@ func (t *Tunnel) refreshSubscriptions(ctx context.Context, initial bool) Subscri
 	child, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(t.ctx, cancel)
 	defer func() { stop(); cancel() }()
+	state.fetcher.directSteps = t.subscriptionDirectSteps
 	result := state.fetcher.Refresh(child, cfg, dials)
 	state.refreshed = true
 	state.mu.Lock()
@@ -195,4 +196,28 @@ func (t *Tunnel) subscriptionLoop() {
 		}
 		timer.Reset(schedule.next(ok, subscriptionJitter))
 	}
+}
+
+// subscriptionDirectSteps are the direct dials tried after the plain one gets
+// no answer: the source name through the own DoT/DoH resolver, then the smart
+// route's strategy (the working one, else the best rated) with the same
+// resolver. The first step is skipped in the mode where direct is not allowed.
+func (t *Tunnel) subscriptionDirectSteps() []SubscriptionDial {
+	t.mu.Lock()
+	direct, smart := t.ways[RouteDirect].dial, t.ways[RouteSmart].dial
+	off := t.mode == ModeAlways
+	if smart == nil && !t.cfg.SmartOff && !off {
+		if list := appStrategies(t.orderedStrategiesLocked(t.timeNow())); len(list) > 0 {
+			smart = list[0].dial
+		}
+	}
+	t.mu.Unlock()
+	if off || direct == nil {
+		return nil
+	}
+	steps := []SubscriptionDial{t.resolvedSiteDial(direct, false)}
+	if smart != nil {
+		steps = append(steps, t.resolvedSiteDial(smart, true))
+	}
+	return steps
 }

@@ -69,8 +69,10 @@ type routePool struct {
 	stalls       map[string]map[int]*hold
 	refused      map[string]time.Time // "route index|address" -> until
 	noIPv6       map[int]time.Time    // route index -> until it is asked for IPv6 again
-	only         string               // a route type or route:<id>; empty tries all
-	now          func() time.Time     // for tests; nil = time.Now
+	demoted      map[int]*routeDemotion
+	demotedNet   string           // the network demoted belongs to
+	only         string           // a route type or route:<id>; empty tries all
+	now          func() time.Time // for tests; nil = time.Now
 }
 
 func newRoutePool(cfg Config) (soarClient, error) {
@@ -284,6 +286,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	results := make(chan result, len(order))
 	started, pending, reservePending := 0, 0, 0
 	skipped := 0
+	finished := map[int]bool{}
 	// Warm-up and confirmation need a cold helper only if no other route answers.
 	var sleeping []int
 	wakeProbe := false
@@ -401,6 +404,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 		select {
 		case r := <-results:
 			pending--
+			finished[r.i] = true
 			if p.reserveRoute(r.i) {
 				reservePending--
 			}
@@ -425,6 +429,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 				p.established.Store(true)
 				if recordStats {
 					p.recordRace(order[:started], r.i, r.connect)
+					p.mu.Lock()
+					p.noteRaceLocked(order[:started], finished, r.i)
+					p.mu.Unlock()
 				}
 				conn := net.Conn(&poolConn{Conn: r.conn, pool: p, index: r.i, network: p.network, address: address, recordStats: recordStats})
 				if r.i < len(p.kinds) {
@@ -584,7 +591,7 @@ func (p *routePool) orderFor(ip net.IP, anyRoute bool) []int {
 func (p *routePool) orderForLocked(ip net.IP, anyRoute bool) []int {
 	now := p.clock()
 	p.tickLocked(now)
-	var ready, reserve, cooling, stalled []int
+	var ready, late, reserve, cooling, stalled []int
 	for i := range p.clients {
 		if ip != nil && ip.To4() == nil && (!p.ipv6[i] || now.Before(p.noIPv6[i])) || !anyRoute && !p.matches(i, p.only) {
 			continue
@@ -595,11 +602,13 @@ func (p *routePool) orderForLocked(ip net.IP, anyRoute bool) []int {
 			cooling = append(cooling, i)
 		} else if p.reserveRoute(i) {
 			reserve = append(reserve, i)
+		} else if p.demotedLocked(i, now) {
+			late = append(late, i)
 		} else {
 			ready = append(ready, i)
 		}
 	}
-	return append(append(append(ready, reserve...), cooling...), stalled...)
+	return append(append(append(append(ready, late...), reserve...), cooling...), stalled...)
 }
 
 func (p *routePool) reserveRoute(i int) bool { return i < len(p.uses) && p.uses[i] == "reserve" }
@@ -665,6 +674,9 @@ type RouteState struct {
 	Reason string            `json:"reason,omitempty"`
 	Stalls int64             `json:"stalls"`
 	Recent *RouteRecentStats `json:"recent,omitempty"`
+	// Direct is the route's own setting: set with no IrohPath means no path
+	// was reported yet.
+	Direct bool `json:"direct,omitempty"`
 	// IrohPath is set for an iroh route once its helper reported a path.
 	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 }
@@ -702,6 +714,7 @@ func (p *routePool) states() []RouteState {
 			out[i].Recent = p.recent[i].snapshot()
 		}
 		if ic, ok := c.(*irohClient); ok {
+			out[i].Direct = ic.route.Direct
 			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
 		}
 	}
