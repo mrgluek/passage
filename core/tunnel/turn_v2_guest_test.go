@@ -36,7 +36,8 @@ type fakeCallService struct {
 	forgetAll   bool   // session step rejects every known guest
 	ttl         int
 	onlyOneURLs bool
-	turnURL     string // overrides the relay list
+	turnURL     string   // overrides the relay list
+	urls        []string // overrides the relay list with several entries
 	turnUser    string
 	turnCred    string
 }
@@ -110,6 +111,9 @@ func (f *fakeCallService) handle(w http.ResponseWriter, r *http.Request) {
 			ts["urls"] = []string{f.turnURL}
 			ts["username"], ts["credential"] = f.turnUser, f.turnCred
 		}
+		if len(f.urls) > 0 {
+			ts["urls"] = f.urls
+		}
 		if f.ttl > 0 {
 			ts["ttl"] = f.ttl
 		}
@@ -181,8 +185,8 @@ func TestGuestFlowReusesTheGuestAndPaces(t *testing.T) {
 	if c.Username != "USRSENTINEL" || c.Credential != "CRDSENTINEL" || !c.Expires.IsZero() {
 		t.Fatalf("credentials %+v", []string{c.Username})
 	}
-	if want := []string{"turn:192.0.2.10:3478", "turn:192.0.2.11:3478"}; !slices.Equal(c.Relays, want) {
-		t.Fatalf("relays %v, want %v (stripped, default port, no duplicates)", c.Relays, want)
+	if want := []string{"turn:192.0.2.10:3478?transport=udp", "turns:192.0.2.10:3478?transport=tcp", "turn:192.0.2.11:3478"}; !slices.Equal(c.Relays, want) {
+		t.Fatalf("relays %v, want %v (offered scheme and transport kept, default port, no duplicates)", c.Relays, want)
 	}
 	if want := []string{"/reg", "/session", "/calltoken", "/login", "/start"}; !slices.Equal(f.order, want) {
 		t.Fatalf("request order %v", f.order)
