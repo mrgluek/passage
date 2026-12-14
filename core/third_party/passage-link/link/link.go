@@ -153,8 +153,6 @@ type TURNV2Params struct {
 	Providers []ProviderEntry `json:"providers"`
 	Paths     uint8           `json:"paths,omitempty"` // total paths to share out; 0 means TURNV2DefaultPaths
 	Cloak     string          `json:"cloak,omitempty"` // "srtp" (default) or "none"
-	DialIP    string          `json:"dial_ip,omitempty"`
-	SNI       string          `json:"sni,omitempty"`
 }
 
 // ProviderEntry is one source of relay credentials and the paths it carries.
@@ -165,6 +163,8 @@ type ProviderEntry struct {
 	Relays []string          `json:"relays,omitempty"`  // fixed relay URIs of the static and secret kinds
 	Paths  uint8             `json:"paths,omitempty"`   // allocations from this provider; 0 means an equal share
 	RateKB uint16            `json:"rate_kb,omitempty"` // per-path pace in KB/s; 0 means TURNV2DefaultRateKB
+	DialIP string            `json:"dial_ip,omitempty"` // connect to this IP instead of the relay's host, for this provider's relays only
+	SNI    string            `json:"sni,omitempty"`
 }
 
 const (
@@ -174,6 +174,23 @@ const (
 	TURNV2DefaultRateKB = 200
 	TURNV2MaxRateKB     = 8192
 )
+
+// turnV2Kinds are the provider kinds this version runs.
+var turnV2Kinds = map[string]bool{"static": true, "secret": true, "service-guest": true}
+
+// Usable returns p with the entries of kinds this version does not know
+// left out. A later version may add kinds; a route that still has an entry
+// this version runs keeps working on that entry.
+func (p TURNV2Params) Usable() TURNV2Params {
+	var keep []ProviderEntry
+	for _, e := range p.Providers {
+		if turnV2Kinds[e.Kind] {
+			keep = append(keep, e)
+		}
+	}
+	p.Providers = keep
+	return p
+}
 
 // PathPlan says how many paths each provider entry carries. An entry with
 // Paths set keeps its count; the others share what is left of the total
@@ -217,12 +234,6 @@ func validTURNV2(p TURNV2Params) error {
 	if p.Cloak != "" && p.Cloak != "srtp" && p.Cloak != "none" {
 		return errors.New("invalid TURN cloak")
 	}
-	if p.DialIP != "" && net.ParseIP(p.DialIP) == nil {
-		return errors.New("invalid TURN dial IP")
-	}
-	if p.SNI != "" && (len(p.SNI) > 253 || net.ParseIP(p.SNI) != nil || !validZone(p.SNI)) {
-		return errors.New("invalid TURN SNI")
-	}
 	if len(p.Providers) == 0 || len(p.Providers) > TURNV2MaxProviders {
 		return errors.New("invalid provider list")
 	}
@@ -242,6 +253,12 @@ func validTURNV2(p TURNV2Params) error {
 }
 
 func validProviderEntry(e ProviderEntry) error {
+	if e.DialIP != "" && net.ParseIP(e.DialIP) == nil {
+		return errors.New("invalid TURN dial IP")
+	}
+	if e.SNI != "" && (len(e.SNI) > 253 || net.ParseIP(e.SNI) != nil || !validZone(e.SNI)) {
+		return errors.New("invalid TURN SNI")
+	}
 	if e.Paths > TURNV2MaxPaths || e.RateKB > TURNV2MaxRateKB {
 		return errors.New("invalid TURN limits")
 	}
@@ -506,12 +523,15 @@ func ValidateRoute(r Route) (bool, error) {
 			return true, errors.New("invalid TURN SNI")
 		}
 	case "turn/turn-v2":
+		// A route this version cannot read or run is unsupported, never an
+		// error: an error would drop the whole bundle, and a later version
+		// may add kinds, cloaks and keys that this one has to step over.
 		p, err := Params[TURNV2Params](r)
 		if err != nil {
-			return true, err
+			return false, nil
 		}
-		if err := validTURNV2(p); err != nil {
-			return true, err
+		if p = p.Usable(); validTURNV2(p) != nil {
+			return false, nil
 		}
 	case "soar/soar-v1":
 		p, err := Params[SoarParams](r)

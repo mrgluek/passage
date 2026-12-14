@@ -133,7 +133,7 @@ func (f *fakeCallService) cfg() map[string]string {
 		"base": f.srv.URL, "ua": "TestAgent/1", "origin": "https://app.example.org",
 		"reg1": mustJSON(t, map[string]any{"url": "{base}/reg", "kind": "json", "body": map[string]any{"reqId": "{uuid}", "params": map[string]any{"name": "Guest"}},
 			"take": map[string]string{"g_token": "results.token", "g_sn": "results.sn"}}),
-		"call1": mustJSON(t, map[string]any{"url": "{base}/session", "kind": "form", "body": map[string]any{"a": "{g_token}", "device": "{device}", "ts": "{now}"},
+		"call1": mustJSON(t, map[string]any{"url": "{base}/session", "kind": "form", "auth": true, "body": map[string]any{"a": "{g_token}", "device": "{device}", "ts": "{now}"},
 			"check": []map[string]any{{"path": "status.code", "eq": "20000"}}, "take": map[string]string{"aimsid": "response.data.aimsid"}}),
 		"call2": mustJSON(t, map[string]any{"url": "{base}/calltoken", "kind": "json", "body": map[string]any{"aimsid": "{aimsid}"}, "header": map[string]string{"X-Aim": "{aimsid}"},
 			"check": []map[string]any{{"path": "error_code", "eq": "0"}}, "take": map[string]string{"calltoken": "results.token"}}),
@@ -224,24 +224,28 @@ func TestGuestLifetimeAndSingleURL(t *testing.T) {
 	}
 }
 
-func TestGuestRegistersAgainOnceAfterARejection(t *testing.T) {
+func TestGuestRegistersAgainOnlyAfterAnAuthRejectionAndHours(t *testing.T) {
 	f := newFakeCallService(t)
 	dir := t.TempDir()
-	g, _, _ := testGuest(t, f.cfgNoTTL(), f, dir)
+	g, clock, _ := testGuest(t, f.cfgNoTTL(), f, dir)
 	if _, err := g.Fetch(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
 	f.validGuest = map[string]bool{} // the service forgets the guest
 	f.mu.Unlock()
+	// Inside the floor the guest is kept and the fetch fails: no registration.
+	clock.Advance(time.Hour)
+	if _, err := g.Fetch(context.Background()); err == nil || f.registered != 1 {
+		t.Fatalf("re-registered inside the floor: %v registered %d", err, f.registered)
+	}
+	// After it, once.
+	clock.Advance(guestReregisterFloor)
 	if _, err := g.Fetch(context.Background()); err != nil || f.registered != 2 {
 		t.Fatalf("no new guest after a rejection: %v registered %d", err, f.registered)
 	}
-	// A guest that keeps being rejected is replaced once per fetch, not in a loop.
-	f.mu.Lock()
-	f.forgetAll = true
-	f.validGuest = map[string]bool{}
-	f.mu.Unlock()
+	// A guest that keeps being rejected is replaced once per fetch, not in a loop,
+	// and not again for hours.
 	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reg" {
 			f.mu.Lock()
@@ -252,13 +256,51 @@ func TestGuestRegistersAgainOnceAfterARejection(t *testing.T) {
 		}
 		io.WriteString(w, `{"status":{"code":40100}}`)
 	})
+	clock.Advance(guestReregisterFloor + time.Hour)
 	before := f.registered
 	_, err := g.Fetch(context.Background())
 	if err == nil || f.registered-before != 1 {
 		t.Fatalf("err %v, %d registrations for one fetch", err, f.registered-before)
 	}
-	if c, _ := providerClassOf(err); c != classRejected {
-		t.Fatalf("class %v", c)
+	for i := 0; i < 5; i++ {
+		clock.Advance(11 * time.Minute) // past the hourly flow ceiling window of the earlier flows
+		g.Fetch(context.Background())
+	}
+	if f.registered-before != 1 {
+		t.Fatalf("%d registrations in an hour of rejections", f.registered-before)
+	}
+}
+
+// A service that answers 5xx, or changes a reply, never costs the guest.
+func TestGuestSurvivesServerErrorsAndOtherFailures(t *testing.T) {
+	f := newFakeCallService(t)
+	g, clock, _ := testGuest(t, f.cfgNoTTL(), f, t.TempDir())
+	if _, err := g.Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := f.srv.Config.Handler
+	for name, bad := range map[string]http.HandlerFunc{
+		"502":          func(w http.ResponseWriter, r *http.Request) { http.Error(w, "bad gateway", 502) },
+		"other reply":  func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"unexpected":true}`) },
+		"not auth 404": func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
+	} {
+		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				bad(w, r)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+		// 200 minutes of failing fetches: 20 registrations before the fix.
+		for i := 0; i < 20; i++ {
+			clock.Advance(10 * time.Minute)
+			if _, err := g.Fetch(context.Background()); err == nil {
+				t.Fatal(name, "worked")
+			}
+		}
+		if f.registered != 1 {
+			t.Fatalf("%s: %d registrations", name, f.registered)
+		}
 	}
 }
 

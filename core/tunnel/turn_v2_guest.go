@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +52,10 @@ const (
 	guestReplyLimit   = 1 << 20
 	guestFloor        = 3 * time.Second // between two requests
 	guestFlowsPerHour = 6
-	guestFilePrefix   = "relay-guest-"
+	// guestReregisterFloor is the least time between two registrations after
+	// the service rejected a guest.
+	guestReregisterFloor = 6 * time.Hour
+	guestFilePrefix      = "relay-guest-"
 )
 
 type guestStep struct {
@@ -64,6 +66,9 @@ type guestStep struct {
 	Header map[string]string `json:"header,omitempty"`
 	Take   map[string]string `json:"take,omitempty"`
 	Check  []guestCheck      `json:"check,omitempty"`
+	// Auth marks a step that authenticates the stored guest: a refusal or a
+	// failed check there means the service does not know the guest (re-register).
+	Auth bool `json:"auth,omitempty"`
 }
 type guestCheck struct {
 	Path string `json:"path"`
@@ -73,8 +78,9 @@ type guestCheck struct {
 
 // guestRecord is what is kept on disk between runs. Nothing prints it.
 type guestRecord struct {
-	Device string            `json:"device"`
-	Vars   map[string]string `json:"vars,omitempty"`
+	Device     string            `json:"device"`
+	Registered int64             `json:"registered,omitempty"` // Unix time; guests are replaced rarely
+	Vars       map[string]string `json:"vars,omitempty"`
 }
 
 func (guestRecord) String() string   { return "guest(redacted)" }
@@ -182,13 +188,41 @@ func guestClient() *http.Client {
 		if err != nil {
 			return err
 		}
-		ip, err := netip.ParseAddr(host)
-		if err != nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		// Control sees the address the dialer resolved, so a name that points
+		// at an inside address is refused here too.
+		if ip, err := netip.ParseAddr(host); err != nil || !publicAddr(ip) {
 			return errors.New("address not allowed")
 		}
 		return nil
 	}}).DialContext
 	return &http.Client{Transport: t, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// notPublic lists ranges that are global unicast by the standard library's
+// reckoning but never a public service: carrier-internal, benchmarking,
+// documentation, translation prefixes (which wrap an IPv4 address) and
+// reserved space.
+var notPublic = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "fec0::/10", "fc00::/7", "::/8"} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// publicAddr reports whether ip may be dialed by a provider script.
+func publicAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return false
+	}
+	for _, p := range notPublic {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 // Fixed is false: the credentials come from a call and expire.
@@ -220,8 +254,13 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 	}
 	c, err := g.runCall(ctx)
 	if err != nil && !fresh {
-		if class, _ := providerClassOf(err); class == classRejected {
-			// The service no longer knows this guest: register once more, once.
+		// Only a step that authenticates the guest (marked "auth") can say the
+		// service no longer knows it; a 5xx, a timeout or a changed reply is
+		// not that. Even then a guest is replaced once per guestReregisterFloor.
+		if class, _ := providerClassOf(err); class == classGuest {
+			if age := now.Sub(time.Unix(g.guest.Registered, 0)); age < guestReregisterFloor {
+				return Credentials{}, &providerError{step: "guest", class: classRejected}
+			}
 			g.forgetGuest()
 			if err := g.register(ctx); err != nil {
 				return Credentials{}, err
@@ -241,7 +280,7 @@ func (g *guestProvider) register(ctx context.Context) error {
 	if err := run.steps(ctx, g.reg, "reg"); err != nil {
 		return err
 	}
-	rec := &guestRecord{Device: device, Vars: map[string]string{}}
+	rec := &guestRecord{Device: device, Registered: g.now().Unix(), Vars: map[string]string{}}
 	for k, v := range run.vars {
 		if k != "device" {
 			rec.Vars[k] = v
@@ -332,6 +371,12 @@ func (r *guestRun) expandValue(v any) (any, error) {
 
 func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 	fail := func(c providerClass) error { return &providerError{step: label, class: c} }
+	rejected := func() error { // the service answered and said no
+		if s.Auth {
+			return fail(classGuest)
+		}
+		return fail(classRejected)
+	}
 	target, err := r.expand(s.URL)
 	if err != nil {
 		return fail(classConfig)
@@ -404,8 +449,11 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden || r.g.refusal(raw) {
 		return fail(classRefused)
 	}
+	if resp.StatusCode >= 500 {
+		return fail(classNetwork) // the service is down or confused; the guest is not at fault
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fail(classRejected)
+		return rejected()
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -417,7 +465,7 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 		v, ok := jsonPath(reply, c.Path)
 		if !ok {
 			if c.Need {
-				return fail(classRejected)
+				return rejected()
 			}
 			continue
 		}
@@ -425,13 +473,13 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 			if text == "403" || text == "429" {
 				return fail(classRefused)
 			}
-			return fail(classRejected)
+			return rejected()
 		}
 	}
 	for name, path := range s.Take {
 		v, ok := jsonPath(reply, path)
 		if !ok {
-			return fail(classRejected)
+			return rejected()
 		}
 		r.vars[name] = jsonText(v)
 	}
@@ -441,7 +489,7 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 // refusal reports a reply that asks for a captcha or says to slow down.
 func (g *guestProvider) refusal(body []byte) bool {
 	lower := strings.ToLower(string(body))
-	for _, w := range append([]string{"captcha", "too many requests", "rate limit", "verify"}, g.refuseWords...) {
+	for _, w := range append([]string{"captcha", "too many requests", "rate limit"}, g.refuseWords...) {
 		if strings.Contains(lower, w) {
 			return true
 		}
@@ -604,13 +652,10 @@ func (g *guestProvider) forgetGuest() {
 // guestFileName names a provider entry's guest file after its settings, so
 // two entries never share a guest and a reordered list keeps each guest.
 func guestFileName(cfg map[string]string) string {
-	keys := make([]string, 0, len(cfg))
-	for k := range cfg {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
+	// Only what identifies the guest: its registration steps and "guest_id".
+	// Changing a header or a call step in a subscription keeps the guest.
 	h := sha256.New()
-	for _, k := range keys {
+	for _, k := range []string{"guest_id", "reg1", "reg2", "reg3", "reg4"} {
 		fmt.Fprintf(h, "%d:%s=%d:%s;", len(k), k, len(cfg[k]), cfg[k])
 	}
 	return guestFilePrefix + hex.EncodeToString(h.Sum(nil)[:6]) + ".json"

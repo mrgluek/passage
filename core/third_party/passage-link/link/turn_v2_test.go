@@ -95,7 +95,8 @@ func TestTURNV2RejectsInvalidParameters(t *testing.T) {
 		},
 		"fast":             func(r Route) { setEntry(r, "rate_kb", 9000) },
 		"cloak":            func(r Route) { r.Params["cloak"] = "dtls" },
-		"dial ip":          func(r Route) { r.Params["dial_ip"] = "example.org" },
+		"dial ip":          func(r Route) { setEntry(r, "dial_ip", "example.org") },
+		"sni":              func(r Route) { setEntry(r, "sni", "192.0.2.1") },
 		"relay":            func(r Route) { setEntry(r, "relays", []any{"https://turn.example.com"}) },
 		"no relay":         func(r Route) { setEntry(r, "relays", []any{}) },
 		"kind":             func(r Route) { setEntry(r, "kind", "other") },
@@ -123,8 +124,9 @@ func TestTURNV2RejectsInvalidParameters(t *testing.T) {
 	} {
 		r := good()
 		mutate(r)
-		if _, err := ValidateRoute(r); err == nil {
-			t.Errorf("accepted %s", name)
+		// Never an error (that would drop the bundle): the route is unsupported.
+		if ok, err := ValidateRoute(r); ok || err != nil {
+			t.Errorf("%s: supported %v, error %v", name, ok, err)
 		}
 	}
 	// The wire is part of the identity: v1 parameters are not v2 parameters.
@@ -146,5 +148,46 @@ func TestTURNV2IsUnknownToTheV1Wire(t *testing.T) {
 	r.Wire = "turn-v9"
 	if ok, err := ValidateRoute(r); ok || err != nil {
 		t.Fatalf("unknown wire: %v %v", ok, err)
+	}
+}
+
+// A later version adds provider kinds, cloaks and keys. This version must
+// step over such a route and keep the rest of the bundle.
+func TestTURNV2FutureRouteIsSkippedNotFatal(t *testing.T) {
+	future := map[string]func(Route){
+		"kind":      func(r Route) { r.Params["providers"].([]any)[0].(map[string]any)["kind"] = "external-services" },
+		"cloak":     func(r Route) { r.Params["cloak"] = "dtls" },
+		"route key": func(r Route) { r.Params["priority_hint"] = 3 },
+		"entry key": func(r Route) { r.Params["providers"].([]any)[0].(map[string]any)["burst"] = 9 },
+		"all together": func(r Route) {
+			r.Params["cloak"] = "dtls"
+			r.Params["x"] = 1
+			r.Params["providers"].([]any)[0].(map[string]any)["kind"] = "next"
+		},
+	}
+	for name, mutate := range future {
+		r := turnV2Route(secretEntry(nil))
+		mutate(r)
+		raw, err := Encode(bundle(r, fixture("wss")), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := Decode(raw, nil)
+		if err != nil {
+			t.Fatalf("%s: the whole bundle was dropped: %v", name, err)
+		}
+		if len(decoded.Unsupported) != 1 || decoded.Unsupported[0] != "relay2" {
+			t.Fatalf("%s: unsupported %v", name, decoded.Unsupported)
+		}
+	}
+	// An entry of a future kind next to one this version runs: the route
+	// stays supported and the client uses the entry it knows.
+	r := turnV2Route(map[string]any{"kind": "next-kind", "cfg": map[string]any{"a": "b"}}, secretEntry(nil))
+	if ok, err := ValidateRoute(r); !ok || err != nil {
+		t.Fatalf("mixed list: %v %v", ok, err)
+	}
+	p, _ := Params[TURNV2Params](r)
+	if u := p.Usable(); len(u.Providers) != 1 || u.Providers[0].Kind != "secret" {
+		t.Fatalf("usable %+v", u.Providers)
 	}
 }

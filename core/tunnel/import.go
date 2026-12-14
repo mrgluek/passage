@@ -66,6 +66,9 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 	if decoded.Bundle.Sub != nil {
 		return result, errors.New("subscription bundle requires an invite")
 	}
+	if decoded.Signature != "trusted_author" {
+		decoded.Bundle.Routes = withoutScripts(decoded.Bundle.Routes)
+	}
 	for _, r := range decoded.Bundle.Routes {
 		result.IDs = append(result.IDs, r.ID)
 	}

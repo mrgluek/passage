@@ -72,12 +72,16 @@ func (s *turnV2Stats) sample(d time.Duration) time.Duration {
 // turnV2Entry is one provider of a route: its credentials, how many paths it
 // carries and how fast each may go.
 type turnV2Entry struct {
-	idx    int
-	kind   string
-	creds  *credManager
-	rateKB int
-	want   int
-	live   atomic.Int64 // its paths up now, over all sessions
+	idx       int
+	kind      string
+	creds     *credManager
+	rateKB    int
+	want      int
+	dialIP    string
+	sni       string
+	live      atomic.Int64 // its paths up now, over all sessions
+	allocs    atomic.Int64 // allocations held or being opened or released, over all sessions
+	authFails atomic.Int64 // allocation attempts in a row the relay rejected
 
 	mu       sync.Mutex
 	next     int
@@ -90,7 +94,7 @@ type turnV2 struct {
 	log     func(string)
 	stats   turnV2Stats
 	live    atomic.Int64            // paths up now, over all sessions
-	mux     atomic.Pointer[turnMux] // the newest session's, for tests
+	mux     atomic.Pointer[turnMux] // the newest session's
 	bytes   atomic.Int64            // framed bytes sent and received
 
 	refreshEvery, ageEvery, retryEvery time.Duration
@@ -110,6 +114,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 	if _, err := newCloak(p.Cloak, nil); err != nil {
 		return nil, err
 	}
+	p = p.Usable() // entries of kinds from a later version are left out
 	v := &turnV2{p: p, log: opt.Log, refreshEvery: turnV2RefreshEvery, ageEvery: turnV2AgeEvery, retryEvery: turnV2RetryEvery}
 	plan := p.PathPlan()
 	for i, e := range p.Providers {
@@ -123,7 +128,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		}
 		cm := newCredManager(provider, opt.Log)
 		cm.label = label
-		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], cooldown: map[string]time.Time{}})
+		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, cooldown: map[string]time.Time{}})
 	}
 	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
 	if err != nil {
@@ -146,9 +151,9 @@ func turnV2RouteParams(p links.TURNV2Params) map[string]any {
 		for j, r := range e.Relays {
 			relays[j] = r
 		}
-		list[i] = map[string]any{"kind": e.Kind, "cfg": cfg, "relays": relays, "paths": int(e.Paths), "rate_kb": int(e.RateKB)}
+		list[i] = map[string]any{"kind": e.Kind, "cfg": cfg, "relays": relays, "paths": int(e.Paths), "rate_kb": int(e.RateKB), "dial_ip": e.DialIP, "sni": e.SNI}
 	}
-	return map[string]any{"exit": p.Exit, "key": p.Key, "providers": list, "paths": int(p.Paths), "cloak": p.Cloak, "dial_ip": p.DialIP, "sni": p.SNI}
+	return map[string]any{"exit": p.Exit, "key": p.Key, "providers": list, "paths": int(p.Paths), "cloak": p.Cloak}
 }
 
 // turnPath is one allocation: a relay wire, a cloak, and a pacer.
@@ -161,6 +166,7 @@ type turnPath struct {
 	e        *turnV2Entry
 	v        *turnV2
 	retiring atomic.Bool // a replacement is being opened or is up; do not replace again
+	once     sync.Once
 }
 
 func (p *turnPath) send(b []byte) error {
@@ -168,7 +174,31 @@ func (p *turnPath) send(b []byte) error {
 	p.v.bytes.Add(int64(len(framed)))
 	return p.out.enqueue(framed, nil)
 }
-func (p *turnPath) close() { p.out.close(); p.wire.close() }
+
+// close stops the pacer and gives the allocation back to the relay (a
+// refresh with lifetime 0, best effort) before the socket goes, so idle
+// sessions do not leave allocations behind for the relay's 10 per address.
+func (p *turnPath) close() {
+	p.once.Do(func() {
+		p.out.close()
+		go func() {
+			defer p.e.allocs.Add(-1)
+			defer p.wire.close()
+			select {
+			case <-p.wire.done:
+				return
+			default:
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			p.wire.request(ctx, 4, []turnAttr{{0xd, turnU32(0)}}, true)
+		}()
+	})
+}
+
+// Rate is the pacing rate of the path in bytes a second, as the multipath
+// transport reads it from a path that announces its provider's rate.
+func (p *turnPath) Rate() int { return p.e.rateKB * 1000 }
 func (p *turnPath) refresh(ctx context.Context) error {
 	_, err := p.wire.request(ctx, 4, []turnAttr{{0xd, turnU32(600)}}, true)
 	if err == nil {
@@ -180,6 +210,7 @@ func (p *turnPath) refresh(ctx context.Context) error {
 var (
 	errRelayUnreachable = errors.New("relay unreachable")
 	errRelayRefused     = errors.New("relay refused")
+	errRelayBusy        = errors.New("relay allocations in use")
 )
 
 // relayError drops the detail of a network error, which holds an address.
@@ -203,6 +234,21 @@ func relayError(err error) error {
 // rejects the credentials makes one new fetch; a relay that does not answer
 // is put aside for a while and the next address is tried.
 func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
+	// A client never holds more allocations of a provider than it plans for
+	// plus one to replace a path with: sessions come and go, the relay keeps
+	// 10 per address.
+	if e.allocs.Add(1) > int64(e.want+1) {
+		e.allocs.Add(-1)
+		return nil, errRelayBusy
+	}
+	p, err := v.openPathSlot(ctx, e)
+	if err != nil {
+		e.allocs.Add(-1)
+	}
+	return p, err
+}
+
+func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
 	var last error = errRelayUnreachable
 	for attempt := 0; attempt < 2; attempt++ {
 		creds, gen, err := e.creds.Get(ctx)
@@ -211,13 +257,15 @@ func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error
 		}
 		w, err := v.allocate(ctx, e, creds)
 		if errors.Is(err, errTURNAuth) {
-			e.creds.Invalidate()
+			e.creds.Invalidate(gen)
+			e.authFails.Add(1)
 			last = err
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
+		e.authFails.Store(0)
 		cloak, err := newCloak(v.p.Cloak, wssKey(v.p.Key, nil, "turn-v2 cloak"))
 		if err != nil {
 			w.close()
@@ -247,7 +295,7 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	}
 	var last error
 	for _, relay := range order {
-		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: v.p.DialIP, SNI: v.p.SNI, MaxData: turnV2MaxData})
+		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData})
 		if err == nil {
 			return w, nil
 		}
@@ -316,6 +364,11 @@ func (m *turnMux) send(b []byte) error {
 
 func (m *turnMux) add(p *turnPath) {
 	m.mu.Lock()
+	if m.ctx.Err() != nil { // the session ended while the allocation was opening
+		m.mu.Unlock()
+		p.close()
+		return
+	}
 	m.paths = append(m.paths, p)
 	m.notifyLocked()
 	m.mu.Unlock()
@@ -343,7 +396,7 @@ func (m *turnMux) drop(p *turnPath) bool {
 func (m *turnMux) remove(p *turnPath) { m.drop(p); p.close() }
 
 func (m *turnMux) read(p *turnPath) {
-	defer m.drop(p)
+	defer m.remove(p)
 	for {
 		select {
 		case b := <-p.wire.data:
@@ -390,7 +443,8 @@ func (m *turnMux) close() {
 
 // retryDelay is how long to leave provider e alone after a failure.
 func (m *turnMux) retryDelay(e *turnV2Entry) time.Duration {
-	return min(max(m.v.retryEvery, e.creds.Backoff()), turnV2RetryMax)
+	d := m.v.retryEvery << min(e.authFails.Load(), 6) // credentials the relay keeps rejecting are not retried every few seconds
+	return min(max(d, e.creds.Backoff()), turnV2RetryMax)
 }
 
 // keep holds provider e at its path count for the life of the session: it
@@ -471,7 +525,7 @@ func (m *turnMux) maintain() {
 					continue
 				}
 				if errors.Is(err, errTURNAuth) {
-					p.e.creds.Invalidate()
+					p.e.creds.Invalidate(p.gen)
 				}
 				go m.replace(p, true)
 			}
@@ -639,7 +693,8 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	}
 	rate := v.rate
 	v.mu.Unlock()
-	s := &TURNPathStats{Up: int(v.live.Load()), KBps: int(rate + 0.5), Providers: []TURNProviderStats{}}
+	s := &TURNPathStats{KBps: int(rate + 0.5), Providers: []TURNProviderStats{}}
+	cur := v.mux.Load() // the newest session: paths of older ones still closing do not count
 	var oldest time.Duration
 	haveAny := false
 	var outcomes []string
@@ -649,9 +704,14 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 			haveAny = true
 			oldest = max(oldest, age)
 		}
+		up := 0
+		if cur != nil {
+			up = cur.count(e)
+		}
+		s.Up += up
 		s.Total += e.want
 		outcomes = append(outcomes, outcome)
-		s.Providers = append(s.Providers, TURNProviderStats{Kind: e.kind, Up: int(e.live.Load()), Total: e.want, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome})
+		s.Providers = append(s.Providers, TURNProviderStats{Kind: e.kind, Up: up, Total: e.want, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome})
 	}
 	s.Creds, s.Provider = credAgeBucket(oldest, haveAny), strings.Join(outcomes, ",")
 	if tx := v.stats.tx.Load(); tx > 0 {

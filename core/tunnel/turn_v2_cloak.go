@@ -119,7 +119,7 @@ type paced struct {
 const paceQueue = 128
 
 func newPaceSender(rateKB int, write func([]byte, net.Addr) error) *paceSender {
-	p := &paceSender{rate: float64(rateKB) * 1024, write: write, queue: make(chan paced, paceQueue), done: make(chan struct{}), now: time.Now, sleep: time.Sleep}
+	p := &paceSender{rate: float64(rateKB) * 1000, write: write, queue: make(chan paced, paceQueue), done: make(chan struct{}), now: time.Now, sleep: time.Sleep}
 	go p.run()
 	return p
 }

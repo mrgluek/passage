@@ -52,9 +52,10 @@ const (
 	classRefused                       // captcha, rate limit or block: stop for a while
 	classPaced                         // our own pacing declined to ask
 	classConfig                        // the route's provider settings cannot work
+	classGuest                         // the service does not know the stored guest
 )
 
-var providerClassText = map[providerClass]string{classNetwork: "network", classRejected: "rejected", classRefused: "refused", classPaced: "paced", classConfig: "config"}
+var providerClassText = map[providerClass]string{classNetwork: "network", classRejected: "rejected", classRefused: "refused", classPaced: "paced", classConfig: "config", classGuest: "rejected"}
 
 // providerError carries a step label and a class, never a URL or a body.
 type providerError struct {
@@ -109,6 +110,7 @@ func (p *secretProvider) Fetch(context.Context) (Credentials, error) {
 // Credential lifetime rules.
 const (
 	credRefetchAge    = 50 * time.Minute // new credentials this old, so a long session does not die all at once
+	credExpiryMargin  = 2 * time.Minute
 	credRefetchSpace  = 10 * time.Minute // at most one proactive fetch in this time
 	refusalBackoffMin = time.Minute
 	refusalBackoffMax = 30 * time.Minute
@@ -160,6 +162,9 @@ func (m *credManager) due(now time.Time) bool {
 	}
 	if f, ok := m.p.(fixedProvider); ok && f.Fixed() {
 		return false
+	}
+	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires.Add(-credExpiryMargin)) && now.Sub(m.attempt) >= time.Minute {
+		return true // a short lifetime from the provider beats the fixed age
 	}
 	return now.Sub(m.fetched) >= credRefetchAge && now.Sub(m.attempt) >= credRefetchSpace
 }
@@ -271,9 +276,13 @@ func (m *credManager) fetch(f *credFlight) {
 
 // Invalidate says the relay rejected the current credentials; the next Get
 // fetches new ones, within the provider's pacing.
-func (m *credManager) Invalidate() {
+// gen is the generation the rejected credentials came from; a rejection of
+// older credentials, when new ones are already in, changes nothing.
+func (m *credManager) Invalidate(gen int) {
 	m.mu.Lock()
-	m.stale = true
+	if gen == m.gen {
+		m.stale = true
+	}
 	m.mu.Unlock()
 }
 
@@ -307,4 +316,34 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 		return newGuestProvider(cfg, opt)
 	}
 	return nil, errors.New("unknown relay provider")
+}
+
+// needsTrustedAuthor reports a route that carries a provider script (the
+// service-guest kind): the app would send requests the route's publisher
+// wrote, so only the trusted author's signed subscription may install it.
+func needsTrustedAuthor(r links.Route) bool {
+	if r.Type != "turn" || r.Wire != "turn-v2" {
+		return false
+	}
+	p, err := links.Params[links.TURNV2Params](r)
+	if err != nil {
+		return false // unsupported anyway
+	}
+	for _, e := range p.Providers {
+		if e.Kind == "service-guest" {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutScripts drops the routes that need the trusted author.
+func withoutScripts(routes []links.Route) []links.Route {
+	out := make([]links.Route, 0, len(routes))
+	for _, r := range routes {
+		if !needsTrustedAuthor(r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }

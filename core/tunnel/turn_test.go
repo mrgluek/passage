@@ -30,19 +30,21 @@ import (
 const turnTestSecret = "test-secret"
 
 type testTURN struct {
-	t       *testing.T
-	exit    net.Addr
-	loss    bool
-	static  bool
-	padded  atomic.Int64
-	inits   atomic.Int64
-	packets atomic.Int64
-	maxData int                    // largest ChannelData payload; 0 means 1200
-	deny    func(user string) bool // answers 401 to authenticated requests of this user
-	peers   atomic.Int64           // allocations opened
-	rx      atomic.Int64           // bytes of ChannelData received from clients
-	shaped  atomic.Int64           // ChannelData payloads that start like an RTP packet
-	plain   atomic.Int64
+	t        *testing.T
+	exit     net.Addr
+	loss     bool
+	static   bool
+	padded   atomic.Int64
+	inits    atomic.Int64
+	packets  atomic.Int64
+	maxData  int                    // largest ChannelData payload; 0 means 1200
+	deny     func(user string) bool // answers 401 to authenticated requests of this user
+	peers    atomic.Int64           // allocations opened
+	released atomic.Int64           // allocations given back with lifetime 0
+	peak     atomic.Int64           // most allocations held at once
+	rx       atomic.Int64           // bytes of ChannelData received from clients
+	shaped   atomic.Int64           // ChannelData payloads that start like an RTP packet
+	plain    atomic.Int64
 }
 type testTURNPeer struct {
 	server *testTURN
@@ -60,7 +62,9 @@ func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
 	}
 	s.t.Cleanup(func() { relay.Close() })
 	p := &testTURNPeer{server: s, relay: relay, write: write}
-	s.peers.Add(1)
+	if held := s.peers.Add(1) - s.released.Load(); held > s.peak.Load() {
+		s.peak.Store(held)
+	}
 	go func() {
 		for {
 			b := make([]byte, 2048)
@@ -188,6 +192,9 @@ func (p *testTURNPeer) handle(b []byte) {
 	if kind == 3 && !bytes.Equal(a[0x19], turnU32(17<<24)) {
 		p.server.t.Error("invalid requested transport")
 		return
+	}
+	if kind == 4 && bytes.Equal(a[0xd], turnU32(0)) {
+		p.server.released.Add(1)
 	}
 	p.write(turnMessage(kind|0x100, id, []turnAttr{{0xd, turnU32(600)}}, p.key))
 }

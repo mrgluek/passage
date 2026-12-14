@@ -13,7 +13,9 @@
   number did not change.
 - A new relay route type, `turn-v2`, that older versions skip. It exists only
   when a subscription carries it, is tried last, and shows one line per route
-  in the status data of reports (`paths`, `relay_paths`).
+  in the status data of reports (`paths`, `relay_paths`). Routes that run a
+  provider script are installed only from the trusted author's signed
+  subscription, and a route from a later version is skipped, never fatal.
 
 ## 0.9.21
 

@@ -283,7 +283,7 @@ func TestCredManagerInvalidateAndFailedProactiveFetch(t *testing.T) {
 		t.Fatal("proactive fetches closer than ten minutes")
 	}
 	// A rejected credential is not served again: the caller sees the error.
-	m.Invalidate()
+	m.Invalidate(1)
 	if _, _, err := m.Get(context.Background()); err == nil {
 		t.Fatal("rejected credentials served after a failed fetch")
 	}

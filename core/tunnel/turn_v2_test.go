@@ -141,9 +141,8 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 			}
 		}()
 		host, port, _ := net.SplitHostPort(relay.LocalAddr().String())
-		p.DialIP = host
 		p.Providers = append(p.Providers, links.ProviderEntry{Kind: "secret", Cfg: map[string]string{"secret": turnTestSecret},
-			Relays: []string{"turn:turn.example.com:" + port}, Paths: uint8(max(pv.paths, 1)), RateKB: uint16(pv.rateKB)})
+			Relays: []string{"turn:turn.example.com:" + port}, DialIP: host, Paths: uint8(max(pv.paths, 1)), RateKB: uint16(pv.rateKB)})
 		env.srvs = append(env.srvs, srv)
 		if env.relay == "" {
 			env.relay = relay.LocalAddr().String()
@@ -230,7 +229,7 @@ func TestTURNV2EndToEnd(t *testing.T) {
 
 func TestTURNV2AndV1ShareOneExit(t *testing.T) {
 	v2 := v2Fixture(t, v2Opts{})
-	v1, err := NewTURNClient(links.TURNParams{Relay: v2.params.Providers[0].Relays[0], Exit: v2.params.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: v2.params.DialIP})
+	v1, err := NewTURNClient(links.TURNParams{Relay: v2.params.Providers[0].Relays[0], Exit: v2.params.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: v2.params.Providers[0].DialIP})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,12 +565,12 @@ func TestTURNV2RoutePool(t *testing.T) {
 	env := v2Fixture(t, v2Opts{})
 	pr := env.params
 	entry := func(kind string, cfg map[string]any) map[string]any {
-		return map[string]any{"kind": kind, "cfg": cfg, "relays": []any{pr.Providers[0].Relays[0]}, "paths": 1}
+		return map[string]any{"kind": kind, "cfg": cfg, "relays": []any{pr.Providers[0].Relays[0]}, "paths": 1, "dial_ip": pr.Providers[0].DialIP}
 	}
 	r := links.Route{ID: "relay2", Type: "turn", Wire: "turn-v2", Params: map[string]any{
-		"exit": pr.Exit, "key": pr.Key, "dial_ip": pr.DialIP,
+		"exit": pr.Exit, "key": pr.Key,
 		"providers": []any{entry("secret", map[string]any{"secret": turnTestSecret})}}}
-	old := links.Route{ID: "old", Type: "turn", Wire: "turn-v1", Params: map[string]any{"relay": pr.Providers[0].Relays[0], "exit": pr.Exit, "key": pr.Key, "secret": turnTestSecret, "dial_ip": pr.DialIP}}
+	old := links.Route{ID: "old", Type: "turn", Wire: "turn-v1", Params: map[string]any{"relay": pr.Providers[0].Relays[0], "exit": pr.Exit, "key": pr.Key, "secret": turnTestSecret, "dial_ip": pr.Providers[0].DialIP}}
 	// A provider list the app cannot run (no steps for the guest provider) leaves that route out.
 	bad := links.Route{ID: "broken", Type: "turn", Wire: "turn-v2", Params: map[string]any{"exit": pr.Exit, "key": pr.Key,
 		"providers": []any{entry("service-guest", map[string]any{"call1": `{"url":"https://example.org/"}`})}}}
