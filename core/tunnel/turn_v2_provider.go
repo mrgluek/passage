@@ -40,6 +40,10 @@ type Provider interface {
 	Fetch(ctx context.Context) (Credentials, error)
 }
 
+// invalidator is implemented by providers that cache: the relay rejected what
+// they handed out, so the next Fetch must not serve it again.
+type invalidator interface{ Invalidate() }
+
 // fixedProvider is implemented by providers whose credentials never expire.
 type fixedProvider interface{ Fixed() bool }
 
@@ -282,6 +286,9 @@ func (m *credManager) Invalidate(gen int) {
 	m.mu.Lock()
 	if gen == m.gen {
 		m.stale = true
+		if i, ok := m.p.(invalidator); ok {
+			i.Invalidate()
+		}
 	}
 	m.mu.Unlock()
 }
@@ -314,13 +321,16 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 		return &secretProvider{relays: e.Relays, secret: cfg["secret"]}, nil
 	case "service-guest":
 		return newGuestProvider(cfg, opt)
+	case "external-services":
+		return newExtProvider(cfg)
 	}
 	return nil, errors.New("unknown relay provider")
 }
 
 // needsTrustedAuthor reports a route that carries a provider script (the
-// service-guest kind): the app would send requests the route's publisher
-// wrote, so only the trusted author's signed subscription may install it.
+// service-guest kind) or names the site an external-services provider
+// contacts: the app would send requests to places the route's publisher
+// chose, so only the trusted author's signed subscription may install it.
 func needsTrustedAuthor(r links.Route) bool {
 	if r.Type != "turn" || r.Wire != "turn-v2" {
 		return false
@@ -330,7 +340,7 @@ func needsTrustedAuthor(r links.Route) bool {
 		return false // unsupported anyway
 	}
 	for _, e := range p.Providers {
-		if e.Kind == "service-guest" {
+		if e.Kind == "service-guest" || e.Kind == "external-services" {
 			return true
 		}
 	}

@@ -176,7 +176,7 @@ const (
 )
 
 // turnV2Kinds are the provider kinds this version runs.
-var turnV2Kinds = map[string]bool{"static": true, "secret": true, "service-guest": true}
+var turnV2Kinds = map[string]bool{"static": true, "secret": true, "service-guest": true, "external-services": true}
 
 // Usable returns p with the entries of kinds this version does not know
 // left out. A later version may add kinds; a route that still has an entry
@@ -252,6 +252,10 @@ func validTURNV2(p TURNV2Params) error {
 	return nil
 }
 
+// ValidateProviderEntry checks one provider entry the way a route's
+// validation does.
+func ValidateProviderEntry(e ProviderEntry) error { return validProviderEntry(e) }
+
 func validProviderEntry(e ProviderEntry) error {
 	if e.DialIP != "" && net.ParseIP(e.DialIP) == nil {
 		return errors.New("invalid TURN dial IP")
@@ -292,8 +296,56 @@ func validProviderEntry(e ProviderEntry) error {
 		if cfg["call1"] == "" {
 			return errors.New("invalid provider")
 		}
+	case "external-services":
+		if err := validExternalServices(cfg); err != nil {
+			return err
+		}
 	default:
 		return errors.New("invalid provider")
+	}
+	return nil
+}
+
+// validExternalServices checks the settings of the external-services kind:
+// "site" (host or host:port), optional "config_url" (https) and "ws_url"
+// (wss), "relay" (udp, tcp or tls) and "own" ("1" for a trusted own server).
+func validExternalServices(cfg map[string]string) error {
+	bad := errors.New("invalid provider")
+	for k := range cfg {
+		switch k {
+		case "site", "config_url", "ws_url", "relay", "own":
+		default:
+			return bad
+		}
+	}
+	host := cfg["site"]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		if err := validateHostPort(host, false); err != nil {
+			return bad
+		}
+		host = h
+	}
+	if net.ParseIP(host) == nil && !validZone(host) {
+		return bad
+	}
+	for key, scheme := range map[string]string{"config_url": "https", "ws_url": "wss"} {
+		if v := cfg[key]; v != "" {
+			u, err := url.Parse(v)
+			if err != nil || u.Scheme != scheme || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(v) > 512 {
+				return bad
+			}
+			if net.ParseIP(u.Hostname()) == nil && !validZone(u.Hostname()) {
+				return bad
+			}
+		}
+	}
+	switch cfg["relay"] {
+	case "", "udp", "tcp", "tls":
+	default:
+		return bad
+	}
+	if v := cfg["own"]; v != "" && v != "1" {
+		return bad
 	}
 	return nil
 }
