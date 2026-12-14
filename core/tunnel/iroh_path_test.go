@@ -131,3 +131,32 @@ func TestRoutePoolReportsIrohPath(t *testing.T) {
 		t.Fatalf("lines %q", lines)
 	}
 }
+
+// Direct shows the route's own setting, also before any path is reported,
+// and the last path stays visible once the helper stopped.
+func TestRouteStateDirectAndLastPath(t *testing.T) {
+	client, err := newRoutePool(Config{PrivateDir: t.TempDir(), Routes: []links.Route{{ID: "fi", Type: "iroh", Direct: true}, {ID: "de", Type: "iroh"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := client.(*routePool)
+	defer p.Close()
+	fi := slices.Index(p.ids, "fi")
+	states := p.states()
+	if !states[fi].Direct || states[fi].IrohPath != nil || states[1-fi].Direct {
+		t.Fatalf("states %+v %+v", states[fi], states[1-fi])
+	}
+	b, _ := json.Marshal(states)
+	if strings.Count(string(b), `"direct":true`) != 1 {
+		t.Fatalf("json %s", b)
+	}
+	paths := p.clients[fi].(*irohClient).paths
+	paths.set("direct")
+	if got := p.states()[fi].IrohPath; got.Path != "direct" || got.LastPath != "" {
+		t.Fatalf("running %+v", got)
+	}
+	paths.set("")
+	if got := p.states()[fi].IrohPath; got.Path != "" || got.LastPath != "direct" {
+		t.Fatalf("stopped %+v", got)
+	}
+}

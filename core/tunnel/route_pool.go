@@ -665,6 +665,9 @@ type RouteState struct {
 	Reason string            `json:"reason,omitempty"`
 	Stalls int64             `json:"stalls"`
 	Recent *RouteRecentStats `json:"recent,omitempty"`
+	// Direct is the route's own setting: set with no IrohPath means no path
+	// was reported yet.
+	Direct bool `json:"direct,omitempty"`
 	// IrohPath is set for an iroh route once its helper reported a path.
 	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 }
@@ -702,6 +705,7 @@ func (p *routePool) states() []RouteState {
 			out[i].Recent = p.recent[i].snapshot()
 		}
 		if ic, ok := c.(*irohClient); ok {
+			out[i].Direct = ic.route.Direct
 			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
 		}
 	}
