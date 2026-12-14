@@ -44,6 +44,11 @@ type Provider interface {
 // they handed out, so the next Fetch must not serve it again.
 type invalidator interface{ Invalidate() }
 
+// relayFilter is implemented by providers whose relay addresses come from a
+// third party: the allocation must dial public addresses only, checked when
+// the connection is made.
+type relayFilter interface{ PublicRelaysOnly() bool }
+
 // fixedProvider is implemented by providers whose credentials never expire.
 type fixedProvider interface{ Fixed() bool }
 
@@ -129,7 +134,8 @@ type credManager struct {
 	p     Provider
 	now   func() time.Time
 	log   func(string)
-	label string // prefix of status lines: "relay provider", or with a number when a route has several
+	label string          // prefix of status lines: "relay provider", or with a number when a route has several
+	base  context.Context // fetches stop with it (the route's life); nil means they run to their timeout
 
 	mu       sync.Mutex
 	cur      *Credentials
@@ -237,7 +243,11 @@ func (m *credManager) wait(ctx context.Context, f *credFlight) (Credentials, int
 func (m *credManager) fetch(f *credFlight) {
 	// The fetch outlives the caller that started it: others may be waiting, and
 	// the provider's pacing makes a cancelled half-flow worse than a finished one.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	parent := m.base
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	c, err := m.p.Fetch(ctx)
 	m.mu.Lock()
@@ -322,25 +332,27 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 	case "service-guest":
 		return newGuestProvider(cfg, opt)
 	case "external-services":
-		return newExtProvider(cfg)
+		return newExtProvider(cfg, opt.Dir)
 	}
 	return nil, errors.New("unknown relay provider")
 }
 
-// needsTrustedAuthor reports a route that carries a provider script (the
-// service-guest kind) or names the site an external-services provider
-// contacts: the app would send requests to places the route's publisher
-// chose, so only the trusted author's signed subscription may install it.
+// needsTrustedAuthor reports a turn-v2 route that only the trusted author's
+// signed subscription may install: any entry of a kind other than the plain
+// static and secret ones (a provider script, a site to contact, or a kind
+// this version does not know), and a route this version cannot read. It is
+// an allow list: a build that predates a kind must not store it from an
+// unsigned link, because a later build would run it.
 func needsTrustedAuthor(r links.Route) bool {
 	if r.Type != "turn" || r.Wire != "turn-v2" {
 		return false
 	}
 	p, err := links.Params[links.TURNV2Params](r)
 	if err != nil {
-		return false // unsupported anyway
+		return true
 	}
 	for _, e := range p.Providers {
-		if e.Kind == "service-guest" || e.Kind == "external-services" {
+		if e.Kind != "static" && e.Kind != "secret" {
 			return true
 		}
 	}

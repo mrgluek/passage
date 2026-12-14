@@ -80,16 +80,17 @@ type turnV2Events struct {
 // turnV2Entry is one provider of a route: its credentials, how many paths it
 // carries and how fast each may go.
 type turnV2Entry struct {
-	idx       int
-	kind      string
-	creds     *credManager
-	rateKB    int
-	want      int
-	dialIP    string
-	sni       string
-	live      atomic.Int64 // its paths up now, over all sessions
-	allocs    atomic.Int64 // allocations held (in use or idle), being opened or released
-	authFails atomic.Int64 // allocation attempts in a row the relay rejected
+	idx        int
+	kind       string
+	creds      *credManager
+	rateKB     int
+	want       int
+	dialIP     string
+	sni        string
+	publicOnly bool         // dial public relay addresses only
+	live       atomic.Int64 // its paths up now, over all sessions
+	allocs     atomic.Int64 // allocations held (in use or idle), being opened or released
+	authFails  atomic.Int64 // allocation attempts in a row the relay rejected
 
 	mu       sync.Mutex
 	next     int
@@ -149,7 +150,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		}
 		cm := newCredManager(provider, opt.Log)
 		cm.label = label
-		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, cooldown: map[string]time.Time{}})
+		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, publicOnly: publicOnly(provider), cooldown: map[string]time.Time{}})
 	}
 	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
 	if err != nil {
@@ -157,6 +158,9 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 	}
 	c.params.Key = wssKey(p.Key, nil, "turn-v2")
 	c.turnV2 = v
+	for _, e := range v.entries {
+		e.creds.base = c.life
+	}
 	return c, nil
 }
 
@@ -326,7 +330,7 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	}
 	var last error
 	for _, relay := range order {
-		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData})
+		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData, PublicOnly: e.publicOnly})
 		if err == nil {
 			return w, nil
 		}
@@ -1035,4 +1039,9 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	}
 	s.Line = fmt.Sprintf("relay route %s: %d/%d paths, %d KB/s, %.1f%% resent, credentials %s, %s %s", id, s.Up, s.Total, s.KBps, s.ResentPct, s.Creds, word, s.Provider)
 	return s
+}
+
+func publicOnly(p Provider) bool {
+	f, ok := p.(relayFilter)
+	return ok && f.PublicRelaysOnly()
 }

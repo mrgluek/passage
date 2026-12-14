@@ -294,6 +294,7 @@ var errTURNAuth = errors.New("TURN credentials rejected")
 type turnTarget struct {
 	Relay, Exit, Username, Credential, Secret, DialIP, SNI string
 	MaxData                                                int
+	PublicOnly                                             bool // refuse non-public addresses when dialing
 }
 
 func openTURN(ctx context.Context, p links.TURNParams) (*turnWire, error) {
@@ -315,7 +316,11 @@ func openTURNTarget(ctx context.Context, p turnTarget) (*turnWire, error) {
 	if u.Scheme == "turns" || u.Query().Get("transport") == "tcp" {
 		network = "tcp"
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(cmp.Or(p.DialIP, u.Hostname()), port))
+	dialer := &net.Dialer{}
+	if p.PublicOnly {
+		dialer.Control = publicOnlyControl
+	}
+	conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(cmp.Or(p.DialIP, u.Hostname()), port))
 	if err != nil {
 		return nil, err
 	}

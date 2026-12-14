@@ -2,6 +2,9 @@ package tunnel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -9,6 +12,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,13 +38,17 @@ import (
 const (
 	extFloor        = 3 * time.Second // between two requests
 	extFlowsPerHour = 6
-	extMinLeft      = 10 * time.Minute // cached credentials with less left are replaced
+	extMinLeft      = 10 * time.Minute // cached credentials with less left are replaced (a third of a short lifetime)
+	extMinLife      = 90 * time.Second // shorter lifetimes are not usable
+	extMaxScan      = 32               // service entries looked at
+	extMaxLookups   = 8                // name lookups per reply
 	extUnknownLife  = 30 * time.Minute // cache time when the reply states no expiry
 	extMaxLife      = 48 * time.Hour
 	extConfigLimit  = 256 << 10
 	extFrameLimit   = 1 << 20
 	extReadTimeout  = 15 * time.Second
 	extMaxRelays    = 8
+	extFilePrefix   = "relay-ext-"
 )
 
 type extProvider struct {
@@ -55,18 +64,24 @@ type extProvider struct {
 	sleep     func(context.Context, time.Duration) error
 	lookup    func(ctx context.Context, host string) ([]netip.Addr, error)
 
+	dir, file string // private directory and file name for the state kept across restarts
+
 	invalid atomic.Bool // the relay rejected the cached credentials
 
-	mu     sync.Mutex // one flow at a time
-	cached *Credentials
-	until  time.Time // cache valid until
-	lastAt time.Time
-	flows  []time.Time
+	mu         sync.Mutex // one flow at a time
+	cached     *Credentials
+	until      time.Time // cache valid until
+	life       time.Duration
+	lastAt     time.Time
+	flows      []time.Time
+	refusals   int       // refusals in a row
+	refusedTil time.Time // no flow before this
+	loaded     bool
 }
 
 var extDomain = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 
-func newExtProvider(cfg map[string]string) (*extProvider, error) {
+func newExtProvider(cfg map[string]string, dir ...string) (*extProvider, error) {
 	bad := &providerError{class: classConfig}
 	// The link validator already checked the shape; check again here so the
 	// provider is safe when built from anywhere.
@@ -75,6 +90,10 @@ func newExtProvider(cfg map[string]string) (*extProvider, error) {
 	}
 	p := &extProvider{site: cfg["site"], configURL: cfg["config_url"], wsURL: cfg["ws_url"], prefer: cfg["relay"], own: cfg["own"] == "1",
 		floor: extFloor, readLimit: extReadTimeout, now: time.Now, sleep: sleepContext}
+	if len(dir) > 0 {
+		p.dir = dir[0]
+	}
+	p.file = extFileName(cfg)
 	if p.own {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.Proxy = nil
@@ -82,8 +101,10 @@ func newExtProvider(cfg map[string]string) (*extProvider, error) {
 	} else {
 		p.client = guestClient()
 	}
+	p.client.CheckRedirect = p.checkRedirect
 	ws := *p.client
 	ws.Timeout = 0
+	ws.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	p.wsClient = &ws
 	p.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -96,33 +117,68 @@ func (p *extProvider) Kind() string { return "external-services" }
 // Invalidate says the relay rejected the credentials handed out last.
 func (p *extProvider) Invalidate() { p.invalid.Store(true) }
 
+// PublicRelaysOnly makes the allocations dial public addresses only, checked
+// at connect time, unless the entry names a trusted own server.
+func (p *extProvider) PublicRelaysOnly() bool { return !p.own }
+
+// flowCap is how many guest flows an hour a lifetime allows: six, and more
+// for short lifetimes so a refresh is never starved (about two a lifetime).
+func flowCap(life time.Duration) int {
+	if life >= 12*time.Minute || life <= 0 {
+		return extFlowsPerHour
+	}
+	return min(60, int(2*time.Hour/life))
+}
+
+// margin is how long before expiry the cache stops being served.
+func margin(life time.Duration) time.Duration {
+	return min(extMinLeft, life/3)
+}
+
 func (p *extProvider) Fetch(ctx context.Context) (Credentials, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
-	if p.invalid.Swap(false) {
-		p.cached = nil
+	if !p.loaded {
+		p.load(now)
+		p.loaded = true
 	}
-	if p.cached != nil && now.Add(extMinLeft).Before(p.until) {
+	if p.invalid.Swap(false) && p.cached != nil {
+		p.cached = nil
+		p.save()
+	}
+	if p.cached != nil && now.Add(margin(p.life)).Before(p.until) {
 		return *p.cached, nil
 	}
 	p.cached = nil
+	if now.Before(p.refusedTil) {
+		return Credentials{}, &providerError{step: "backoff", class: classRefused}
+	}
 	flows := p.flows[:0]
 	for _, t := range p.flows {
-		if now.Sub(t) < time.Hour {
+		if age := now.Sub(t); age >= 0 && age < time.Hour {
 			flows = append(flows, t)
 		}
 	}
 	p.flows = flows
-	if len(p.flows) >= extFlowsPerHour {
+	if len(p.flows) >= flowCap(p.life) {
 		return Credentials{}, &providerError{class: classPaced}
 	}
 	p.flows = append(p.flows, now)
 	c, until, err := p.flow(ctx)
 	if err != nil {
+		if class, _ := providerClassOf(err); class == classRefused {
+			p.refusals++
+			p.refusedTil = now.Add(min(refusalBackoffMin<<min(p.refusals-1, 10), refusalBackoffMax))
+		}
+		p.save()
 		return Credentials{}, err
 	}
+	p.refusals, p.refusedTil = 0, time.Time{}
+	p.invalid.Store(false) // a rejection that came while this flow ran was of the older credentials
 	p.cached, p.until = &c, until
+	p.life = until.Sub(now)
+	p.save()
 	return c, nil
 }
 
@@ -344,23 +400,23 @@ func (x *xmppConn) send(ctx context.Context, s string) error {
 	return x.c.Write(ctx, websocket.MessageText, []byte(s))
 }
 
-// recv returns the next frame and the local name of its root element.
-func (x *xmppConn) recv(ctx context.Context, step string) ([]byte, string, error) {
+// recvStart returns the next frame and its root element.
+func (x *xmppConn) recvStart(ctx context.Context, step string) ([]byte, xml.StartElement, error) {
 	rctx, cancel := context.WithTimeout(ctx, x.timeout)
 	defer cancel()
 	_, b, err := x.c.Read(rctx)
 	if err != nil {
-		return nil, "", &providerError{step: step, class: classNetwork}
+		return nil, xml.StartElement{}, &providerError{step: step, class: classNetwork}
 	}
 	d := xml.NewDecoder(strings.NewReader(string(b)))
 	d.Strict = false
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			return nil, "", &providerError{step: step, class: classRejected}
+			return nil, xml.StartElement{}, &providerError{step: step, class: classRejected}
 		}
 		if se, ok := tok.(xml.StartElement); ok {
-			return b, se.Name.Local, nil
+			return b, se, nil
 		}
 	}
 }
@@ -369,12 +425,15 @@ func (x *xmppConn) recv(ctx context.Context, step string) ([]byte, string, error
 // a close or a login failure is a refusal.
 func (x *xmppConn) until(ctx context.Context, step, want string) ([]byte, error) {
 	for range 8 {
-		b, name, err := x.recv(ctx, step)
+		b, se, err := x.recvStart(ctx, step)
 		if err != nil {
 			return nil, err
 		}
-		switch name {
+		switch name := se.Name.Local; name {
 		case want:
+			if want == "success" && se.Name.Space != "urn:ietf:params:xml:ns:xmpp-sasl" {
+				continue // not the login answer
+			}
 			return b, nil
 		case "failure", "error", "close":
 			return nil, &providerError{step: step, class: classRefused}
@@ -419,6 +478,9 @@ func (x *xmppConn) untilIQ(ctx context.Context, step, id string) (*xmlIQ, error)
 		if iq.Type == "error" || iq.Error != nil {
 			return nil, &providerError{step: step, class: classRefused}
 		}
+		if iq.Type != "result" {
+			continue // a request pushed by the server, not our answer
+		}
 		return &iq, nil
 	}
 	return nil, &providerError{step: step, class: classRejected}
@@ -428,7 +490,7 @@ func parseExpires(s string, now time.Time) time.Time {
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t
 	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > now.Unix() {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
 		return time.Unix(n, 0)
 	}
 	return time.Time{}
@@ -446,7 +508,11 @@ func (p *extProvider) credentials(ctx context.Context, iq *xmlIQ) (Credentials, 
 	var all []relay
 	seen := map[string]bool{}
 	var expires time.Time
-	for _, s := range iq.Services {
+	lookups := 0
+	for i, s := range iq.Services {
+		if i >= extMaxScan || len(all) >= 2*extMaxRelays {
+			break
+		}
 		if (s.Type != "turn" && s.Type != "turns") || s.Username == "" || s.Password == "" || len(s.Username) > 255 || len(s.Password) > 255 {
 			continue
 		}
@@ -471,7 +537,7 @@ func (p *extProvider) credentials(ctx context.Context, iq *xmlIQ) (Credentials, 
 		default:
 			continue
 		}
-		if _, err := links.TURNURL(uri); err != nil || seen[uri] || !p.relayAllowed(ctx, s.Host) {
+		if _, err := links.TURNURL(uri); err != nil || seen[uri] || !p.relayAllowed(ctx, s.Host, &lookups) {
 			continue
 		}
 		seen[uri] = true
@@ -499,8 +565,11 @@ func (p *extProvider) credentials(ctx context.Context, iq *xmlIQ) (Credentials, 
 		return Credentials{}, time.Time{}, bad
 	}
 	until := now.Add(extUnknownLife)
-	if !expires.IsZero() {
-		if !expires.After(now) {
+	// An expiry that is not in the future by this clock is a clock that runs
+	// ahead, not credentials that were born dead: treat the lifetime as
+	// unknown, and a relay that rejects them invalidates them anyway.
+	if !expires.IsZero() && expires.After(now) {
+		if expires.Sub(now) < extMinLife {
 			return Credentials{}, time.Time{}, bad
 		}
 		expires = minTime(expires, now.Add(extMaxLife))
@@ -518,13 +587,17 @@ func minTime(a, b time.Time) time.Time {
 
 // relayAllowed keeps a relay of a public address only, unless the server is a
 // trusted own one: the list comes from a site, which may be someone else's.
-func (p *extProvider) relayAllowed(ctx context.Context, host string) bool {
+func (p *extProvider) relayAllowed(ctx context.Context, host string, lookups *int) bool {
 	if p.own {
 		return true
 	}
 	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
 		return publicAddr(ip)
 	}
+	if *lookups >= extMaxLookups {
+		return false
+	}
+	*lookups++
 	addrs, err := p.lookup(ctx, host)
 	if err != nil || len(addrs) == 0 {
 		return false
@@ -535,4 +608,121 @@ func (p *extProvider) relayAllowed(ctx context.Context, host string) bool {
 		}
 	}
 	return true
+}
+
+// checkRedirect follows one redirect to the same host over https (a page that
+// moves to its canonical path); anything else is an answer, not a detour.
+func (p *extProvider) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 1 || req.URL.Host != via[0].URL.Host || (req.URL.Scheme != "https" && !(p.allowHTTP && req.URL.Scheme == "http")) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+// extFileName names the state file after the settings that identify the
+// server, so two entries never share one. It holds credentials: the private
+// directory and mode 0600 protect it, the name says nothing.
+func extFileName(cfg map[string]string) string {
+	h := sha256.New()
+	for _, k := range []string{"site", "config_url", "ws_url"} {
+		fmt.Fprintf(h, "%d:%s=%d:%s;", len(k), k, len(cfg[k]), cfg[k])
+	}
+	return extFilePrefix + hex.EncodeToString(h.Sum(nil)[:6]) + ".json"
+}
+
+// extState is what survives a restart: the flow times (so a restart does not
+// reset the hourly budget), the refusal backoff and the credentials.
+type extState struct {
+	Flows      []int64  `json:"flows,omitempty"` // Unix seconds
+	Refusals   int      `json:"refusals,omitempty"`
+	RefusedTil int64    `json:"refused_until,omitempty"`
+	Relays     []string `json:"relays,omitempty"`
+	User       string   `json:"u,omitempty"`
+	Cred       string   `json:"c,omitempty"`
+	Expires    int64    `json:"expires,omitempty"`
+	Until      int64    `json:"until,omitempty"`
+	Life       int64    `json:"life,omitempty"` // seconds
+}
+
+func (extState) String() string   { return "state(redacted)" }
+func (extState) GoString() string { return "state(redacted)" }
+
+func (p *extProvider) path() string {
+	if p.dir == "" {
+		return ""
+	}
+	return filepath.Join(p.dir, p.file)
+}
+
+// load restores the state; a damaged or implausible file means no state.
+func (p *extProvider) load(now time.Time) {
+	path := p.path()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) > 64<<10 {
+		return
+	}
+	var st extState
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	for _, t := range st.Flows {
+		if at := time.Unix(t, 0); now.Sub(at) >= 0 && now.Sub(at) < time.Hour && len(p.flows) < 64 {
+			p.flows = append(p.flows, at)
+		}
+	}
+	if til := time.Unix(st.RefusedTil, 0); st.RefusedTil > 0 && til.After(now) && til.Sub(now) <= refusalBackoffMax {
+		p.refusals, p.refusedTil = max(0, min(st.Refusals, 16)), til
+	}
+	until := time.Unix(st.Until, 0)
+	life := time.Duration(st.Life) * time.Second
+	if st.User == "" || st.Cred == "" || len(st.Relays) == 0 || len(st.Relays) > extMaxRelays || len(st.User) > 255 || len(st.Cred) > 255 ||
+		life < extMinLife || life > extMaxLife || !now.Add(margin(life)).Before(until) || until.Sub(now) > extMaxLife {
+		return
+	}
+	for _, r := range st.Relays {
+		if _, err := links.TURNURL(r); err != nil {
+			return
+		}
+	}
+	c := Credentials{Relays: st.Relays, Username: st.User, Credential: st.Cred}
+	if st.Expires > 0 {
+		c.Expires = time.Unix(st.Expires, 0)
+	}
+	p.cached, p.until, p.life = &c, until, life
+}
+
+func (p *extProvider) save() {
+	path := p.path()
+	if path == "" {
+		return
+	}
+	st := extState{Refusals: p.refusals}
+	for _, t := range p.flows {
+		st.Flows = append(st.Flows, t.Unix())
+	}
+	if !p.refusedTil.IsZero() {
+		st.RefusedTil = p.refusedTil.Unix()
+	}
+	if c := p.cached; c != nil {
+		st.Relays, st.User, st.Cred = c.Relays, c.Username, c.Credential
+		if !c.Expires.IsZero() {
+			st.Expires = c.Expires.Unix()
+		}
+		st.Until, st.Life = p.until.Unix(), int64(p.life/time.Second)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil || os.MkdirAll(p.dir, 0o700) != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) != nil {
+		return
+	}
+	os.Chmod(tmp, 0o600)
+	if os.Rename(tmp, path) != nil {
+		os.Remove(tmp)
+	}
 }

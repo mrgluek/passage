@@ -183,19 +183,22 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 func guestClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
-	t.DialContext = (&net.Dialer{Timeout: 15 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		// Control sees the address the dialer resolved, so a name that points
-		// at an inside address is refused here too.
-		if ip, err := netip.ParseAddr(host); err != nil || !publicAddr(ip) {
-			return errors.New("address not allowed")
-		}
-		return nil
-	}}).DialContext
+	t.DialContext = (&net.Dialer{Timeout: 15 * time.Second, Control: publicOnlyControl}).DialContext
 	return &http.Client{Transport: t, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// publicOnlyControl is a net.Dialer Control: it sees the address the dialer
+// resolved, so a name that points at an inside address, now or after a DNS
+// change, is refused at connect time.
+func publicOnlyControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || !publicAddr(ip) {
+		return errors.New("address not allowed")
+	}
+	return nil
 }
 
 // notPublic lists ranges that are global unicast by the standard library's
