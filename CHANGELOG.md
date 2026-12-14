@@ -2,6 +2,12 @@
 
 ## 0.9.22
 
+- A route with the top priority that keeps losing the race to a later route
+  without answering no longer delays every new connection by two seconds:
+  after three such losses in a row it is tried after the other routes for 3
+  minutes (10, then 30 on repeats). It returns first after that period, on a
+  network change, or as soon as it wins a connection. A single slow answer
+  changes nothing.
 - Updates: a download that crawls (under 4 KiB/s for 10 seconds) moves to the
   next update source and route, and fails with a clear error when none is
   faster. Download progress is reported on every read.
