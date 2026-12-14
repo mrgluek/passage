@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +53,7 @@ const (
 	guestReplyLimit   = 1 << 20
 	guestFloor        = 3 * time.Second // between two requests
 	guestFlowsPerHour = 6
-	guestFileName     = "relay-guest.json"
+	guestFilePrefix   = "relay-guest-"
 )
 
 type guestStep struct {
@@ -82,6 +85,7 @@ type guestProvider struct {
 	cfg         map[string]string
 	refuseWords []string
 	dir         string
+	file        string // name of the guest file in dir; differs per provider entry
 	client      *http.Client
 	allowHTTP   bool // tests only
 	floor       time.Duration
@@ -100,7 +104,7 @@ var guestTemplate = regexp.MustCompile(`\{([a-z0-9_]+)\}`)
 var guestRequired = []string{"turn_user", "turn_cred", "turn_urls"}
 
 func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider, error) {
-	g := &guestProvider{cfg: map[string]string{}, dir: opt.Dir, floor: guestFloor, now: time.Now, sleep: sleepContext}
+	g := &guestProvider{cfg: map[string]string{}, dir: opt.Dir, floor: guestFloor, now: time.Now, sleep: sleepContext, file: guestFileName(cfg)}
 	bad := &providerError{class: classConfig}
 	parse := func(prefix string, limit int) ([]guestStep, error) {
 		var steps []guestStep
@@ -552,7 +556,7 @@ func (g *guestProvider) path() string {
 	if g.dir == "" {
 		return ""
 	}
-	return filepath.Join(g.dir, guestFileName)
+	return filepath.Join(g.dir, g.file)
 }
 
 func (g *guestProvider) loadGuest() *guestRecord {
@@ -595,4 +599,19 @@ func (g *guestProvider) forgetGuest() {
 	if p := g.path(); p != "" {
 		os.Remove(p)
 	}
+}
+
+// guestFileName names a provider entry's guest file after its settings, so
+// two entries never share a guest and a reordered list keeps each guest.
+func guestFileName(cfg map[string]string) string {
+	keys := make([]string, 0, len(cfg))
+	for k := range cfg {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%d:%s=%d:%s;", len(k), k, len(cfg[k]), cfg[k])
+	}
+	return guestFilePrefix + hex.EncodeToString(h.Sum(nil)[:6]) + ".json"
 }

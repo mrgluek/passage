@@ -200,7 +200,7 @@ func TestGuestFlowReusesTheGuestAndPaces(t *testing.T) {
 		}
 	}
 	// The guest is one private file; the second fetch registers nobody.
-	path := filepath.Join(dir, guestFileName)
+	path := filepath.Join(dir, guestFileName(f.cfgNoTTL()))
 	if st, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("guest file %v %v", st, err)
 	}
@@ -391,7 +391,7 @@ func TestGuestErrorsNeverHoldDetail(t *testing.T) {
 func TestGuestStoreDamagedFileMeansNoGuest(t *testing.T) {
 	f := newFakeCallService(t)
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, guestFileName), []byte("{broken"), 0o600)
+	os.WriteFile(filepath.Join(dir, guestFileName(f.cfgNoTTL())), []byte("{broken"), 0o600)
 	g, _, _ := testGuest(t, f.cfgNoTTL(), f, dir)
 	if _, err := g.Fetch(context.Background()); err != nil || f.registered != 1 {
 		t.Fatalf("%v registered %d", err, f.registered)

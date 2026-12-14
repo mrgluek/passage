@@ -120,9 +120,10 @@ const (
 // one fetch, and backs off after a failure: a refusal for 1 to 30 minutes,
 // never retried in a loop.
 type credManager struct {
-	p   Provider
-	now func() time.Time
-	log func(string)
+	p     Provider
+	now   func() time.Time
+	log   func(string)
+	label string // prefix of status lines: "relay provider", or with a number when a route has several
 
 	mu       sync.Mutex
 	cur      *Credentials
@@ -144,7 +145,7 @@ type credFlight struct {
 }
 
 func newCredManager(p Provider, log func(string)) *credManager {
-	return &credManager{p: p, now: time.Now, log: log, outcome: "none"}
+	return &credManager{p: p, now: time.Now, log: log, outcome: "none", label: "relay provider"}
 }
 
 func (m *credManager) say(s string) {
@@ -257,9 +258,9 @@ func (m *credManager) fetch(f *credFlight) {
 		wait += time.Duration(rand.Int64N(int64(wait)/4 + 1)) // jitter
 		m.until, m.lastErr, m.outcome = now.Add(wait), err, outcome
 		if class == classRefused {
-			m.say(fmt.Sprintf("relay provider refused, next try in %d min", int(wait.Minutes())+1))
+			m.say(fmt.Sprintf("%s refused, next try in %d min", m.label, int(wait.Minutes())+1))
 		} else {
-			m.say("relay provider " + outcome)
+			m.say(m.label + " " + outcome)
 		}
 	}
 	m.flight = nil
@@ -276,6 +277,14 @@ func (m *credManager) Invalidate() {
 	m.mu.Unlock()
 }
 
+// Backoff is how long the provider is left alone after a failure; zero when
+// it may be asked now.
+func (m *credManager) Backoff() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return max(0, m.until.Sub(m.now()))
+}
+
 // Snapshot is what a report may say about credentials and the provider.
 func (m *credManager) Snapshot() (age time.Duration, haveCred bool, outcome string) {
 	m.mu.Lock()
@@ -286,14 +295,14 @@ func (m *credManager) Snapshot() (age time.Duration, haveCred bool, outcome stri
 	return age, haveCred, m.outcome
 }
 
-// newTURNProvider builds the provider a route names.
-func newTURNProvider(p links.TURNV2Params, opt TURNV2Options) (Provider, error) {
-	cfg := p.Provider.Cfg
-	switch p.Provider.Kind {
+// newTURNProvider builds the provider a route entry names.
+func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error) {
+	cfg := e.Cfg
+	switch e.Kind {
 	case "static":
-		return &staticProvider{relays: p.Relays, username: cfg["username"], password: cfg["credential"]}, nil
+		return &staticProvider{relays: e.Relays, username: cfg["username"], password: cfg["credential"]}, nil
 	case "secret":
-		return &secretProvider{relays: p.Relays, secret: cfg["secret"]}, nil
+		return &secretProvider{relays: e.Relays, secret: cfg["secret"]}, nil
 	case "service-guest":
 		return newGuestProvider(cfg, opt)
 	}

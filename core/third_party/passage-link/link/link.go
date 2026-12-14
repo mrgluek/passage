@@ -144,31 +144,62 @@ type TURNParams struct {
 
 // TURNV2Params carries turn-v2 parameters. TURNParams is frozen: a new key
 // there would make every older app drop the whole subscription.
+//
+// One route is one session to one exit with one key; its paths (relay
+// allocations) come from one or more providers, mixed in a single stream.
 type TURNV2Params struct {
-	Exit     string         `json:"exit"`
-	Key      []byte         `json:"key"`
-	Provider ProviderParams `json:"provider"`
-	Relays   []string       `json:"relays,omitempty"` // fixed relay URIs of the static and secret kinds
-	Paths    uint8          `json:"paths,omitempty"`  // allocations to use; 0 means TURNV2DefaultPaths
-	RateKB   uint16         `json:"rate_kb,omitempty"`
-	Cloak    string         `json:"cloak,omitempty"` // "srtp" (default) or "none"
-	DialIP   string         `json:"dial_ip,omitempty"`
-	SNI      string         `json:"sni,omitempty"`
+	Exit      string          `json:"exit"`
+	Key       []byte          `json:"key"`
+	Providers []ProviderEntry `json:"providers"`
+	Paths     uint8           `json:"paths,omitempty"` // total paths to share out; 0 means TURNV2DefaultPaths
+	Cloak     string          `json:"cloak,omitempty"` // "srtp" (default) or "none"
+	DialIP    string          `json:"dial_ip,omitempty"`
+	SNI       string          `json:"sni,omitempty"`
 }
 
-// ProviderParams says where turn-v2 gets relay credentials. Cfg holds opaque
-// strings the provider kind reads; nothing in the app names a service.
-type ProviderParams struct {
-	Kind string            `json:"kind"`
-	Cfg  map[string]string `json:"cfg,omitempty"`
+// ProviderEntry is one source of relay credentials and the paths it carries.
+// Cfg holds opaque strings the kind reads; nothing in the app names a service.
+type ProviderEntry struct {
+	Kind   string            `json:"kind"`
+	Cfg    map[string]string `json:"cfg,omitempty"`
+	Relays []string          `json:"relays,omitempty"`  // fixed relay URIs of the static and secret kinds
+	Paths  uint8             `json:"paths,omitempty"`   // allocations from this provider; 0 means an equal share
+	RateKB uint16            `json:"rate_kb,omitempty"` // per-path pace in KB/s; 0 means TURNV2DefaultRateKB
 }
 
 const (
 	TURNV2DefaultPaths  = 8
 	TURNV2MaxPaths      = 20
+	TURNV2MaxProviders  = 6
 	TURNV2DefaultRateKB = 200
-	TURNV2MaxRateKB     = 1024
+	TURNV2MaxRateKB     = 8192
 )
+
+// PathPlan says how many paths each provider entry carries. An entry with
+// Paths set keeps its count; the others share what is left of the total
+// (TURNV2DefaultPaths when Paths is 0), at least one each. A single entry
+// without a count therefore gets the whole total.
+func (p TURNV2Params) PathPlan() []int {
+	total := int(p.Paths)
+	if total == 0 {
+		total = TURNV2DefaultPaths
+	}
+	plan := make([]int, len(p.Providers))
+	used, open := 0, 0
+	for i, e := range p.Providers {
+		plan[i] = int(e.Paths)
+		used += plan[i]
+		if plan[i] == 0 {
+			open++
+		}
+	}
+	for i := range plan {
+		if plan[i] == 0 {
+			plan[i] = max(1, (total-used)/open)
+		}
+	}
+	return plan
+}
 
 var providerCfgKey = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
 
@@ -180,7 +211,7 @@ func validTURNV2(p TURNV2Params) error {
 	if err := validateHostPort(p.Exit, true); err != nil {
 		return err
 	}
-	if p.Paths > TURNV2MaxPaths || p.RateKB > TURNV2MaxRateKB {
+	if p.Paths > TURNV2MaxPaths {
 		return errors.New("invalid TURN limits")
 	}
 	if p.Cloak != "" && p.Cloak != "srtp" && p.Cloak != "none" {
@@ -192,30 +223,52 @@ func validTURNV2(p TURNV2Params) error {
 	if p.SNI != "" && (len(p.SNI) > 253 || net.ParseIP(p.SNI) != nil || !validZone(p.SNI)) {
 		return errors.New("invalid TURN SNI")
 	}
-	if len(p.Relays) > 8 {
+	if len(p.Providers) == 0 || len(p.Providers) > TURNV2MaxProviders {
+		return errors.New("invalid provider list")
+	}
+	paths := 0
+	for _, e := range p.PathPlan() {
+		paths += e
+	}
+	if paths > TURNV2MaxPaths {
+		return errors.New("too many TURN paths")
+	}
+	for _, e := range p.Providers {
+		if err := validProviderEntry(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validProviderEntry(e ProviderEntry) error {
+	if e.Paths > TURNV2MaxPaths || e.RateKB > TURNV2MaxRateKB {
+		return errors.New("invalid TURN limits")
+	}
+	if len(e.Relays) > 8 {
 		return errors.New("too many TURN relays")
 	}
-	for _, relay := range p.Relays {
+	for _, relay := range e.Relays {
 		if _, err := TURNURL(relay); err != nil {
 			return err
 		}
 	}
-	if len(p.Provider.Cfg) > 32 {
+	if len(e.Cfg) > 32 {
 		return errors.New("invalid provider")
 	}
-	for k, v := range p.Provider.Cfg {
+	for k, v := range e.Cfg {
 		if !providerCfgKey.MatchString(k) || len(v) > 2048 || !utf8.ValidString(v) {
 			return errors.New("invalid provider")
 		}
 	}
-	cfg := p.Provider.Cfg
-	switch p.Provider.Kind {
+	cfg := e.Cfg
+	switch e.Kind {
 	case "static":
-		if len(p.Relays) == 0 || cfg["username"] == "" || cfg["credential"] == "" || len(cfg["username"]) > 255 || len(cfg["credential"]) > 255 {
+		if len(e.Relays) == 0 || cfg["username"] == "" || cfg["credential"] == "" || len(cfg["username"]) > 255 || len(cfg["credential"]) > 255 {
 			return errors.New("invalid provider")
 		}
 	case "secret":
-		if len(p.Relays) == 0 || cfg["secret"] == "" || len(cfg["secret"]) > 255 {
+		if len(e.Relays) == 0 || cfg["secret"] == "" || len(cfg["secret"]) > 255 {
 			return errors.New("invalid provider")
 		}
 	case "service-guest":

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,26 +18,26 @@ import (
 )
 
 // turn-v2 carries the same sealed record stream as turn-v1 over relay
-// allocations, with a provider for the credentials, a cloak that gives each
+// allocations, with providers for the credentials, a cloak that gives each
 // packet the shape the relay lets through, and a pacer that keeps each
-// allocation under the rate the relay shapes at. A path is one allocation;
-// the session's sequence space is shared by all of its paths, so more paths
-// change only which allocation a packet leaves on.
+// allocation under the rate its relay shapes at. A path is one allocation.
+// A route has one or more providers; their paths are mixed in one session,
+// whose sequence space is shared by all of them, so a provider only changes
+// which allocation a packet leaves on and how fast that allocation may go.
 
 const (
-	turnV2DefaultRateKB = 200
+	turnV2DefaultRateKB = links.TURNV2DefaultRateKB
 	turnV2MaxData       = 1300 // largest ChannelData payload: an ARQ packet plus the cloak
-	// turnV2ActivePaths is how many paths one session keeps open. The send
-	// side already spreads over several; opening more comes with multipath.
-	turnV2ActivePaths = 1
-	relayCooldown     = 30 * time.Second
-	pathDrain         = time.Second // an old path stays this long after its replacement is up
-)
-
-// How often a path's allocation is refreshed and the credentials' age is checked.
-const (
+	relayCooldown       = 30 * time.Second
+	pathDrain           = time.Second // an old path stays this long after its replacement is up
+	pathOpenSpacing     = 250 * time.Millisecond
+	// How often a path's allocation is refreshed and the credentials' age is checked.
 	turnV2RefreshEvery = 4 * time.Minute
 	turnV2AgeEvery     = time.Minute
+	// A provider that cannot give a path is asked again after this long, or
+	// when its own backoff ends, whichever is later.
+	turnV2RetryEvery = 5 * time.Second
+	turnV2RetryMax   = 5 * time.Minute
 )
 
 // TURNV2Options are what the host gives a turn-v2 route besides its link.
@@ -68,69 +69,86 @@ func (s *turnV2Stats) sample(d time.Duration) time.Duration {
 	return min(max(2*n+50*time.Millisecond, 200*time.Millisecond), time.Second)
 }
 
-type turnV2 struct {
-	p                      links.TURNV2Params
-	rateKB                 int
-	paths                  int // configured; turnV2ActivePaths are opened
-	creds                  *credManager
-	log                    func(string)
-	stats                  turnV2Stats
-	live                   atomic.Int64 // paths up now, over all sessions
-	bytes                  atomic.Int64 // framed bytes sent and received
-	refreshEvery, ageEvery time.Duration
+// turnV2Entry is one provider of a route: its credentials, how many paths it
+// carries and how fast each may go.
+type turnV2Entry struct {
+	idx    int
+	kind   string
+	creds  *credManager
+	rateKB int
+	want   int
+	live   atomic.Int64 // its paths up now, over all sessions
 
 	mu       sync.Mutex
 	next     int
 	cooldown map[string]time.Time
-	rate     float64 // KB/s
-	rateAt   time.Time
-	rateB    int64
+}
+
+type turnV2 struct {
+	p       links.TURNV2Params
+	entries []*turnV2Entry
+	log     func(string)
+	stats   turnV2Stats
+	live    atomic.Int64            // paths up now, over all sessions
+	mux     atomic.Pointer[turnMux] // the newest session's, for tests
+	bytes   atomic.Int64            // framed bytes sent and received
+
+	refreshEvery, ageEvery, retryEvery time.Duration
+
+	mu     sync.Mutex
+	rate   float64 // KB/s
+	rateAt time.Time
+	rateB  int64
 }
 
 // NewTURNV2Client returns a client for a turn-v2 route.
 func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error) {
-	r := links.Route{ID: "turn", Type: "turn", Wire: "turn-v2", Params: map[string]any{
-		"exit": p.Exit, "key": p.Key, "provider": map[string]any{"kind": p.Provider.Kind, "cfg": cfgAny(p.Provider.Cfg)},
-		"relays": anyStrings(p.Relays), "paths": int(p.Paths), "rate_kb": int(p.RateKB), "cloak": p.Cloak, "dial_ip": p.DialIP, "sni": p.SNI}}
+	r := links.Route{ID: "turn", Type: "turn", Wire: "turn-v2", Params: turnV2RouteParams(p)}
 	if ok, err := links.ValidateRoute(r); err != nil || !ok {
 		return nil, errors.New("invalid TURN route")
 	}
 	if _, err := newCloak(p.Cloak, nil); err != nil {
 		return nil, err
 	}
-	provider, err := newTURNProvider(p, opt)
-	if err != nil {
-		return nil, err
+	v := &turnV2{p: p, log: opt.Log, refreshEvery: turnV2RefreshEvery, ageEvery: turnV2AgeEvery, retryEvery: turnV2RetryEvery}
+	plan := p.PathPlan()
+	for i, e := range p.Providers {
+		provider, err := newTURNProvider(e, opt)
+		if err != nil {
+			return nil, err
+		}
+		label := "relay provider"
+		if len(p.Providers) > 1 {
+			label += fmt.Sprintf(" %d", i+1)
+		}
+		cm := newCredManager(provider, opt.Log)
+		cm.label = label
+		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], cooldown: map[string]time.Time{}})
 	}
 	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
 	if err != nil {
 		return nil, err
 	}
 	c.params.Key = wssKey(p.Key, nil, "turn-v2")
-	c.turnV2 = &turnV2{p: p, rateKB: cmp.Or(int(p.RateKB), turnV2DefaultRateKB), paths: cmp.Or(int(p.Paths), links.TURNV2DefaultPaths),
-		creds: newCredManager(provider, opt.Log), log: opt.Log, cooldown: map[string]time.Time{}, refreshEvery: turnV2RefreshEvery, ageEvery: turnV2AgeEvery}
+	c.turnV2 = v
 	return c, nil
 }
 
-func cfgAny(m map[string]string) map[string]any {
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = v
+// turnV2RouteParams is the generic form of p, for the shared validator.
+func turnV2RouteParams(p links.TURNV2Params) map[string]any {
+	list := make([]any, len(p.Providers))
+	for i, e := range p.Providers {
+		cfg := make(map[string]any, len(e.Cfg))
+		for k, v := range e.Cfg {
+			cfg[k] = v
+		}
+		relays := make([]any, len(e.Relays))
+		for j, r := range e.Relays {
+			relays[j] = r
+		}
+		list[i] = map[string]any{"kind": e.Kind, "cfg": cfg, "relays": relays, "paths": int(e.Paths), "rate_kb": int(e.RateKB)}
 	}
-	return out
-}
-func anyStrings(s []string) []any {
-	out := make([]any, len(s))
-	for i, v := range s {
-		out[i] = v
-	}
-	return out
-}
-
-func (v *turnV2) say(s string) {
-	if v.log != nil {
-		v.log(s)
-	}
+	return map[string]any{"exit": p.Exit, "key": p.Key, "providers": list, "paths": int(p.Paths), "cloak": p.Cloak, "dial_ip": p.DialIP, "sni": p.SNI}
 }
 
 // turnPath is one allocation: a relay wire, a cloak, and a pacer.
@@ -139,9 +157,10 @@ type turnPath struct {
 	cloak    Cloak
 	out      *paceSender
 	seq      atomic.Uint32
-	gen      int         // credential generation it was opened with
-	retiring atomic.Bool // a replacement is being opened or is up; do not replace again
+	gen      int // credential generation it was opened with
+	e        *turnV2Entry
 	v        *turnV2
+	retiring atomic.Bool // a replacement is being opened or is up; do not replace again
 }
 
 func (p *turnPath) send(b []byte) error {
@@ -180,19 +199,19 @@ func relayError(err error) error {
 	return errRelayRefused
 }
 
-// openPath gets credentials and opens one allocation. A relay that rejects
-// the credentials makes one new fetch; a relay that does not answer is put
-// aside for a while and the next address is tried.
-func (v *turnV2) openPath(ctx context.Context) (*turnPath, error) {
+// openPath gets credentials from e and opens one allocation. A relay that
+// rejects the credentials makes one new fetch; a relay that does not answer
+// is put aside for a while and the next address is tried.
+func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
 	var last error = errRelayUnreachable
 	for attempt := 0; attempt < 2; attempt++ {
-		creds, gen, err := v.creds.Get(ctx)
+		creds, gen, err := e.creds.Get(ctx)
 		if err != nil {
 			return nil, err
 		}
-		w, err := v.allocate(ctx, creds)
+		w, err := v.allocate(ctx, e, creds)
 		if errors.Is(err, errTURNAuth) {
-			v.creds.Invalidate()
+			e.creds.Invalidate()
 			last = err
 			continue
 		}
@@ -204,25 +223,25 @@ func (v *turnV2) openPath(ctx context.Context) (*turnPath, error) {
 			w.close()
 			return nil, err
 		}
-		p := &turnPath{wire: w, cloak: cloak, gen: gen, v: v}
-		p.out = newPaceSender(v.rateKB, func(b []byte, _ net.Addr) error { return w.send(b) })
+		p := &turnPath{wire: w, cloak: cloak, gen: gen, e: e, v: v}
+		p.out = newPaceSender(e.rateKB, func(b []byte, _ net.Addr) error { return w.send(b) })
 		return p, nil
 	}
 	return nil, last
 }
 
-func (v *turnV2) allocate(ctx context.Context, creds Credentials) (*turnWire, error) {
-	v.mu.Lock()
-	start := v.next
-	v.next++
+func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials) (*turnWire, error) {
+	e.mu.Lock()
+	start := e.next
+	e.next++
 	var order []string
 	for i := range creds.Relays {
 		r := creds.Relays[(start+i)%len(creds.Relays)]
-		if time.Now().After(v.cooldown[r]) {
+		if time.Now().After(e.cooldown[r]) {
 			order = append(order, r)
 		}
 	}
-	v.mu.Unlock()
+	e.mu.Unlock()
 	if len(order) == 0 {
 		return nil, errRelayUnreachable
 	}
@@ -236,25 +255,46 @@ func (v *turnV2) allocate(ctx context.Context, creds Credentials) (*turnWire, er
 		if errors.Is(err, errTURNAuth) || ctx.Err() != nil {
 			return nil, err
 		}
-		v.mu.Lock()
-		v.cooldown[relay] = time.Now().Add(relayCooldown)
-		v.mu.Unlock()
+		e.mu.Lock()
+		e.cooldown[relay] = time.Now().Add(relayCooldown)
+		e.mu.Unlock()
 		last = err
 	}
 	return nil, last
 }
 
-// turnMux sends a session's packets over its live paths and feeds what they
-// receive to the session's ARQ.
+// turnMux sends a session's packets over its live paths, from every
+// provider, and feeds what they receive to the session's ARQ.
 type turnMux struct {
-	v     *turnV2
-	arq   *turnARQ
-	agg   *countingConn // bytes received on any path, for the route's receive count
-	mu    sync.Mutex
-	paths []*turnPath
-	event chan struct{} // a path ended
+	v      *turnV2
+	arq    *turnARQ
+	agg    *countingConn // bytes received on any path, for the route's receive count
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	paths  []*turnPath
+	chg    chan struct{} // closed and replaced when the path set changes
 }
 
+func newTurnMux(v *turnV2, life context.Context) *turnMux {
+	m := &turnMux{v: v, agg: &countingConn{}, chg: make(chan struct{})}
+	m.ctx, m.cancel = context.WithCancel(life)
+	return m
+}
+
+func (m *turnMux) changed() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.chg
+}
+
+func (m *turnMux) notifyLocked() {
+	close(m.chg)
+	m.chg = make(chan struct{})
+}
+
+// send puts b on the live path with the shortest queue, leaving paths that
+// are being replaced for last.
 func (m *turnMux) send(b []byte) error {
 	m.mu.Lock()
 	var best *turnPath
@@ -277,8 +317,10 @@ func (m *turnMux) send(b []byte) error {
 func (m *turnMux) add(p *turnPath) {
 	m.mu.Lock()
 	m.paths = append(m.paths, p)
+	m.notifyLocked()
 	m.mu.Unlock()
 	m.v.live.Add(1)
+	p.e.live.Add(1)
 	go m.read(p)
 }
 
@@ -288,10 +330,12 @@ func (m *turnMux) drop(p *turnPath) bool {
 	i := slices.Index(m.paths, p)
 	if i >= 0 {
 		m.paths = slices.Delete(m.paths, i, i+1)
+		m.notifyLocked()
 	}
 	m.mu.Unlock()
 	if i >= 0 {
 		m.v.live.Add(-1)
+		p.e.live.Add(-1)
 	}
 	return i >= 0
 }
@@ -299,13 +343,7 @@ func (m *turnMux) drop(p *turnPath) bool {
 func (m *turnMux) remove(p *turnPath) { m.drop(p); p.close() }
 
 func (m *turnMux) read(p *turnPath) {
-	defer func() {
-		m.drop(p)
-		select {
-		case m.event <- struct{}{}:
-		default:
-		}
-	}()
+	defer m.drop(p)
 	for {
 		select {
 		case b := <-p.wire.data:
@@ -318,7 +356,7 @@ func (m *turnMux) read(p *turnPath) {
 			m.arq.receive(inner)
 		case <-p.wire.done:
 			return
-		case <-m.arq.done:
+		case <-m.ctx.Done():
 			return
 		}
 	}
@@ -330,36 +368,94 @@ func (m *turnMux) list() []*turnPath {
 	return slices.Clone(m.paths)
 }
 
+// count is how many paths of e the session holds, those being replaced included.
+func (m *turnMux) count(e *turnV2Entry) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, p := range m.paths {
+		if p.e == e {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *turnMux) close() {
+	m.cancel()
 	for _, p := range m.list() {
 		m.remove(p)
 	}
 }
 
-// replace opens a new path next to old and retires old after a short overlap.
-// It reports whether the session still has a path.
-func (m *turnMux) replace(ctx context.Context, old *turnPath, broken bool) bool {
-	if !old.retiring.CompareAndSwap(false, true) {
-		return true
+// retryDelay is how long to leave provider e alone after a failure.
+func (m *turnMux) retryDelay(e *turnV2Entry) time.Duration {
+	return min(max(m.v.retryEvery, e.creds.Backoff()), turnV2RetryMax)
+}
+
+// keep holds provider e at its path count for the life of the session: it
+// opens paths one at a time, and again whenever one goes. A provider that
+// refuses or fails waits out its backoff while the others carry on. first
+// gets the result of the first attempt, once.
+func (m *turnMux) keep(e *turnV2Entry, first chan<- error) {
+	reported := false
+	report := func(err error) {
+		if !reported {
+			reported = true
+			first <- err
+		}
 	}
-	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	for {
+		if m.ctx.Err() != nil {
+			report(m.ctx.Err())
+			return
+		}
+		changed := m.changed()
+		if m.count(e) >= e.want {
+			select {
+			case <-changed:
+			case <-m.ctx.Done():
+			}
+			continue
+		}
+		octx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+		p, err := m.v.openPath(octx, e)
+		cancel()
+		if err != nil {
+			report(err)
+			sleepContext(m.ctx, m.retryDelay(e))
+			continue
+		}
+		m.add(p)
+		m.arq.ping()
+		report(nil)
+		sleepContext(m.ctx, pathOpenSpacing)
+	}
+}
+
+// replace opens a new path of the same provider next to old and retires old
+// after a short overlap.
+func (m *turnMux) replace(old *turnPath, broken bool) {
+	if !old.retiring.CompareAndSwap(false, true) {
+		return
+	}
+	octx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
 	defer cancel()
-	np, err := m.v.openPath(octx)
+	np, err := m.v.openPath(octx, old.e)
 	if err != nil {
 		if broken {
-			m.remove(old)
+			m.remove(old) // keep refills the slot
 		} else {
 			old.retiring.Store(false) // still fine: try again at the next check
 		}
-		return len(m.list()) > 0
+		return
 	}
 	m.add(np)
 	m.arq.ping()
 	time.AfterFunc(pathDrain, func() { m.remove(old) })
-	return true
 }
 
-func (m *turnMux) maintain(ctx context.Context) {
+func (m *turnMux) maintain() {
 	refresh := time.NewTicker(m.v.refreshEvery)
 	defer refresh.Stop()
 	age := time.NewTicker(m.v.ageEvery)
@@ -368,57 +464,34 @@ func (m *turnMux) maintain(ctx context.Context) {
 		select {
 		case <-refresh.C:
 			for _, p := range m.list() {
-				rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				rctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 				err := p.refresh(rctx)
 				cancel()
 				if err == nil {
 					continue
 				}
 				if errors.Is(err, errTURNAuth) {
-					m.v.creds.Invalidate()
+					p.e.creds.Invalidate()
 				}
-				if !m.replace(ctx, p, true) {
-					m.arq.close()
-					return
-				}
+				go m.replace(p, true)
 			}
 		case <-age.C:
-			// Proactive refresh: new credentials, then a new path, then the old one goes.
-			_, gen, err := m.v.creds.Get(ctx)
-			if err != nil {
-				continue
-			}
-			for _, p := range m.list() {
-				if p.gen < gen && !m.replace(ctx, p, false) {
-					m.arq.close()
-					return
+			// Proactive refresh: new credentials, then new paths, then the old ones go.
+			for _, e := range m.v.entries {
+				_, gen, err := e.creds.Get(m.ctx)
+				if err != nil {
+					continue
+				}
+				for _, p := range m.list() {
+					if p.e == e && p.gen < gen {
+						go m.replace(p, false)
+					}
 				}
 			}
-		case <-m.event:
-			if len(m.list()) == 0 && !m.rebuild(ctx) {
-				m.arq.close()
-				return
-			}
-		case <-ctx.Done():
-			return
-		case <-m.arq.done:
+		case <-m.ctx.Done():
 			return
 		}
 	}
-}
-
-// rebuild opens a path after every path has gone: new credentials if the
-// relay rejected them, and the same session carries on.
-func (m *turnMux) rebuild(ctx context.Context) bool {
-	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	p, err := m.v.openPath(octx)
-	if err != nil {
-		return false
-	}
-	m.add(p)
-	m.arq.ping()
-	return true
 }
 
 func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) {
@@ -426,24 +499,46 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 	ctx, cancel := context.WithCancel(ctx)
 	stopClient := context.AfterFunc(c.life, cancel)
 	defer func() { stopClient(); cancel() }()
-	path, err := v.openPath(ctx)
-	if err != nil {
-		return nil, err
-	}
 	token, nonce := wssToken(c.params.Key, time.Now())
 	raw, _ := base64.RawURLEncoding.DecodeString(token)
-	m := &turnMux{v: v, agg: &countingConn{}, event: make(chan struct{}, 1)}
+	m := newTurnMux(v, c.life)
+	v.mux.Store(m)
 	a := newTurnARQ(c.params.Key, nonce, raw, true, m.send)
 	a.hello, a.data, a.stats = 3, 4, &v.stats
 	m.arq = a
 	a.cleanup = m.close
-	m.add(path)
+	// Every provider opens its paths at once; the first path that comes up
+	// starts the session, so a slow or refusing provider does not hold it.
+	first := make(chan error, len(v.entries))
+	for _, e := range v.entries {
+		go m.keep(e, first)
+	}
+	var firstErr error
+	for up, failed := false, 0; !up; {
+		select {
+		case err := <-first:
+			if err == nil {
+				up = true
+				break
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			if failed++; failed == len(v.entries) {
+				m.close()
+				return nil, firstErr
+			}
+		case <-ctx.Done():
+			m.close()
+			return nil, ctx.Err()
+		}
+	}
 	s := newWSSSession(c.life, nil, &wssRecords{conn: a.conn, seal: wssAEAD(wssKey(c.params.Key, nonce, "c2s"))}, 1, nil, c.forget)
 	s.wire = m.agg
 	stop := context.AfterFunc(s.life, a.close)
 	go func() {
 		defer stop()
-		m.maintain(s.life)
+		m.maintain()
 	}()
 	go a.run()
 	go s.run(func() error {
@@ -493,17 +588,28 @@ func (o *turnExitOut) close() { o.ps.close() }
 // Call it before Serve.
 func (e *TURNExit) SetV2RateKB(kb int) { e.rateKB = kb }
 
+// TURNProviderStats is one provider of a turn-v2 route.
+type TURNProviderStats struct {
+	Kind     string `json:"kind"` // static, secret or service-guest
+	Up       int    `json:"up"`
+	Total    int    `json:"total"`
+	RateKB   int    `json:"rate_kb"`
+	Creds    string `json:"credentials"`
+	Provider string `json:"provider"`
+}
+
 // TURNPathStats describes a turn-v2 route for status and reports. It holds
 // counts, rates and age buckets only: no addresses, names or credentials.
 type TURNPathStats struct {
-	Up        int     `json:"up"`
-	Total     int     `json:"total"`
-	KBps      int     `json:"kbps"`
-	ResentPct float64 `json:"resent_pct"`
-	RTTms     []int   `json:"rtt_ms,omitempty"`
-	Creds     string  `json:"credentials"` // age bucket, or "none"
-	Provider  string  `json:"provider"`    // last outcome: none, ok, refused, error, paced
-	Line      string  `json:"line"`        // "relay route <id>: 4/4 paths, 780 KB/s, 0.2% resent, credentials 5-15 min, provider ok"
+	Up        int                 `json:"up"`
+	Total     int                 `json:"total"`
+	KBps      int                 `json:"kbps"`
+	ResentPct float64             `json:"resent_pct"`
+	RTTms     []int               `json:"rtt_ms,omitempty"`
+	Creds     string              `json:"credentials"` // age bucket of the oldest in use, or "none"
+	Provider  string              `json:"provider"`    // last outcome, one word per provider: none, ok, refused, error, paced
+	Providers []TURNProviderStats `json:"providers"`
+	Line      string              `json:"line"` // "relay route <id>: 4/4 paths, 780 KB/s, 0.2% resent, credentials 5-15 min, provider ok"
 }
 
 func credAgeBucket(age time.Duration, have bool) string {
@@ -523,7 +629,6 @@ func credAgeBucket(age time.Duration, have bool) string {
 }
 
 func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
-	age, have, outcome := v.creds.Snapshot()
 	v.mu.Lock()
 	if dt := now.Sub(v.rateAt); v.rateAt.IsZero() || dt >= 2*time.Second {
 		b := v.bytes.Load()
@@ -534,7 +639,21 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	}
 	rate := v.rate
 	v.mu.Unlock()
-	s := &TURNPathStats{Up: int(v.live.Load()), Total: min(v.paths, turnV2ActivePaths), KBps: int(rate + 0.5), Creds: credAgeBucket(age, have), Provider: outcome}
+	s := &TURNPathStats{Up: int(v.live.Load()), KBps: int(rate + 0.5), Providers: []TURNProviderStats{}}
+	var oldest time.Duration
+	haveAny := false
+	var outcomes []string
+	for _, e := range v.entries {
+		age, have, outcome := e.creds.Snapshot()
+		if have {
+			haveAny = true
+			oldest = max(oldest, age)
+		}
+		s.Total += e.want
+		outcomes = append(outcomes, outcome)
+		s.Providers = append(s.Providers, TURNProviderStats{Kind: e.kind, Up: int(e.live.Load()), Total: e.want, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome})
+	}
+	s.Creds, s.Provider = credAgeBucket(oldest, haveAny), strings.Join(outcomes, ",")
 	if tx := v.stats.tx.Load(); tx > 0 {
 		s.ResentPct = float64(v.stats.resent.Load()) * 100 / float64(tx)
 		s.ResentPct = float64(int(s.ResentPct*10+0.5)) / 10
@@ -542,6 +661,10 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	if rtt := time.Duration(v.stats.srtt.Load()); rtt > 0 && s.Up > 0 {
 		s.RTTms = []int{int(rtt / time.Millisecond)}
 	}
-	s.Line = fmt.Sprintf("relay route %s: %d/%d paths, %d KB/s, %.1f%% resent, credentials %s, provider %s", id, s.Up, s.Total, s.KBps, s.ResentPct, s.Creds, s.Provider)
+	word := "provider"
+	if len(v.entries) > 1 {
+		word = "providers"
+	}
+	s.Line = fmt.Sprintf("relay route %s: %d/%d paths, %d KB/s, %.1f%% resent, credentials %s, %s %s", id, s.Up, s.Total, s.KBps, s.ResentPct, s.Creds, word, s.Provider)
 	return s
 }
