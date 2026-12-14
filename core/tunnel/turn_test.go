@@ -45,7 +45,7 @@ type testTURN struct {
 	peak      atomic.Int64           // most allocations held at once
 	rx        atomic.Int64           // bytes of ChannelData received from clients
 	tx        atomic.Int64           // bytes sent down to clients
-	shaped    atomic.Int64           // ChannelData payloads that start like an RTP packet
+	shaped    atomic.Int64           // ChannelData payloads in the RTP frame layout
 	plain     atomic.Int64
 	refreshes atomic.Int64 // allocation refreshes that ask for a lifetime
 	dropBind  atomic.Bool  // never answers a channel bind

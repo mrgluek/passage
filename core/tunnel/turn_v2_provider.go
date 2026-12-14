@@ -45,6 +45,10 @@ type Provider interface {
 // they handed out, so the next Fetch must not serve it again.
 type invalidator interface{ Invalidate() }
 
+// credWaiter is implemented by providers whose first fetch takes long; the
+// wait for credentials follows it.
+type credWaiter interface{ CredWait() time.Duration }
+
 // relayFilter is implemented by providers whose relay addresses come from a
 // third party: the allocation must dial public addresses only, checked when
 // the connection is made.
@@ -59,7 +63,7 @@ type providerClass int
 const (
 	classNetwork  providerClass = iota // no usable answer: timeout, refused connection, bad TLS
 	classRejected                      // the service answered and said no or sent nothing usable
-	classRefused                       // captcha, rate limit or block: stop for a while
+	classRefused                       // a refusal such as a rate limit: stop for a while
 	classPaced                         // our own pacing declined to ask
 	classConfig                        // the route's provider settings cannot work
 	classGuest                         // the service does not know the stored guest
@@ -155,6 +159,14 @@ type credFlight struct {
 	cred Credentials
 	gen  int
 	err  error
+}
+
+// wait is how long a caller may wait for credentials.
+func (m *credManager) credWait() time.Duration {
+	if w, ok := m.p.(credWaiter); ok {
+		return max(turnV2CredWait, w.CredWait())
+	}
+	return turnV2CredWait
 }
 
 func newCredManager(p Provider, log func(string)) *credManager {
@@ -277,7 +289,7 @@ func (m *credManager) fetch(f *credFlight) {
 		cc := c
 		// A provider that hands back what it had (a cached answer) changes
 		// nothing for the paths: no new generation, no rotation.
-		same := m.cur != nil && !m.stale && m.cur.Username == c.Username && m.cur.Credential == c.Credential && slices.Equal(m.cur.Relays, c.Relays)
+		same := m.cur != nil && m.cur.Username == c.Username && m.cur.Credential == c.Credential && slices.Equal(m.cur.Relays, c.Relays)
 		if !same {
 			m.gen++
 		}

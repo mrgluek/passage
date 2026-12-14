@@ -21,17 +21,17 @@ type Cloak interface {
 
 const (
 	srtpFirstByte byte = 0x80 // version 2, no padding, no extension, no CSRC
-	srtpPayload   byte = 100  // dynamic payload type, as a video stream uses
+	srtpPayload   byte = 100  // dynamic payload type
 	srtpHeader         = 12
 	srtpTrailer        = 10
 	// srtpOverhead is what one framed packet adds.
 	srtpOverhead = srtpHeader + srtpTrailer
-	srtpTick     = 3000 // 90 kHz clock at 30 frames a second
+	srtpTick     = 3000 // timestamp step per packet
 )
 
-// srtpCloak is an RTP/SRTP-shaped frame: a 12-byte header with a real
-// sequence number and a media clock, the packet, and a 10-byte keyed
-// authentication trailer where SRTP carries its tag. The packet inside is
+// srtpCloak frames a packet in the RTP/SRTP layout: a 12-byte header with a
+// sequence number and a timestamp, the packet, and a 10-byte keyed
+// authentication trailer in the place of the SRTP tag. The packet inside is
 // already sealed, so nothing here encrypts; the trailer lets the receiver
 // drop strangers cheaply.
 type srtpCloak struct {

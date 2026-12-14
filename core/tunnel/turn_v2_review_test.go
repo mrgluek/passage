@@ -3,10 +3,13 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/binary"
 	"io"
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,26 +50,57 @@ func TestWireReadLoopNeverBlocksOnAFullQueue(t *testing.T) {
 	}
 }
 
-// Two requests at once (a refresh and a release) share the nonce.
+// Requests that run at once (a refresh and a release) share the nonce: eight
+// of them against a relay that first answers "stale nonce" go through request
+// together, under -race.
 func TestWireNonceIsGuarded(t *testing.T) {
-	w := &turnWire{}
-	var n atomic.Int64
-	done := make(chan struct{})
+	client, server := net.Pipe()
+	w := &turnWire{conn: client, stream: true, pending: map[string]chan []byte{}, data: make(chan []byte, 8), done: make(chan struct{}), username: "u", password: "p", realm: "r", nonce: "old"}
+	sum := md5.Sum([]byte("u:r:p"))
+	w.key = sum[:]
+	go w.readLoop()
+	defer w.close()
 	go func() {
-		for i := 0; i < 1000; i++ {
-			w.nonceMu.Lock()
-			w.nonce = "a"
-			w.nonceMu.Unlock()
-			n.Add(1)
+		defer server.Close()
+		for {
+			req, err := testReadTURN(server)
+			if err != nil {
+				return
+			}
+			at, err := turnAttrs(req)
+			if err != nil {
+				return
+			}
+			kind, id := binary.BigEndian.Uint16(req), req[8:20]
+			var reply []byte
+			if string(at[0x15]) != "fresh" {
+				reply = turnMessage(kind|0x110, id, []turnAttr{{9, []byte{0, 0, 4, 38, 'S', 't', 'a', 'l', 'e'}}, {0x15, []byte("fresh")}}, nil)
+			} else {
+				reply = turnMessage(kind|0x100, id, nil, w.key)
+			}
+			if _, err := server.Write(reply); err != nil {
+				return
+			}
 		}
-		close(done)
 	}()
-	for i := 0; i < 1000; i++ {
-		w.nonceMu.Lock()
-		_ = w.nonce
-		w.nonceMu.Unlock()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := w.request(ctx, 4, nil, true); err != nil {
+				t.Error(err)
+			}
+		}()
 	}
-	<-done
+	wg.Wait()
+	w.nonceMu.Lock()
+	defer w.nonceMu.Unlock()
+	if w.nonce != "fresh" {
+		t.Fatalf("nonce %q", w.nonce)
+	}
 }
 
 func TestCredentialsAnsweredFromACacheDoNotRotatePaths(t *testing.T) {
@@ -172,10 +206,31 @@ func TestExtLifetimeIsMeasuredAfterThePacedFlow(t *testing.T) {
 	}
 }
 
-// A cold credential fetch has its own budget: the paced flow alone is longer
-// than the time one relay allocation gets.
+// A cold credential fetch has its own budget, taken from the provider: every
+// request of its flow paced, and longer than the time one allocation gets.
 func TestCredentialBudgetCoversAColdPacedFlow(t *testing.T) {
-	if turnV2CredWait < 7*extFloor+turnV2OpenWait/2 || turnV2CredWait <= turnV2OpenWait {
-		t.Fatalf("credential wait %v too short for a paced flow of %v", turnV2CredWait, 7*extFloor)
+	f := newFakeCallService(t)
+	cfg := f.cfg()
+	for i := 5; i <= 8; i++ { // a long script
+		cfg["call"+string(rune('0'+i))] = cfg["call2"]
+	}
+	g, err := newGuestProvider(cfg, TURNV2Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newCredManager(g, nil)
+	steps := len(g.reg) + len(g.call)
+	if steps != 9 {
+		t.Fatalf("%d steps", steps)
+	}
+	if w := m.credWait(); w < time.Duration(steps)*g.floor || w <= turnV2OpenWait {
+		t.Fatalf("credential wait %v for %d paced requests of %v", w, steps, g.floor)
+	}
+	e, _ := newExtProvider(map[string]string{"site": "meet.example.org"})
+	if w := newCredManager(e, nil).credWait(); w < 7*e.floor || w < turnV2CredWait {
+		t.Fatalf("external-services wait %v", w)
+	}
+	if newCredManager(&staticProvider{}, nil).credWait() != turnV2CredWait {
+		t.Fatal("a provider without a flow gets the default")
 	}
 }

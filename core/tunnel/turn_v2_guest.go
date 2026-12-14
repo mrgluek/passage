@@ -29,10 +29,8 @@ import (
 // The service-guest provider runs a short script of HTTPS requests that a
 // route carries in its provider settings: register an anonymous guest once,
 // then for every fetch open a session and start a call to be handed relay
-// credentials. The app ships the runner only. Addresses, keys, header values
-// and the request bodies are all route data, so a change on the service's
-// side is fixed by publishing a subscription, and nothing in the app names
-// the service.
+// credentials. The app ships the runner only: addresses, header values and
+// request bodies are route data, passed through as written.
 //
 // Settings (Provider.Cfg): "reg1".."reg4" run once per guest, "call1".."call8"
 // on every fetch; each is one JSON step. Every other key is a text variable
@@ -58,6 +56,11 @@ const (
 	// the service rejected a guest.
 	guestReregisterFloor = 6 * time.Hour
 	guestFilePrefix      = "relay-guest-"
+	guestMinLife         = 90 * time.Second
+	guestMaxLife         = 48 * time.Hour
+	// guestRegisterFloor is the least time between two registration attempts
+	// whatever their outcome; it doubles with each failed one.
+	guestRegisterFloor = 30 * time.Minute
 )
 
 type guestStep struct {
@@ -100,11 +103,13 @@ type guestProvider struct {
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) error
 
-	mu     sync.Mutex // one flow at a time
-	guest  *guestRecord
-	loaded bool
-	lastAt time.Time
-	flows  []time.Time
+	mu       sync.Mutex // one flow at a time
+	guest    *guestRecord
+	loaded   bool
+	lastAt   time.Time
+	flows    []time.Time
+	regAt    time.Time // last registration attempt, whatever its outcome
+	regFails int       // failed attempts in a row
 }
 
 var guestStepKey = regexp.MustCompile(`^(reg|call)[1-9]$`)
@@ -169,6 +174,12 @@ func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider,
 	}
 	g.client = guestClient()
 	return g, nil
+}
+
+// CredWait is how long a caller may wait for a cold flow: a registration and
+// a call, every request paced, plus a margin.
+func (g *guestProvider) CredWait() time.Duration {
+	return time.Duration(len(g.reg)+len(g.call))*g.floor + 25*time.Second
 }
 
 func (g *guestProvider) Kind() string { return "service-guest" }
@@ -244,6 +255,13 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
+	if !g.loaded {
+		g.guest, g.loaded = g.loadGuest(), true
+		g.loadState(now)
+	}
+	if g.guest == nil && g.registerPaced(now) {
+		return Credentials{}, &providerError{step: "reg", class: classPaced} // not a flow: nothing was asked
+	}
 	flows := g.flows[:0]
 	for _, t := range g.flows {
 		if now.Sub(t) < time.Hour {
@@ -256,9 +274,7 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 	}
 	g.flows = append(g.flows, now)
 
-	if !g.loaded {
-		g.guest, g.loaded = g.loadGuest(), true
-	}
+	g.saveState()
 	fresh := false
 	if g.guest == nil {
 		if err := g.register(ctx); err != nil {
@@ -285,15 +301,32 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 	return c, err
 }
 
+// registerPaced reports a registration that must wait: attempts are spaced
+// after a failed one, by a floor that grows with each failure.
+func (g *guestProvider) registerPaced(now time.Time) bool {
+	wait := min(guestRegisterFloor<<min(max(g.regFails-1, 0), 4), guestReregisterFloor)
+	return g.regFails > 0 && now.Sub(g.regAt) < wait
+}
+
 func (g *guestProvider) register(ctx context.Context) error {
+	// Attempts are spaced whatever their outcome: a registration that fails
+	// half way would otherwise repeat on every flow.
+	now := g.now()
+	if g.registerPaced(now) {
+		return &providerError{step: "reg", class: classPaced}
+	}
+	g.regAt = now
 	device, err := newUUID()
 	if err != nil {
 		return &providerError{class: classConfig}
 	}
 	run := &guestRun{g: g, vars: map[string]string{"device": device}}
 	if err := run.steps(ctx, g.reg, "reg"); err != nil {
+		g.regFails++
+		g.saveState()
 		return err
 	}
+	g.regFails = 0
 	rec := &guestRecord{Device: device, Registered: g.now().Unix(), Vars: map[string]string{}}
 	for k, v := range run.vars {
 		if k != "device" {
@@ -302,6 +335,7 @@ func (g *guestProvider) register(ctx context.Context) error {
 	}
 	g.guest = rec
 	g.saveGuest()
+	g.saveState()
 	return nil
 }
 
@@ -460,8 +494,17 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 	if err != nil {
 		return fail(classNetwork)
 	}
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden || r.g.refusal(raw) {
+	ok2xx := resp.StatusCode >= 200 && resp.StatusCode <= 299
+	// The built-in words are read in an error reply or a reply that lacks what
+	// the step needs: a successful reply may contain them as a field name.
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden || r.g.refusal(raw, !ok2xx) {
 		return fail(classRefused)
+	}
+	denied := func() error {
+		if r.g.refusal(raw, true) {
+			return fail(classRefused)
+		}
+		return rejected()
 	}
 	if resp.StatusCode >= 500 {
 		return fail(classNetwork) // the service is down or confused; the guest is not at fault
@@ -479,7 +522,7 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 		v, ok := jsonPath(reply, c.Path)
 		if !ok {
 			if c.Need {
-				return rejected()
+				return denied()
 			}
 			continue
 		}
@@ -487,23 +530,28 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 			if text == "403" || text == "429" {
 				return fail(classRefused)
 			}
-			return rejected()
+			return denied()
 		}
 	}
 	for name, path := range s.Take {
 		v, ok := jsonPath(reply, path)
 		if !ok {
-			return rejected()
+			return denied()
 		}
 		r.vars[name] = jsonText(v)
 	}
 	return nil
 }
 
-// refusal reports a reply that asks for a captcha or says to slow down.
-func (g *guestProvider) refusal(body []byte) bool {
+// refusal reports a reply that says to slow down or asks for a challenge.
+// The route's own words always count; the built-in ones only when builtin.
+func (g *guestProvider) refusal(body []byte, builtin bool) bool {
 	lower := strings.ToLower(string(body))
-	for _, w := range append([]string{"captcha", "too many requests", "rate limit"}, g.refuseWords...) {
+	words := g.refuseWords
+	if builtin {
+		words = append([]string{"captcha", "too many requests", "rate limit"}, words...)
+	}
+	for _, w := range words {
 		if strings.Contains(lower, w) {
 			return true
 		}
@@ -583,8 +631,13 @@ func (r *guestRun) credentials(now time.Time) (Credentials, error) {
 	if len(c.Relays) == 0 {
 		return Credentials{}, bad
 	}
-	if ttl, err := strconv.Atoi(r.vars["turn_ttl"]); err == nil && ttl > 0 {
-		c.Expires = now.Add(time.Duration(ttl) * time.Second)
+	if ttl, err := strconv.ParseInt(r.vars["turn_ttl"], 10, 64); err == nil && ttl > 0 {
+		// Bounded before the multiplication: a lifetime of seconds would be
+		// asked for again at once, and a huge one overflows.
+		if ttl < int64(guestMinLife/time.Second) {
+			return Credentials{}, bad
+		}
+		c.Expires = now.Add(time.Duration(min(ttl, int64(guestMaxLife/time.Second))) * time.Second)
 	}
 	return c, nil
 }
@@ -692,17 +745,79 @@ func (g *guestProvider) saveGuest() {
 	if p == "" || g.guest == nil {
 		return
 	}
-	raw, err := json.Marshal(g.guest)
-	if err != nil || os.MkdirAll(g.dir, 0o700) != nil {
+	if raw, err := json.Marshal(g.guest); err == nil {
+		writePrivateFile(g.dir, p, raw)
+	}
+}
+
+// writePrivateFile writes raw to path (inside dir) as a 0600 file by atomic
+// rename, creating dir with mode 0700; a failure leaves the old file.
+func writePrivateFile(dir, path string, raw []byte) {
+	if os.MkdirAll(dir, 0o700) != nil {
 		return
 	}
-	tmp := p + ".tmp"
+	tmp := path + ".tmp"
 	if os.WriteFile(tmp, raw, 0o600) != nil {
 		return
 	}
 	os.Chmod(tmp, 0o600)
-	if os.Rename(tmp, p) != nil {
+	if os.Rename(tmp, path) != nil {
 		os.Remove(tmp)
+	}
+}
+
+// guestState is what pacing keeps across restarts: the flow times of the last
+// hour and the registration attempts. It holds no identifier or secret.
+type guestState struct {
+	Flows    []int64 `json:"flows,omitempty"`
+	RegAt    int64   `json:"reg_at,omitempty"`
+	RegFails int     `json:"reg_fails,omitempty"`
+}
+
+func (g *guestProvider) statePath() string {
+	if p := g.path(); p != "" {
+		return strings.TrimSuffix(p, ".json") + ".state.json"
+	}
+	return ""
+}
+
+func (g *guestProvider) loadState(now time.Time) {
+	p := g.statePath()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) > 16<<10 {
+		return
+	}
+	var st guestState
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	for _, t := range st.Flows {
+		if at := time.Unix(t, 0); now.Sub(at) >= 0 && now.Sub(at) < time.Hour && len(g.flows) < 64 {
+			g.flows = append(g.flows, at)
+		}
+	}
+	if at := time.Unix(st.RegAt, 0); st.RegAt > 0 && !at.After(now) {
+		g.regAt, g.regFails = at, max(0, min(st.RegFails, 16))
+	}
+}
+
+func (g *guestProvider) saveState() {
+	p := g.statePath()
+	if p == "" {
+		return
+	}
+	st := guestState{RegFails: g.regFails}
+	for _, t := range g.flows {
+		st.Flows = append(st.Flows, t.Unix())
+	}
+	if !g.regAt.IsZero() {
+		st.RegAt = g.regAt.Unix()
+	}
+	if raw, err := json.Marshal(st); err == nil {
+		writePrivateFile(g.dir, p, raw)
 	}
 }
 

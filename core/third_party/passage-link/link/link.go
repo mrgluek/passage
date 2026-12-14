@@ -156,7 +156,7 @@ type TURNV2Params struct {
 }
 
 // ProviderEntry is one source of relay credentials and the paths it carries.
-// Cfg holds opaque strings the kind reads; nothing in the app names a service.
+// Cfg holds strings the kind reads; they are passed through unparsed.
 type ProviderEntry struct {
 	Kind   string            `json:"kind"`
 	Cfg    map[string]string `json:"cfg,omitempty"`
@@ -308,12 +308,13 @@ func validProviderEntry(e ProviderEntry) error {
 
 // validExternalServices checks the settings of the external-services kind:
 // "site" (host or host:port), optional "config_url" (https) and "ws_url"
-// (wss), "relay" (udp, tcp or tls) and "own" ("1" for a trusted own server).
+// (wss), "relay" (udp, tcp or tls), "ua" (the browser string to send) and
+// "own" ("1" for a trusted own server).
 func validExternalServices(cfg map[string]string) error {
 	bad := errors.New("invalid provider")
 	for k := range cfg {
 		switch k {
-		case "site", "config_url", "ws_url", "relay", "own":
+		case "site", "config_url", "ws_url", "relay", "own", "ua":
 		default:
 			return bad
 		}
@@ -345,6 +346,9 @@ func validExternalServices(cfg map[string]string) error {
 		return bad
 	}
 	if v := cfg["own"]; v != "" && v != "1" {
+		return bad
+	}
+	if v := cfg["ua"]; len(v) > 256 || strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		return bad
 	}
 	return nil

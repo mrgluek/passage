@@ -18,7 +18,7 @@ import (
 // is limited per source address: every cap is per session or global.
 type TURNExitV2Options struct {
 	MaxSessions        int // sessions at once, default 128
-	MaxPathsPerSession int // source addresses of one session, default 24
+	MaxPathsPerSession int // source addresses of one session, default 48
 	MaxPaths           int // source addresses over all sessions, default 512
 	MaxPathRateKB      int // largest per-path pace a client may ask for, KB/s, default 2048
 	SessionRateKB      int // egress and ingress of one session, KB/s, default 4096

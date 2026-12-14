@@ -76,7 +76,7 @@ func TestThroughputFourPaths(t *testing.T) {
 	for _, p := range n.live() {
 		drops += p.sh.drops.Load()
 	}
-	t.Logf("steady %.0f KB/s, %d paths, sent %d resent %d (%.3f%%), shaper drops %d", rate/1000, len(st.Paths), st.Sent, st.Resent, ratio*100, drops)
+	t.Logf("steady %.0f KB/s, %d paths, sent %d resent %d (%.3f%%), limiter drops %d", rate/1000, len(st.Paths), st.Sent, st.Resent, ratio*100, drops)
 	if rate < 600000 {
 		t.Errorf("steady rate %.0f KB/s, want >= 600", rate/1000)
 	}

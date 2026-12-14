@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,11 +50,12 @@ const (
 	extReadTimeout  = 15 * time.Second
 	extMaxRelays    = 8
 	extFilePrefix   = "relay-ext-"
+	extDefaultUA    = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 )
 
 type extProvider struct {
-	site, configURL, wsURL, prefer string
-	own                            bool
+	site, configURL, wsURL, prefer, ua string
+	own                                bool
 
 	client    *http.Client // config.js
 	wsClient  *http.Client // websocket handshake (no overall timeout)
@@ -88,7 +90,7 @@ func newExtProvider(cfg map[string]string, dir ...string) (*extProvider, error) 
 	if err := links.ValidateProviderEntry(links.ProviderEntry{Kind: "external-services", Cfg: cfg}); err != nil {
 		return nil, bad
 	}
-	p := &extProvider{site: cfg["site"], configURL: cfg["config_url"], wsURL: cfg["ws_url"], prefer: cfg["relay"], own: cfg["own"] == "1",
+	p := &extProvider{site: cfg["site"], configURL: cfg["config_url"], wsURL: cfg["ws_url"], prefer: cfg["relay"], ua: cfg["ua"], own: cfg["own"] == "1",
 		floor: extFloor, readLimit: extReadTimeout, now: time.Now, sleep: sleepContext}
 	if len(dir) > 0 {
 		p.dir = dir[0]
@@ -112,6 +114,15 @@ func newExtProvider(cfg map[string]string, dir ...string) (*extProvider, error) 
 	return p, nil
 }
 
+// userAgent is the browser string both requests of a flow send: the entry's
+// "ua" setting, or a common desktop browser's.
+func (p *extProvider) userAgent() string {
+	if p.ua != "" {
+		return p.ua
+	}
+	return extDefaultUA
+}
+
 func (p *extProvider) Kind() string { return "external-services" }
 
 // Invalidate says the relay rejected the credentials handed out last.
@@ -122,12 +133,15 @@ func (p *extProvider) Invalidate() { p.invalid.Store(true) }
 func (p *extProvider) PublicRelaysOnly() bool { return !p.own }
 
 // flowCap is how many guest flows an hour a lifetime allows: six, and more
-// for short lifetimes so a refresh is never starved (about two a lifetime).
+// for short lifetimes. A cached answer is served for two thirds of its life,
+// so about 90 minutes divided by the lifetime flows are needed; two more are
+// slack for a failed one.
 func flowCap(life time.Duration) int {
-	if life >= 12*time.Minute || life <= 0 {
+	if life <= 0 {
 		return extFlowsPerHour
 	}
-	return min(60, int(2*time.Hour/life))
+	need := int((90*time.Minute+life-1)/life) + 2
+	return min(60, max(extFlowsPerHour, need))
 }
 
 // margin is how long before expiry the cache stops being served.
@@ -232,6 +246,7 @@ func (p *extProvider) flow(ctx context.Context) (Credentials, time.Time, error) 
 	}
 	hdr := http.Header{}
 	hdr.Set("Origin", cu.Scheme+"://"+cu.Host)
+	hdr.Set("User-Agent", p.userAgent())
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	wc, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{Subprotocols: []string{"xmpp"}, HTTPHeader: hdr, HTTPClient: p.wsClient})
@@ -297,7 +312,7 @@ func (p *extProvider) getConfig(ctx context.Context, u *url.URL) (string, error)
 	if err != nil {
 		return "", fail(classConfig)
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; passage)")
+	req.Header.Set("User-Agent", p.userAgent())
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return "", fail(classNetwork)
@@ -599,16 +614,15 @@ func (p *extProvider) relayAllowed(ctx context.Context, host string, lookups *in
 	}
 	*lookups++
 	addrs, err := p.lookup(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		return false
-	}
-	for _, a := range addrs {
-		if !publicAddr(a) {
-			return false
-		}
-	}
-	return true
+	// One public address is enough: a resolver that synthesizes addresses
+	// (DNS64) returns non-public ones next to the real one, and the dialer
+	// refuses any address that is not public when it connects.
+	return err == nil && slices.ContainsFunc(addrs, publicAddr)
 }
+
+// CredWait is how long a caller may wait for a cold flow: every request
+// paced, plus a margin.
+func (p *extProvider) CredWait() time.Duration { return 8*p.floor + 25*time.Second }
 
 // checkRedirect follows one redirect to the same host over https (a page that
 // moves to its canonical path); anything else is an answer, not a detour.
@@ -713,16 +727,7 @@ func (p *extProvider) save() {
 		}
 		st.Until, st.Life = p.until.Unix(), int64(p.life/time.Second)
 	}
-	raw, err := json.Marshal(st)
-	if err != nil || os.MkdirAll(p.dir, 0o700) != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) != nil {
-		return
-	}
-	os.Chmod(tmp, 0o600)
-	if os.Rename(tmp, path) != nil {
-		os.Remove(tmp)
+	if raw, err := json.Marshal(st); err == nil {
+		writePrivateFile(p.dir, path, raw)
 	}
 }

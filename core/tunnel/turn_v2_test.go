@@ -686,7 +686,7 @@ func TestTURNV2NothingSecretInLogsStatusReportsOrErrors(t *testing.T) {
 	seen = append(seen, string(raw), snap.Line)
 	// A refusal and a dead network, as errors and log lines.
 	f.mu.Lock()
-	f.refuseAt = "/session"
+	f.refuseAt = "/open"
 	f.mu.Unlock()
 	prov.mu.Lock()
 	prov.flows = nil

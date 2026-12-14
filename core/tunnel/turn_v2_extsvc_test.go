@@ -38,6 +38,8 @@ type fakeConference struct {
 	clock     func() time.Time
 	nServices int    // extra distinct-name services in the reply
 	onReply   func() // called just before the services reply is sent
+	uaPage    string
+	uaSocket  string
 	redirect  bool   // /old.js redirects to /config.js
 	otherHost string // /elsewhere.js redirects to this host
 }
@@ -66,6 +68,7 @@ func (f *fakeConference) handle(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, f.otherHost+"/config.js", http.StatusFound)
 	case "/config.js":
 		f.pages.Add(1)
+		f.uaPage = r.Header.Get("User-Agent")
 		if f.mode == "http429" {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return
@@ -81,6 +84,7 @@ func (f *fakeConference) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.guests.Add(1)
+		f.uaSocket = r.Header.Get("User-Agent")
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"xmpp"}})
 		if err != nil {
 			return

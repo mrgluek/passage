@@ -98,8 +98,8 @@ func (p *path) sample(rtt time.Duration) {
 	p.srtt = (7*p.srtt + rtt) / 8
 }
 
-// effRate lowers the pacing rate of a lossy path a little: sending more
-// into a shaper only feeds the shaper.
+// effRate lowers the pacing rate of a lossy path a little: on a lossy path
+// a higher rate adds more loss than throughput.
 func (p *path) effRate() float64 { return p.baseRate * (1 - min(0.5, 2*p.loss)) }
 
 // applyRate paces the path at its loss-adjusted rate.

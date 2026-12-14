@@ -219,7 +219,8 @@ func TestTURNV2StatusAfterASessionEnds(t *testing.T) {
 	env.dial(t)
 	env.busy(t) // more paths are opened while the stream has a backlog
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 2 })
-	v.cur.Load().conn.Close()
+	ended := v.cur.Load().conn
+	ended.Close()
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 0 })
 	if s := v.snapshot("r", time.Now()); s.Total != 2 {
 		t.Fatalf("%+v", s)
@@ -229,6 +230,11 @@ func TestTURNV2StatusAfterASessionEnds(t *testing.T) {
 		t.Fatalf("round-trip times of an ended session still reported: %v", s.RTTms)
 	}
 	sent, resent := v.events.sent.Load(), v.events.resent.Load()
+	// The ended session is in the totals once: what the route counts is what
+	// the session itself counted, not that and again the live figure.
+	if st := ended.Stats(); sent != st.Sent || resent != st.Resent || sent == 0 {
+		t.Fatalf("route totals %d/%d, the session counted %d/%d", sent, resent, st.Sent, st.Resent)
+	}
 	want := 0.0
 	if sent > 0 {
 		want = float64(int(float64(resent)*1000/float64(sent)+0.5)) / 10
