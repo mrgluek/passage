@@ -2,6 +2,12 @@
 
 ## 0.9.22
 
+- A route with the top priority that keeps losing the race to a later route
+  without answering no longer delays every new connection by two seconds:
+  after three such losses in a row it is tried after the other routes for 3
+  minutes (10, then 30 on repeats). It returns first after that period, on a
+  network change, or as soon as it wins a connection. A single slow answer
+  changes nothing.
 - Updates: a download that crawls (under 4 KiB/s for 10 seconds) moves to the
   next update source and route, and fails with a clear error when none is
   faster. Download progress is reported on every read.
@@ -22,6 +28,11 @@
   sessions. Status data shows per-provider path counts and states.
 - `passage-turn-exit` serves multi-path `turn-v2` sessions, with an optional
   second listener address and per-session limits (see its README).
+- Subscription refresh: when a direct request gets no answer at all (the
+  source name is blocked in DNS or the connection is cut), the app retries
+  with its own encrypted DNS, then with the working smart-route method, each
+  within the same time limit as before. Any answer from the source, including
+  errors, stops the retries; signature and size checks are unchanged.
 
 ## 0.9.21
 
