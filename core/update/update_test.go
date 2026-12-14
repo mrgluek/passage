@@ -667,3 +667,130 @@ func TestDownloadFreshKeepsOfferWhenCheckFails(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func fastFloor(t *testing.T) {
+	t.Helper()
+	oldRate, oldWindow := minRate, rateWindow
+	minRate, rateWindow = 4<<10, 300*time.Millisecond
+	t.Cleanup(func() { minRate, rateWindow = oldRate, oldWindow })
+}
+
+// trickle sends a few bytes a second and honours Range like the real file.
+func trickle(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/app.apk" {
+			next.ServeHTTP(w, req)
+			return
+		}
+		w.Header().Set("Content-Length", "1000000")
+		w.WriteHeader(http.StatusOK)
+		for {
+			select {
+			case <-req.Context().Done():
+				return
+			case <-time.After(40 * time.Millisecond):
+			}
+			if _, err := w.Write([]byte{0}); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	})
+}
+
+func TestDownloadTrickleRotatesToNextSource(t *testing.T) {
+	fastFloor(t)
+	r := newRelease(t, "1.2.0", content(chunkSize+5000))
+	r.offer.Sources = []string{serve(t, r, trickle), serve(t, r, nil)}
+	dest := filepath.Join(t.TempDir(), "app.apk")
+	start := time.Now()
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("took %v", time.Since(start))
+	}
+	if got, _ := os.ReadFile(dest); !bytes.Equal(got, r.content) {
+		t.Fatal("wrong content")
+	}
+}
+
+func TestDownloadTrickleFailsWithinBound(t *testing.T) {
+	fastFloor(t)
+	r := newRelease(t, "1.2.0", content(chunkSize+5000))
+	r.offer.Sources = []string{serve(t, r, trickle)}
+	dest := filepath.Join(t.TempDir(), "app.apk")
+	start := time.Now()
+	err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil)
+	if !errors.Is(err, errTooSlow) {
+		t.Fatalf("error %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("took %v", time.Since(start))
+	}
+}
+
+func TestDownloadAtNormalSpeedPassesTheFloor(t *testing.T) {
+	fastFloor(t)
+	r := newRelease(t, "1.2.0", content(2*chunkSize+7))
+	r.offer.Sources = []string{serve(t, r, nil)}
+	dest := filepath.Join(t.TempDir(), "app.apk")
+	if err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(dest); !bytes.Equal(got, r.content) {
+		t.Fatal("wrong content")
+	}
+}
+
+// A trickle keeps the partial bytes, and a later download resumes after them.
+func TestDownloadResumesAfterTrickleAbort(t *testing.T) {
+	fastFloor(t)
+	r := newRelease(t, "1.2.0", content(100_000))
+	r.offer.Sources = []string{serve(t, r, trickle)}
+	dest := filepath.Join(t.TempDir(), "app.apk")
+	c := &Client{Keys: []ed25519.PublicKey{r.key}}
+	if err := c.Download(context.Background(), r.offer, dest, nil); err == nil {
+		t.Fatal("no error")
+	}
+	st, err := os.Stat(dest + ".part")
+	if err != nil || st.Size() == 0 || st.Size() >= 100_000 {
+		t.Fatalf("partial file %v %v", st, err)
+	}
+	// Resume with the trickled bytes replaced by the true prefix.
+	if err := os.WriteFile(dest+".part", r.content[:st.Size()], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.offer.Sources = []string{serve(t, r, nil)}
+	if err := c.Download(context.Background(), r.offer, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(dest); !bytes.Equal(got, r.content) {
+		t.Fatal("wrong content")
+	}
+}
+
+func TestDownloadReportsProgressOnEveryRead(t *testing.T) {
+	r := newRelease(t, "1.2.0", content(chunkSize/2))
+	r.offer.Sources = []string{serve(t, r, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(&cutWriter{w, chunkSize}, req)
+		})
+	})}
+	var calls int
+	var last int64
+	dest := filepath.Join(t.TempDir(), "app.apk")
+	err := (&Client{Keys: []ed25519.PublicKey{r.key}}).Download(context.Background(), r.offer, dest, func(done, _ int64) {
+		if done < last {
+			t.Errorf("progress went back: %d after %d", done, last)
+		}
+		last = done
+		calls++
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls < 4 || last != int64(len(r.content)) {
+		t.Fatalf("%d calls, last %d", calls, last)
+	}
+}
