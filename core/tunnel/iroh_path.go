@@ -212,6 +212,13 @@ func (p *irohPaths) snapshot(id string) *IrohPathStats {
 	if total := direct + relay + mixed; total > 0 {
 		pct := func(d time.Duration) int { return int((d*100 + total/2) / total) }
 		s.DirectPct, s.MixedPct = pct(direct), pct(mixed)
+		if over := s.DirectPct + s.MixedPct - 100; over > 0 {
+			if s.DirectPct >= s.MixedPct {
+				s.DirectPct -= over
+			} else {
+				s.MixedPct -= over
+			}
+		}
 		s.RelayPct = 100 - s.DirectPct - s.MixedPct
 	}
 	s.Line = fmt.Sprintf("iroh route %s: direct %d%% / relay %d%%", id, s.DirectPct, s.RelayPct)

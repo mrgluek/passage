@@ -16,7 +16,7 @@
 // a file or to stdout (-).
 // -log-file writes the log to a file (auto: passage.log in the state
 // directory), rotated by size; -quiet and -verbose set the terminal's detail.
-// -smart=false turns smart bypass off; -reset-strategies forgets what was
+// -smart=false turns tuned direct connections off; -reset-strategies forgets what was
 // learned about strategies on this network and exits (stop the proxy first,
 // use the same -operator and -system-dns).
 // -test runs the network test once, prints it as JSON and exits.
@@ -85,7 +85,7 @@ func main() {
 	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
-	smart := flag.Bool("smart", true, "smart bypass: strategies that cut the TLS hello; -smart=false makes smart sites use the route pool as if no strategy existed")
+	smart := flag.Bool("smart", true, "tuned direct connections for listed sites (default on); -smart=false turns them off: sites the list marks smart use plain direct, sites it allows on the proxy use direct and the route pool, and apps get no tuned route")
 	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()

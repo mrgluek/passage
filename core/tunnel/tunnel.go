@@ -1267,9 +1267,10 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 		t.clients[c] = false
 		t.pending--
 	}
-	if socks && len(forward) == 0 {
+	if socks && len(forward) == 0 && !(iso != "" && t.only == "my") {
 		// A listed name on a web port goes the site way: no group, no probe,
 		// no stall statistic. Telegram (IP only) and app groups come first.
+		// Isolated connections pinned to the my route never leave it.
 		if entry, host := t.listedSiteLocked(addr); entry != nil {
 			t.mu.Unlock()
 			t.connectSite(c, entry, host, addr, true, iso)
@@ -2881,7 +2882,7 @@ type Status struct {
 	OtherNetworks *OtherSummary `json:"other_networks,omitempty"`
 	// Strategies rates the smart strategies per network over 7 days: names, counts, never sites.
 	Strategies *StrategyReport `json:"strategies,omitempty"`
-	// SmartOff: the user switched smart bypass off.
+	// SmartOff: the user switched smart strategies off.
 	SmartOff bool `json:"smart_off,omitempty"`
 	// SmartStrategies is the report line for it: "disabled by user".
 	SmartStrategies string `json:"smart_strategies,omitempty"`

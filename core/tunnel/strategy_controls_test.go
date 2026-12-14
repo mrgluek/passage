@@ -264,28 +264,32 @@ func TestSmartOffUsesNoStrategy(t *testing.T) {
 }
 
 func TestSmartOffSiteDialsOnlyTheRoutePool(t *testing.T) {
-	var direct, smart atomic.Int32
-	dialer := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		direct.Add(1)
-		return nil, errors.New("blocked")
+	resetKnownStrategies()
+	defer resetKnownStrategies()
+	var direct, tunnel atomic.Int32
+	blocked := func(ctr *atomic.Int32) dialFunc {
+		return func(context.Context, string, string) (net.Conn, error) {
+			ctr.Add(1)
+			return nil, errors.New("blocked")
+		}
 	}
-	tt := newBrowserTunnel(t, testSites, dialer, echoDialer("t:", new(atomic.Int32)))
-	tt.strategies = []strategy{{"split:2", func(context.Context, string, string) (net.Conn, error) {
-		smart.Add(1)
-		return nil, errors.New("blocked")
-	}}}
-	entry := tt.sites.match("example.org")
-	tt.dialSite(entry, "93.184.216.34:443")
-	if smart.Load() == 0 {
-		t.Fatal("control: the strategy was not tried")
+	tt, err := Start(Config{Mode: ModeAuto, SmartOff: true, Sites: testSites, StateFile: filepath.Join(t.TempDir(), "state.json"), Operator: "x"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	smart.Store(0)
+	defer tt.Close()
+	tt.siteDNS = fakeSiteDNS(nil, nil)
 	tt.mu.Lock()
-	tt.strategies = nil
+	tt.ways[RouteDirect] = way{blocked(&direct), time.Second}
+	tt.ways[RouteTunnel] = way{blocked(&tunnel), time.Second}
 	tt.mu.Unlock()
-	_, _, tried, _ := tt.dialSite(entry, "93.184.216.34:443")
-	if smart.Load() != 0 || slices.Contains(tried, RouteSmart) {
-		t.Fatalf("with smart off: strategy dials %d, tried %v", smart.Load(), tried)
+	_, _, tried, _ := tt.dialSite(tt.sites.match("example.org"), "93.184.216.34:443")
+	if slices.Contains(tried, RouteSmart) || tunnel.Load() != 0 {
+		t.Fatalf("smart site with smart off: tried %v, tunnel dials %d", tried, tunnel.Load())
+	}
+	_, _, tried, _ = tt.dialSite(tt.sites.match("example.net"), "93.184.216.34:443")
+	if slices.Contains(tried, RouteSmart) || !slices.Contains(tried, RouteTunnel) || tunnel.Load() == 0 {
+		t.Fatalf("tunnel site with smart off: tried %v, tunnel dials %d", tried, tunnel.Load())
 	}
 }
 
