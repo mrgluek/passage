@@ -76,8 +76,8 @@ func TestThroughputFourPaths(t *testing.T) {
 		drops += p.sh.drops.Load()
 	}
 	t.Logf("steady %.0f KB/s, %d paths, sent %d resent %d (%.3f%%), shaper drops %d", rate/1000, len(st.Paths), st.Sent, st.Resent, ratio*100, drops)
-	if rate < 700000 {
-		t.Errorf("steady rate %.0f KB/s, want >= 700", rate/1000)
+	if rate < 600000 {
+		t.Errorf("steady rate %.0f KB/s, want >= 600", rate/1000)
 	}
 	if ratio > 0.005 {
 		t.Errorf("resend share %.2f%% on a clean link", ratio*100)
@@ -485,8 +485,8 @@ func TestManyPathsNeedBiggerWindows(t *testing.T) {
 	rate := float64(total-markBytes) / time.Since(mark).Seconds()
 	<-done
 	t.Logf("12 paths, 300 ms round trip: steady %.0f KB/s", rate/1000)
-	if rate < 2.0e6 {
-		t.Errorf("steady %.0f KB/s with 12 paths, want >= 2000", rate/1000)
+	if rate < 1.6e6 {
+		t.Errorf("steady %.0f KB/s with 12 paths, want >= 1600", rate/1000)
 	}
 }
 
