@@ -19,7 +19,7 @@ func TestSRTPCloakShapeAndAuthentication(t *testing.T) {
 	payload := bytes.Repeat([]byte{9}, 1069)
 	for seq := uint32(0); seq < 5; seq++ {
 		b := c.Wrap(seq, payload)
-		if len(b) != len(payload)+srtpOverhead {
+		if extra := len(b) - len(payload) - srtpOverhead; extra < 0 || extra > srtpPadMax {
 			t.Fatalf("overhead %d", len(b)-len(payload))
 		}
 		if b[0] != 0x80 || b[1]&0x7f != 100 {
@@ -60,6 +60,7 @@ func TestSRTPCloakFrames(t *testing.T) {
 	key := bytes.Repeat([]byte{5}, 32)
 	c := newSRTPCloak(key)
 	c.intn = rand.New(rand.NewSource(1)).Intn
+	c.fill = func(b []byte) { rand.New(rand.NewSource(2)).Read(b) }
 	const n = 2000
 	var prev uint32
 	run, shared := 0, false
@@ -75,6 +76,11 @@ func TestSRTPCloakFrames(t *testing.T) {
 			t.Fatalf("stateless unwrap %d", seq)
 		}
 		ts := binary.BigEndian.Uint32(b[4:])
+		if closing := b[1]&srtpMarker != 0; closing != (len(b) > len(p)+srtpOverhead) {
+			t.Fatalf("packet %d: marker %v, size %d", seq, closing, len(b))
+		} else if !closing && len(b) != len(p)+srtpOverhead {
+			t.Fatalf("packet %d padded", seq)
+		}
 		switch {
 		case seq == 0:
 			run = 1
@@ -104,6 +110,34 @@ func TestSRTPCloakFrames(t *testing.T) {
 	}
 	if len(lengths) < 3 {
 		t.Fatalf("frame length barely varies: %v", lengths)
+	}
+}
+
+func TestSRTPCloakLengthPrefix(t *testing.T) {
+	key := bytes.Repeat([]byte{6}, 32)
+	c := newSRTPCloak(key)
+	p := bytes.Repeat([]byte{1}, 100)
+	b := c.Wrap(0, p)
+	reseal := func(mut func(b []byte)) []byte {
+		x := bytes.Clone(b)
+		mut(x)
+		n := len(x) - srtpTrailer
+		return append(x[:n], srtpTag(key, x[:n])...) // a valid tag over a bad length
+	}
+	body := len(b) - srtpOverhead + srtpLenPrefix // prefix plus packet plus padding
+	for name, l := range map[string]int{"zero": 0, "past the end": body - srtpLenPrefix + 1, "max": 0xffff} {
+		bad := reseal(func(x []byte) { binary.BigEndian.PutUint16(x[srtpHeader:], uint16(l)) })
+		if _, ok := c.Unwrap(bad); ok {
+			t.Errorf("length %s accepted", name)
+		}
+	}
+	for n := 0; n <= srtpOverhead+1; n++ { // short packets must not panic
+		c.Unwrap(b[:n])
+	}
+	// A shorter length with a valid tag returns the prefix, never more than the body.
+	short := reseal(func(x []byte) { binary.BigEndian.PutUint16(x[srtpHeader:], 10) })
+	if got, ok := c.Unwrap(short); !ok || !bytes.Equal(got, p[:10]) {
+		t.Fatal("short length")
 	}
 }
 

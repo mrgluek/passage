@@ -125,10 +125,11 @@ const (
 	// maxPayload bounds the data bytes of one packet. Worst case on a relay
 	// over IPv6, in bytes: payload 1040 + fixed header 39 + 8 sack ranges 64
 	// + hello fields 20 + tag 16 = 1179 per mpath packet. The packet frame
-	// adds 22, ChannelData framing 4, IPv6 and UDP headers 48: 1253 on the
+	// adds 24, ChannelData framing 4, IPv6 and UDP headers 48: 1255 on the
 	// wire, under the 1280 IPv6 minimum MTU. A Send indication (about 36 bytes
 	// instead of 4) fits too once the hello fields are gone. Keep any frame
-	// overhead at 24 bytes or less.
+	// overhead at 24 bytes or less; the cloak's padding on a frame-closing
+	// packet is capped so a framed packet stays within 1228.
 	maxPayload = 1040
 	// maxPacketBytes is the largest mpath packet a Path may carry (1300).
 	maxPacketBytes = 1300

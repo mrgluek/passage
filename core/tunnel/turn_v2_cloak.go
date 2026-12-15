@@ -24,10 +24,16 @@ const (
 	srtpFirstByte byte = 0x80 // version 2, no padding, no extension, no CSRC
 	srtpPayload   byte = 100  // dynamic payload type
 	srtpHeader         = 12
+	srtpLenPrefix      = 2 // big-endian length of the packet inside
 	srtpTrailer        = 10
-	// srtpOverhead is what one framed packet adds.
-	srtpOverhead = srtpHeader + srtpTrailer
-	srtpTick     = 3000 // timestamp step per frame
+	// srtpOverhead is what one framed packet adds, without padding.
+	srtpOverhead = srtpHeader + srtpLenPrefix + srtpTrailer
+	// A frame-closing packet gets 1..srtpPadMax padding bytes, and no framed
+	// packet grows past srtpMaxFramed (the IPv6 minimum MTU less IP, UDP and
+	// ChannelData framing).
+	srtpPadMax    = 48
+	srtpMaxFramed = 1228
+	srtpTick      = 3000 // timestamp step per frame
 
 	// A synthetic frame is srtpFrameMin..srtpFrameMax packets.
 	srtpFrameMin = 2
@@ -36,8 +42,8 @@ const (
 )
 
 // srtpCloak frames a packet in the RTP/SRTP layout: a 12-byte header with a
-// sequence number and a timestamp, the packet, and a 10-byte keyed
-// authentication trailer in the place of the SRTP tag. The packet inside is
+// sequence number and a timestamp, a 2-byte length, the packet, optional
+// padding, and a 10-byte keyed authentication trailer in the place of the SRTP tag. The packet inside is
 // already sealed, so nothing here encrypts; the trailer lets the receiver
 // drop strangers cheaply.
 //
@@ -50,11 +56,15 @@ type srtpCloak struct {
 	ts0  uint32
 	// intn returns a random number in [0, n); crypto/rand unless a test sets it.
 	intn func(n int) int
+	// fill writes random padding; crypto/rand unless a test sets it.
+	fill func(b []byte)
 
 	mu     sync.Mutex
 	frames uint32 // frames finished
 	left   int    // packets left in the current frame; 0 means start a new one
 }
+
+func randFill(b []byte) { rand.Read(b) }
 
 func randIntn(n int) int {
 	var b [4]byte
@@ -63,7 +73,7 @@ func randIntn(n int) int {
 }
 
 func newSRTPCloak(key []byte) *srtpCloak {
-	c := &srtpCloak{key: key, intn: randIntn}
+	c := &srtpCloak{key: key, intn: randIntn, fill: randFill}
 	rand.Read(c.ssrc[:])
 	var b [4]byte
 	rand.Read(b[:])
@@ -88,13 +98,26 @@ func (c *srtpCloak) Wrap(seq uint32, b []byte) []byte {
 		c.frames++
 		pt |= srtpMarker
 	}
+	closing := pt&srtpMarker != 0
+	pad := 0
+	if closing {
+		pad = 1 + c.intn(srtpPadMax)
+	}
 	c.mu.Unlock()
-	out := make([]byte, srtpHeader, srtpHeader+len(b)+srtpTrailer)
+	if room := srtpMaxFramed - srtpOverhead - len(b); pad > room {
+		pad = max(room, 0)
+	}
+	out := make([]byte, srtpHeader, srtpHeader+srtpLenPrefix+len(b)+pad+srtpTrailer)
 	out[0], out[1] = srtpFirstByte, pt
 	binary.BigEndian.PutUint16(out[2:], uint16(seq))
 	binary.BigEndian.PutUint32(out[4:], ts)
 	copy(out[8:], c.ssrc[:])
+	out = binary.BigEndian.AppendUint16(out, uint16(len(b)))
 	out = append(out, b...)
+	if pad > 0 {
+		out = append(out, make([]byte, pad)...)
+		c.fill(out[len(out)-pad:])
+	}
 	return append(out, srtpTag(c.key, out)...)
 }
 func (c *srtpCloak) Unwrap(b []byte) ([]byte, bool) { return srtpUnwrap(c.key, b) }
@@ -108,7 +131,12 @@ func srtpUnwrap(key, b []byte) ([]byte, bool) {
 	if !hmac.Equal(srtpTag(key, b[:n]), b[n:]) {
 		return nil, false
 	}
-	return b[srtpHeader:n], true
+	body := b[srtpHeader+srtpLenPrefix : n]
+	l := int(binary.BigEndian.Uint16(b[srtpHeader:]))
+	if l == 0 || l > len(body) {
+		return nil, false
+	}
+	return body[:l], true
 }
 
 // noCloak sends packets as they are.
