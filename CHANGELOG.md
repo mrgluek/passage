@@ -2,13 +2,7 @@
 
 ## 0.9.22
 
-- Multipath routes close extra paths after a quiet period (45 seconds without
-  backlog or incoming data, then one path every 45 seconds, down to one) and
-  open them again when traffic returns. A path being closed is announced to
-  the exit first, a path is never closed while it is the only working one, and
-  a closed relay allocation is not reused for 10 seconds. A download alone now
-  also opens more paths, because the exit marks its packets while its queue is
-  backed up.
+- Idle multipath connections use fewer resources.
 - The status line of a `turn-v2` route shows the number of paths the session
   keeps now (`target`) next to the planned number while the route is quiet.
   The exit's default limit on source addresses over all sessions is 1024.
@@ -21,33 +15,20 @@
 - Updates: a download that crawls (under 4 KiB/s for 10 seconds) moves to the
   next update source and route, and fails with a clear error when none is
   faster. Download progress is reported on every read.
-- The status data in reports shows whether an iroh route is set to `direct`
-  (`direct`), also before a path is reported, and keeps the last path
-  (`last_path`) after the helper stopped.
+- The status data in reports shows the iroh `direct` setting and the last
+  path.
 - After an upgrade, subscriptions saved by an older version are read again, so
   new route settings (such as `direct`) are picked up even when the revision
   number did not change.
 - Closing a browser tab to a listed site before the first reply no longer
   marks the current way as bad.
-- A new relay route type, `turn-v2`, that older versions skip. It exists only
-  when a subscription or a link carries it, is tried last, and shows one line
-  per route in the status data of reports (`paths`, `target`). A route
-  whose providers are all `static` or `secret` installs from any link or
-  subscription; one with any other provider is installed only when signed by
-  the trusted author. A route from a later version is skipped, never fatal.
-  A route can list several providers; the route spreads its stream over up to
-  20 relay paths (8 by default), each paced to its provider's rate, keeps
-  working when a provider or a path fails, and reuses idle paths between
-  sessions. Status data shows per-provider path counts and states.
+- A new multipath relay route type, `turn-v2`, is added (private preview);
+  older versions skip it.
 - `passage-turn-exit` serves multi-path `turn-v2` sessions, with an optional
   second listener address and per-session limits (see its README).
   It can print a periodic status line with the time sessions spent at
   1-2, 3-4, 5-8 and 9+ paths (`v2_report_sec`).
-- Subscription refresh: when a direct request gets no answer at all (the
-  source name is blocked in DNS or the connection is cut), the app retries
-  with its own encrypted DNS, then with the working smart-route method, each
-  within the same time limit as before. Any answer from the source, including
-  errors, stops the retries; signature and size checks are unchanged.
+- The subscription refreshes more reliably when its source is blocked.
 
 ## 0.9.21
 
