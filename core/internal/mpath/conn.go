@@ -8,6 +8,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"math"
 	"net"
 	"os"
 	"sync"
@@ -39,6 +40,10 @@ type path struct {
 	dead      bool
 	draining  bool // takes no new packets; closed once idle
 	drainAt   time.Time
+	noteAt    time.Time // client: the close notice went out, the path closes soon
+	noteB     []byte
+	closeReq  bool // exit: the client is closing this path
+	closeAt   time.Time
 	lastSend  time.Time
 	lastRecv  time.Time
 	waitSince time.Time
@@ -137,6 +142,7 @@ type Stats struct {
 	// Peak buffer sizes in bytes: queued by Write, unacknowledged, reorder plus read queue.
 	PeakSend, PeakInflight, PeakRecv int
 	Delivered                        int64 // in-order bytes handed to Read
+	Target                           int   // paths the client session currently keeps (0 on the exit)
 }
 
 // PathStats describes one path.
@@ -180,6 +186,11 @@ type Conn struct {
 	readBytes int
 	peerFin   bool
 
+	rxAcc      float64 // received data bytes, decayed with a time constant of one second
+	rxAt       time.Time
+	peerBusyAt time.Time // client: last packet that carried the exit's backlog mark
+	peerBusyFr time.Time // start of the current run of such packets
+
 	ackPending bool
 	ackAt      time.Time
 	lastAck    time.Time
@@ -190,6 +201,7 @@ type Conn struct {
 	heard        bool
 	lastHeard    time.Time
 	unconfDeaths int
+	target       int // client: paths worth keeping now
 	backlogSince time.Time
 	err          error
 	rdl, wdl     time.Time
@@ -301,10 +313,13 @@ func (c *Conn) closePathLocked(p *path) {
 	if c.ackPath == p {
 		c.ackPath = nil
 	}
-	cl, fn := p.io, p.closeFn
+	cl, fn, note := p.io, p.closeFn, p.noteB
 	if cl != nil || fn != nil {
 		go func() {
 			if cl != nil {
+				if note != nil {
+					cl.Write(note) // the notice again, in case the first was lost
+				}
 				cl.Close()
 			}
 			if fn != nil {
@@ -393,6 +408,7 @@ func (c *Conn) Stats() Stats {
 	defer c.mu.Unlock()
 	s := c.stats
 	s.Resent = c.rtxN
+	s.Target = c.target
 	s.Paths = nil
 	for _, p := range c.paths {
 		s.Paths = append(s.Paths, PathStats{ID: p.id, RTT: p.srtt, Loss: p.loss, Rate: p.effRate(), Inflight: p.inflight, Sent: p.sent, Acked: p.acked, Lost: p.lost, Resent: p.rtx, Confirmed: p.confirmed})
@@ -617,6 +633,19 @@ func (c *Conn) receive(p *path, b []byte) {
 		}
 	}
 	c.peerWnd = min(pk.wnd, 1<<24)
+	if n := len(pk.payload); n > 0 {
+		c.rxAcc = c.rxAcc*decay(now.Sub(c.rxAt)) + float64(n)
+		c.rxAt = now
+	}
+	if c.client && pk.flags&flagBacklog != 0 {
+		if now.Sub(c.peerBusyAt) > peerBusyHold {
+			c.peerBusyFr = now
+		}
+		c.peerBusyAt = now
+	}
+	if !c.client && pk.flags&flagClosing != 0 && !p.closeReq {
+		p.closeReq, p.draining, p.closeAt = true, true, now
+	}
 	c.onAck(pk, now)
 	if pk.seq != noSeq && !c.peerFin {
 		res := c.rcv.insert(pk.seq, rpkt{payload: append([]byte(nil), pk.payload...), fin: pk.flags&flagFin != 0})
@@ -718,6 +747,15 @@ func (c *Conn) pathCap(p *path) int {
 // pick chooses a path that may send now. ready is false and wakeAt is set
 // when every candidate is paced; nil, zero when no path can take data.
 func (c *Conn) pick(now time.Time, avoid *path, capped bool) (best *path, wakeAt time.Time) {
+	best, wakeAt = c.pickFrom(now, avoid, capped, false)
+	if best == nil && wakeAt.IsZero() {
+		// A draining path or the path that lost the packet is better than none.
+		best, wakeAt = c.pickFrom(now, avoid, capped, true)
+	}
+	return
+}
+
+func (c *Conn) pickFrom(now time.Time, avoid *path, capped, relaxed bool) (best *path, wakeAt time.Time) {
 	limit := c.global.readyAt()
 	if c.capPacer != nil {
 		if t := c.capPacer.readyAt(); t.After(limit) {
@@ -727,7 +765,7 @@ func (c *Conn) pick(now time.Time, avoid *path, capped bool) (best *path, wakeAt
 	var bestScore float64
 	cands := 0
 	for _, p := range c.paths {
-		if p.dead || (p == avoid || p.draining) && len(c.paths) > 1 {
+		if p.dead || p.closing() || !relaxed && (p == avoid || p.draining) && len(c.paths) > 1 {
 			continue
 		}
 		if capped && p.inflight >= c.pathCap(p) {
@@ -753,6 +791,9 @@ func (c *Conn) pick(now time.Time, avoid *path, capped bool) (best *path, wakeAt
 }
 
 func (c *Conn) build(p *path, t *txPkt, flags byte, now time.Time) []byte {
+	if !c.client && !c.backlogSince.IsZero() {
+		flags |= flagBacklog
+	}
 	pk := packet{typ: typeData, flags: flags, session: c.id, seq: noSeq, cum: c.rcv.next, wnd: uint32(c.cfg.RecvWindow), echo: p.echo}
 	p.nextPseq++
 	pk.pseq = p.nextPseq
@@ -764,7 +805,7 @@ func (c *Conn) build(p *path, t *txPkt, flags byte, now time.Time) []byte {
 		t.pseq, t.p, t.sentAt = pk.pseq, p, now
 	}
 	pk.sack = c.rcv.ranges(maxRanges)
-	if c.client && !p.confirmed {
+	if c.client && (!p.confirmed || flags&flagClosing != 0) { // a close notice names its path, like a hello
 		pk.typ = typeHello
 		pk.pathID = p.pathID
 		pk.unix = now.Unix()
@@ -842,6 +883,13 @@ func (c *Conn) step(now time.Time) (out []outPkt, next time.Time) {
 		if !p.waitSince.IsZero() && now.Sub(p.waitSince) > c.cfg.DeadAfter {
 			c.closePathLocked(p)
 			continue
+		}
+		if p.closeReq {
+			if p.inflight <= 0 || now.Sub(p.closeAt) >= c.cfg.DeadAfter {
+				c.closePathLocked(p)
+				continue
+			}
+			upd(p.closeAt.Add(c.cfg.DeadAfter))
 		}
 		ka := c.cfg.KeepAlive
 		if !p.confirmed {
@@ -1015,10 +1063,33 @@ func (c *Conn) pump() {
 	}
 }
 
-// busy reports whether a backlog has been waiting long enough to justify more paths.
+// peerBusyHold is how long the exit's backlog mark counts after the last packet that carried it.
+const peerBusyHold = 500 * time.Millisecond
+
+// busyLocked reports whether a backlog, ours or the exit's, has been waiting
+// long enough to justify more paths.
 func (c *Conn) busyLocked(now time.Time) bool {
-	return !c.backlogSince.IsZero() && now.Sub(c.backlogSince) >= 100*time.Millisecond
+	if !c.backlogSince.IsZero() && now.Sub(c.backlogSince) >= 100*time.Millisecond {
+		return true
+	}
+	return now.Sub(c.peerBusyAt) < peerBusyHold && now.Sub(c.peerBusyFr) >= 100*time.Millisecond
 }
+
+func decay(d time.Duration) float64 {
+	if d <= 0 {
+		return 1
+	}
+	return math.Exp(-d.Seconds())
+}
+
+// receivingLocked reports whether data arrives at a pace that keeps the
+// paths worth having (a quarter of one path's rate, over about a second).
+func (c *Conn) receivingLocked(now time.Time) bool {
+	return c.rxAcc*decay(now.Sub(c.rxAt)) >= float64(c.cfg.Rate)/4
+}
+
+// closing reports whether a notice that the path is being closed was sent or received.
+func (p *path) closing() bool { return p.closeReq || !p.noteAt.IsZero() }
 
 func rand8(b []byte) { crand.Read(b) }
 
@@ -1047,22 +1118,52 @@ func (c *Conn) drainOneLocked(now time.Time) bool {
 	return true
 }
 
-// undrainLocked puts draining paths back into use.
-func (c *Conn) undrainLocked() {
+// undrainLocked puts draining paths back into use, all of them or at most n
+// (n < 0 means all). A path that has already sent its close notice stays out.
+func (c *Conn) undrainLocked(n int) {
 	for _, p := range c.paths {
-		p.draining = false
+		if p.draining && !p.closing() {
+			p.draining = false
+			if n--; n == 0 {
+				return
+			}
+		}
 	}
 }
 
 // finishDrainLocked closes draining paths that have no packets in flight, or
 // that have been draining longer than DeadAfter; the rest are resent elsewhere.
+// The exit gets a notice first and the path closes a round trip later. The
+// last working path is never closed: it goes back into use.
 func (c *Conn) finishDrainLocked(now time.Time) {
 	for _, p := range append([]*path(nil), c.paths...) {
-		if p.draining && (p.inflight <= 0 || now.Sub(p.drainAt) >= c.cfg.DeadAfter) {
-			if r, ok := p.io.(Retirer); ok {
-				r.Retire()
-			}
-			c.closePathLocked(p)
+		if !p.draining {
+			continue
 		}
+		if !p.noteAt.IsZero() {
+			if now.Sub(p.noteAt) >= min(max(p.srtt+50*time.Millisecond, 100*time.Millisecond), c.cfg.DeadAfter) {
+				c.closePathLocked(p)
+			}
+			continue
+		}
+		if p.inflight > 0 && now.Sub(p.drainAt) < c.cfg.DeadAfter {
+			continue
+		}
+		if c.pathAlive() == 0 {
+			p.draining = false
+			continue
+		}
+		if r, ok := p.io.(Retirer); ok {
+			r.Retire()
+		}
+		if p.io == nil {
+			c.closePathLocked(p)
+			continue
+		}
+		ack, unacked, last := c.ackPending, c.unackedRcv, c.lastAck
+		p.noteB = c.build(p, nil, flagPing|flagClosing, now)
+		c.ackPending, c.unackedRcv, c.lastAck = ack, unacked, last
+		p.noteAt = now
+		go p.io.Write(p.noteB)
 	}
 }

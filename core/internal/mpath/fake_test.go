@@ -157,6 +157,7 @@ type testNet struct {
 	mu     sync.Mutex
 	pairs  []*fakeEnd // client ends, in dial order
 	dials  atomic.Int64
+	nameFn func(dial int64) string // server-side address of a dialled path; default is unique
 }
 
 func newTestNet(t *testing.T, scfg ServerConfig) *testNet {
@@ -182,6 +183,9 @@ func (n *testNet) dial() (Path, error) {
 	a, b := newFakePair(n.rate, n.loss, n.delay)
 	id := n.dials.Load()
 	name := fakeAddr("path-" + string(rune('A'+id%26)) + "-" + time.Now().Format("150405.000000"))
+	if n.nameFn != nil {
+		name = fakeAddr(n.nameFn(id))
+	}
 	go func() {
 		buf := make([]byte, 2048)
 		for {

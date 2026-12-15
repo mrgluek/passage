@@ -62,20 +62,25 @@ func (c *Conn) manage() {
 		}
 		now := time.Now()
 		busy := c.busyLocked(now)
-		if busy {
+		active := busy || c.receivingLocked(now)
+		if active {
 			lastBusy = now
-			c.undrainLocked()
+			c.undrainLocked(-1)
+		}
+		alive := c.pathAlive()
+		if alive < want {
+			c.undrainLocked(want - alive) // a path that was closing is better than a new dial
+			alive = c.pathAlive()
 		}
 		c.finishDrainLocked(now)
-		alive := c.pathAlive()
 		if alive >= want && alive < c.cfg.Paths && busy {
 			want = alive + 1
-		} else if !busy && want > 1 && now.Sub(lastBusy) >= c.cfg.ShrinkAfter && now.Sub(lastShrink) >= c.cfg.ShrinkStep {
+		} else if !active && !excess && want > 1 && now.Sub(lastBusy) >= c.cfg.ShrinkAfter && now.Sub(lastShrink) >= c.cfg.ShrinkStep {
 			want--
 			lastShrink = now
 			excess = true
 		}
-		if busy {
+		if active {
 			excess = false
 		}
 		// Only for a shrink step, with every path answered: an overlap while a
@@ -83,6 +88,10 @@ func (c *Conn) manage() {
 		if excess && alive > want && c.drainOneLocked(now) {
 			excess = false
 		}
+		if alive <= want {
+			excess = false // nothing left to drain: the step is done
+		}
+		c.target = want
 		need := alive < want
 		c.mu.Unlock()
 		if !need {
