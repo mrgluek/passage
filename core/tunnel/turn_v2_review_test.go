@@ -313,9 +313,6 @@ func TestCredentialFlowLongerThanTheHandshakeIsNotAFailure(t *testing.T) {
 	if w := newCredManager(g, nil).credWait(); w <= handshakeTimeout {
 		t.Fatalf("credential wait %v does not exceed the %v handshake limit", w, handshakeTimeout)
 	}
-	// The client keeps the pending-fetch error when its caller's time runs
-	// out, so the pool can tell it from a failure of the route.
-	t.Skip("pending: WSSClient.DialContext still replaces errCredPending with the deadline error; remove this line with that fix")
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 1}}})
 	pr := env.params
 	r := links.Route{ID: "relay2", Type: "turn", Wire: "turn-v2", Use: "reserve", Params: map[string]any{
@@ -345,6 +342,8 @@ func TestCredentialFlowLongerThanTheHandshakeIsNotAFailure(t *testing.T) {
 	if cooled != 0 {
 		t.Fatal("the route was cooled for a credential fetch still in progress")
 	}
+	// The client keeps the pending-fetch error when its caller's time runs
+	// out, so the pool can tell it from a failure of the route.
 	cctx, ccancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer ccancel()
 	if _, err := rp.clients[0].DialContext(cctx, "tcp", "mail.example.org:443"); !errors.Is(err, errCredPending) {
