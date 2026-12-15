@@ -28,7 +28,16 @@ type TURNExitV2Options struct {
 // TURNExitV2Stats is a snapshot of the turn-v2 side. It holds counts only.
 type TURNExitV2Stats struct {
 	Sessions, Paths int
+	Dist            TURNExitV2PathDist
 }
+
+// TURNExitV2PathDist is the time sessions spent with 1-2, 3-4, 5-8 and 9+
+// paths (see TURNExitV2PathBuckets), the most paths one session held, and the
+// sessions started. It is counted at the exit alone.
+type TURNExitV2PathDist = mpath.PathDist
+
+// TURNExitV2PathBuckets names the buckets of TURNExitV2PathDist.Secs.
+var TURNExitV2PathBuckets = mpath.PathBuckets
 
 // turnExitV2 serves multipath sessions: packets of one session arrive from
 // several source addresses (relay allocations), possibly cloaked, and go
@@ -66,7 +75,7 @@ func (e *TURNExit) V2Stats() TURNExitV2Stats {
 	if srv == nil {
 		return TURNExitV2Stats{}
 	}
-	return TURNExitV2Stats{Sessions: srv.Sessions(), Paths: srv.Paths()}
+	return TURNExitV2Stats{Sessions: srv.Sessions(), Paths: srv.Paths(), Dist: srv.PathDist()}
 }
 
 // start creates the session table and the accept loop, once.

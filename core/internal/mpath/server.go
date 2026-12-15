@@ -41,6 +41,8 @@ type Server struct {
 	global    *sharedPacer
 	resets    dropper
 	lastPrune time.Time
+	clock     func() time.Time // time.Now unless a test sets it
+	dist      PathDist         // folded totals of the path-count accounting
 }
 
 type srvSession struct {
@@ -49,6 +51,57 @@ type srvSession struct {
 	ids   map[[8]byte]string
 	idAt  map[[8]byte]int64 // hello time of each remembered id
 	floor int64             // hellos at or before this time belong to forgotten ids
+	cnt   int               // path count since the last accounting step
+	since time.Time         // when cnt began
+}
+
+// PathDist is the time sessions spent with a given number of paths, as the
+// exit sees it. Secs holds seconds for 1-2, 3-4, 5-8 and 9+ paths, summed over
+// sessions that have ended and the open stretch of live ones.
+type PathDist struct {
+	Sessions int        // sessions started
+	Peak     int        // most paths one session held at once
+	Secs     [4]float64 // see PathBuckets
+}
+
+// PathBuckets names the buckets of PathDist.Secs.
+var PathBuckets = [4]string{"1-2", "3-4", "5-8", "9+"}
+
+func pathBucket(n int) int {
+	switch {
+	case n <= 2:
+		return 0
+	case n <= 4:
+		return 1
+	case n <= 8:
+		return 2
+	}
+	return 3
+}
+
+// noteLocked folds the stretch since the last change into the totals and
+// starts a new one at the current path count. Called under s.mu at each join,
+// leave and session end; there is no per-packet work.
+func (s *Server) noteLocked(e *srvSession, now time.Time) {
+	if e.cnt > 0 {
+		s.dist.Secs[pathBucket(e.cnt)] += max(now.Sub(e.since), 0).Seconds()
+	}
+	e.cnt, e.since = len(e.paths), now
+	s.dist.Peak = max(s.dist.Peak, e.cnt)
+}
+
+// PathDist returns the totals, including the open stretch of live sessions.
+func (s *Server) PathDist() PathDist {
+	now := s.clock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.dist
+	for _, e := range s.sessions {
+		if e.cnt > 0 {
+			d.Secs[pathBucket(e.cnt)] += max(now.Sub(e.since), 0).Seconds()
+		}
+	}
+	return d
 }
 
 // defaultMaxPathsPerSession leaves room for a full route and the paths of a
@@ -80,7 +133,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.HelloSkew <= 0 {
 		cfg.HelloSkew = 5 * time.Minute
 	}
-	return &Server{cfg: cfg, sessions: map[[16]byte]*srvSession{}, used: map[[16]byte]time.Time{}, accept: make(chan *Conn, 16), done: make(chan struct{}), global: newSharedPacer(cfg.EgressRate), resets: dropper{rate: 50, burst: 50}}, nil
+	return &Server{cfg: cfg, sessions: map[[16]byte]*srvSession{}, used: map[[16]byte]time.Time{}, accept: make(chan *Conn, 16), done: make(chan struct{}), clock: time.Now, global: newSharedPacer(cfg.EgressRate), resets: dropper{rate: 50, burst: 50}}, nil
 }
 
 // Accept returns the next new session.
@@ -150,7 +203,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	if !ok {
 		return
 	}
-	now := time.Now()
+	now := s.clock()
 	key := a.String()
 	s.mu.Lock()
 	if s.closed {
@@ -215,6 +268,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 			return
 		}
 		s.sessions[id] = e
+		s.dist.Sessions++
 		s.used[id] = now.Add(s.cfg.HelloSkew * 2)
 		go c.pump()
 	}
@@ -255,11 +309,13 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	e.ids[pk.pathID] = key
 	e.idAt[pk.pathID] = pk.unix
 	s.total++
+	s.noteLocked(e, now)
 	p.closeFn = func() {
 		s.mu.Lock()
 		if e.paths[key] == p {
 			delete(e.paths, key)
 			s.total--
+			s.noteLocked(e, s.clock())
 		}
 		s.mu.Unlock()
 	}
@@ -317,6 +373,7 @@ func (s *Server) drop(id [16]byte, e *srvSession) {
 	}
 	s.total -= len(e.paths)
 	e.paths = map[string]*path{}
+	s.noteLocked(e, s.clock())
 	s.mu.Unlock()
 }
 

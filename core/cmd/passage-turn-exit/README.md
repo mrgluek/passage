@@ -28,6 +28,7 @@ A private JSON file; unknown keys are refused.
 | `v2_max_path_kb` | 2048 | The largest pace per path a client may ask for, in KB/s. A client announces the pace its provider allows; the exit sends down each path at that pace, clamped to this. |
 | `v2_session_kb` | 4096 | Traffic of one session in each direction, KB/s. |
 | `v2_egress_kb` | 0 | All `turn-v2` sessions together, KB/s; 0 is no cap. |
+| `v2_report_sec` | 0 | Print one status line to standard error every this many seconds: live sessions and paths, sessions started, the most paths one session held, and the share of session time spent with 1-2, 3-4, 5-8 and 9+ paths. Counts only; 0 prints nothing. |
 
 Limits are per session or global, never per source address: every client
 arrives from relay addresses shared with other users.

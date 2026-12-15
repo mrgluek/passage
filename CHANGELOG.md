@@ -29,6 +29,8 @@
   sessions. Status data shows per-provider path counts and states.
 - `passage-turn-exit` serves multi-path `turn-v2` sessions, with an optional
   second listener address and per-session limits (see its README).
+  It can print a periodic status line with the time sessions spent at
+  1-2, 3-4, 5-8 and 9+ paths (`v2_report_sec`).
 - Subscription refresh: when a direct request gets no answer at all (the
   source name is blocked in DNS or the connection is cut), the app retries
   with its own encrypted DNS, then with the working smart-route method, each
