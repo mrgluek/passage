@@ -9,11 +9,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mrgluek/passage/core/internal/exitpolicy"
 	"github.com/mrgluek/passage/core/tunnel"
@@ -35,6 +37,9 @@ type config struct {
 	V2MaxPathKB       int `json:"v2_max_path_kb,omitempty"`       // 2048: largest per-path pace a client may ask for, KB/s
 	V2SessionKB       int `json:"v2_session_kb,omitempty"`        // 4096: one session, KB/s each way
 	V2EgressKB        int `json:"v2_egress_kb,omitempty"`         // all turn-v2 sessions, KB/s; 0: no cap
+	// V2ReportSec prints one counts-only status line about turn-v2 sessions
+	// to standard error every this many seconds; 0 prints nothing.
+	V2ReportSec int `json:"v2_report_sec,omitempty"`
 }
 
 func run() error {
@@ -64,7 +69,7 @@ func run() error {
 		return err
 	}
 	defer exit.Close()
-	for _, n := range []int{cfg.V2MaxSessions, cfg.V2MaxPathsSession, cfg.V2MaxPaths, cfg.V2MaxPathKB, cfg.V2SessionKB, cfg.V2EgressKB} {
+	for _, n := range []int{cfg.V2MaxSessions, cfg.V2MaxPathsSession, cfg.V2MaxPaths, cfg.V2MaxPathKB, cfg.V2SessionKB, cfg.V2EgressKB, cfg.V2ReportSec} {
 		if n < 0 || n > 1<<20 {
 			return errors.New("invalid turn-v2 limit")
 		}
@@ -91,12 +96,50 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cfg.V2ReportSec > 0 {
+		go report(ctx, exit, time.Duration(cfg.V2ReportSec)*time.Second, os.Stderr)
+	}
 	go func() { <-ctx.Done(); exit.Close(); conn.Close() }()
 	err = exit.Serve(conn)
 	if errors.Is(err, net.ErrClosed) {
 		return nil
 	}
 	return err
+}
+
+// report writes a status line every interval until ctx ends.
+func report(ctx context.Context, exit *tunnel.TURNExit, every time.Duration, w io.Writer) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			fmt.Fprintln(w, statusLine(exit.V2Stats()))
+		}
+	}
+}
+
+// statusLine formats the turn-v2 counts: live sessions and paths, sessions
+// started, the most paths one session held, and the share of session time
+// spent with each path count.
+func statusLine(st tunnel.TURNExitV2Stats) string {
+	d := st.Dist
+	var total float64
+	for _, v := range d.Secs {
+		total += v
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "turn-v2 sessions=%d paths=%d started=%d peak_paths=%d path_time_s=%.0f", st.Sessions, st.Paths, d.Sessions, d.Peak, total)
+	for i, name := range tunnel.TURNExitV2PathBuckets {
+		pct := 0.0
+		if total > 0 {
+			pct = 100 * d.Secs[i] / total
+		}
+		fmt.Fprintf(&b, " paths_%s=%.0fs(%.0f%%)", name, d.Secs[i], pct)
+	}
+	return b.String()
 }
 
 // buffers makes room for bursts of ~1 KB packets from many clients (the
