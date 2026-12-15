@@ -45,7 +45,7 @@ type testTURN struct {
 	peak      atomic.Int64           // most allocations held at once
 	rx        atomic.Int64           // bytes of ChannelData received from clients
 	tx        atomic.Int64           // bytes sent down to clients
-	shaped    atomic.Int64           // ChannelData payloads in the RTP frame layout
+	shaped    atomic.Int64           // ChannelData payloads in the cloak layout
 	plain     atomic.Int64
 	refreshes atomic.Int64 // allocation refreshes that ask for a lifetime
 	dropBind  atomic.Bool  // never answers a channel bind
@@ -121,7 +121,7 @@ func (p *testTURNPeer) handle(b []byte) {
 		}
 		data := bytes.Clone(b[4 : 4+n])
 		p.server.rx.Add(int64(n))
-		if n > 1 && data[0] == 0x80 && data[1] == 100 {
+		if n > 1 && data[0] == 0x80 && data[1]&0x7f == 100 {
 			p.server.shaped.Add(1)
 		} else {
 			p.server.plain.Add(1)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,23 +17,17 @@ func TestSRTPCloakShapeAndAuthentication(t *testing.T) {
 	key := bytes.Repeat([]byte{3}, 32)
 	c := newSRTPCloak(key)
 	payload := bytes.Repeat([]byte{9}, 1069)
-	var lastTS uint32
 	for seq := uint32(0); seq < 5; seq++ {
 		b := c.Wrap(seq, payload)
-		if len(b) != len(payload)+srtpOverhead {
+		if extra := len(b) - len(payload) - srtpOverhead; extra < 0 || extra > srtpPadMax {
 			t.Fatalf("overhead %d", len(b)-len(payload))
 		}
-		if b[0] != 0x80 || b[1] != 100 {
+		if b[0] != 0x80 || b[1]&0x7f != 100 {
 			t.Fatalf("header %x %x", b[0], b[1])
 		}
 		if binary.BigEndian.Uint16(b[2:]) != uint16(seq) {
 			t.Fatal("sequence number")
 		}
-		ts := binary.BigEndian.Uint32(b[4:])
-		if seq > 0 && ts-lastTS != srtpTick {
-			t.Fatalf("clock step %d", ts-lastTS)
-		}
-		lastTS = ts
 		if !bytes.Equal(b[8:12], c.ssrc[:]) {
 			t.Fatal("ssrc changed within a stream")
 		}
@@ -58,6 +53,91 @@ func TestSRTPCloakShapeAndAuthentication(t *testing.T) {
 	// Two streams differ in SSRC, so one cloak is not a fixed pattern.
 	if bytes.Equal(newSRTPCloak(key).ssrc[:], newSRTPCloak(key).ssrc[:]) {
 		t.Fatal("ssrc is not random")
+	}
+}
+
+func TestSRTPCloakGroups(t *testing.T) {
+	key := bytes.Repeat([]byte{5}, 32)
+	c := newSRTPCloak(key)
+	c.intn = rand.New(rand.NewSource(1)).Intn
+	c.fill = func(b []byte) { rand.New(rand.NewSource(2)).Read(b) }
+	const n = 2000
+	var prev uint32
+	run, shared := 0, false
+	lengths := map[int]bool{}
+	for seq := uint32(0); seq < n; seq++ {
+		p := bytes.Repeat([]byte{byte(seq)}, 200)
+		b := c.Wrap(seq, p)
+		got, ok := c.Unwrap(b)
+		if !ok || !bytes.Equal(got, p) {
+			t.Fatalf("round trip %d", seq)
+		}
+		if _, ok := srtpUnwrap(key, b); !ok {
+			t.Fatalf("stateless unwrap %d", seq)
+		}
+		ts := binary.BigEndian.Uint32(b[4:])
+		if closing := b[1]&srtpGroupEnd != 0; closing != (len(b) > len(p)+srtpOverhead) {
+			t.Fatalf("packet %d: end flag %v, size %d", seq, closing, len(b))
+		} else if !closing && len(b) != len(p)+srtpOverhead {
+			t.Fatalf("packet %d padded", seq)
+		}
+		switch {
+		case seq == 0:
+			run = 1
+		case ts == prev:
+			shared = true
+			run++
+		case ts-prev == srtpTick:
+			if run < srtpGroupMin || run > srtpGroupMax {
+				t.Fatalf("group of %d packets", run)
+			}
+			lengths[run] = true
+			run = 1
+		default:
+			t.Fatalf("clock step %d", ts-prev)
+		}
+		prev = ts
+		for _, i := range []int{4, 5, len(b) / 2, len(b) - 1} {
+			bad := bytes.Clone(b)
+			bad[i] ^= 1
+			if _, ok := c.Unwrap(bad); ok {
+				t.Fatalf("tampered byte %d of packet %d accepted", i, seq)
+			}
+		}
+	}
+	if !shared {
+		t.Fatal("no two packets share a timestamp")
+	}
+	if len(lengths) < 3 {
+		t.Fatalf("group length barely varies: %v", lengths)
+	}
+}
+
+func TestSRTPCloakLengthPrefix(t *testing.T) {
+	key := bytes.Repeat([]byte{6}, 32)
+	c := newSRTPCloak(key)
+	p := bytes.Repeat([]byte{1}, 100)
+	b := c.Wrap(0, p)
+	reseal := func(mut func(b []byte)) []byte {
+		x := bytes.Clone(b)
+		mut(x)
+		n := len(x) - srtpTrailer
+		return append(x[:n], srtpTag(key, x[:n])...) // a valid tag over a bad length
+	}
+	body := len(b) - srtpOverhead + srtpLenPrefix // prefix plus packet plus padding
+	for name, l := range map[string]int{"zero": 0, "past the end": body - srtpLenPrefix + 1, "max": 0xffff} {
+		bad := reseal(func(x []byte) { binary.BigEndian.PutUint16(x[srtpHeader:], uint16(l)) })
+		if _, ok := c.Unwrap(bad); ok {
+			t.Errorf("length %s accepted", name)
+		}
+	}
+	for n := 0; n <= srtpOverhead+1; n++ { // short packets must not panic
+		c.Unwrap(b[:n])
+	}
+	// A shorter length with a valid tag returns the prefix, never more than the body.
+	short := reseal(func(x []byte) { binary.BigEndian.PutUint16(x[srtpHeader:], 10) })
+	if got, ok := c.Unwrap(short); !ok || !bytes.Equal(got, p[:10]) {
+		t.Fatal("short length")
 	}
 }
 

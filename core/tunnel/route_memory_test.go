@@ -51,18 +51,18 @@ func TestRememberedExitThatDropsLosesItsMemory(t *testing.T) {
 	if got := hello(t, tt, "www.example.net:443"); got != "ok" {
 		t.Fatalf("first: %q", got)
 	}
-	if win, ok := host.winner(time.Now()); !ok || win.exit != "r1" {
-		t.Fatalf("remembered %+v %v", win, ok)
+	remembered := func(exit string) bool { // the reply event is handled after the client has its answer
+		win, ok := host.winner(time.Now())
+		return ok && win.exit == exit
 	}
+	waitUntil(t, 5*time.Second, func() bool { return remembered("r1") })
 	r1.mu.Lock()
 	r1.reply = "" // from now on it drops after the hello
 	r1.mu.Unlock()
 	if got := hello(t, tt, "www.example.net:443"); got != "ok" {
 		t.Fatalf("after the drop: %q", got)
 	}
-	if win, ok := host.winner(time.Now()); !ok || win.exit != "r2" {
-		t.Fatalf("remembered %+v %v, want r2", win, ok)
-	}
+	waitUntil(t, 5*time.Second, func() bool { return remembered("r2") })
 	r2.mu.Lock()
 	r2.reply = ""
 	r2.mu.Unlock()
