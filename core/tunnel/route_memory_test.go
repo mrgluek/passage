@@ -69,9 +69,7 @@ func TestRememberedExitThatDropsLosesItsMemory(t *testing.T) {
 	if got := hello(t, tt, "www.example.net:443"); got != "" {
 		t.Fatalf("all drop: %q", got)
 	}
-	if _, ok := host.winner(time.Now()); ok {
-		t.Fatal("memory kept although every exit dropped")
-	}
+	waitUntil(t, 5*time.Second, func() bool { _, ok := host.winner(time.Now()); return !ok }) // the drop is handled after the client has its answer
 	if sib := entry.forHost("cdn.example.net", time.Now()); func() bool { _, ok := sib.winner(time.Now()); return ok }() {
 		t.Fatal("a sibling host inherits a route that dropped")
 	}

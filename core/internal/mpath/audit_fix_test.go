@@ -9,11 +9,20 @@ import (
 // puts the path back into use. The idle shrink then has to take it out again.
 func TestIdleShrinkContinuesAfterDrainedPathReturns(t *testing.T) {
 	n := newTestNet(t, ServerConfig{})
-	c, s := n.client(shrinkCfg(n))
+	cfg := shrinkCfg(n)
+	cfg.ShrinkAfter = 3 * time.Second
+	c, s := n.client(cfg)
 	readN(t, s, 2, 5*time.Second)
 	growTo4(t, c, s)
+	// A packet counted as in flight on every path keeps a drain open until
+	// DeadAfter, so the moment to inject the burst is not a few milliseconds wide.
+	c.mu.Lock()
+	for _, p := range c.paths {
+		p.inflight++
+	}
+	c.mu.Unlock()
 	injected := false
-	end := time.Now().Add(30 * time.Second)
+	end := time.Now().Add(60 * time.Second)
 	for time.Now().Before(end) {
 		c.mu.Lock()
 		draining := false

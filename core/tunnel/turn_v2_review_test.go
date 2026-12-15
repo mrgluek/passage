@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	links "github.com/mrgluek/passage-link/link"
 )
 
 func channelData(n int) []byte {
@@ -296,7 +298,8 @@ func TestCredentialWaitCutByTheCallerIsNotTheRoutesFault(t *testing.T) {
 
 // The caller's own limit (the 30 s handshake) is shorter than a long
 // credential flow may take: a dial cut by it reports a pending fetch, which
-// the route pool does not hold against the route.
+// the route pool does not hold against the route. It dials through the
+// client and the pool, not the session.
 func TestCredentialFlowLongerThanTheHandshakeIsNotAFailure(t *testing.T) {
 	f := newFakeCallService(t)
 	cfg := f.cfg()
@@ -310,16 +313,41 @@ func TestCredentialFlowLongerThanTheHandshakeIsNotAFailure(t *testing.T) {
 	if w := newCredManager(g, nil).credWait(); w <= handshakeTimeout {
 		t.Fatalf("credential wait %v does not exceed the %v handshake limit", w, handshakeTimeout)
 	}
-	env := v2Fixture(t, v2Opts{})
-	v := env.client.turnV2
+	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 1}}})
+	pr := env.params
+	r := links.Route{ID: "relay2", Type: "turn", Wire: "turn-v2", Use: "reserve", Params: map[string]any{
+		"exit": pr.Exit, "key": pr.Key,
+		"providers": []any{map[string]any{"kind": "secret", "cfg": map[string]any{"secret": turnTestSecret}, "relays": []any{pr.Providers[0].Relays[0]}, "paths": 1, "dial_ip": pr.Providers[0].DialIP}}}}
+	cfg2, err := (Config{Mode: "turn", Routes: []links.Route{r}}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := newRoutePool(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	rp := pool.(*routePool)
 	gate := make(chan struct{})
 	t.Cleanup(func() { close(gate) })
-	v.entries[0].creds = newCredManager(&countingProvider{kind: "x", gate: gate, result: func(int64) (Credentials, error) { return Credentials{}, errors.New("x") }}, nil)
-	sess := newTurnV2Session(v, context.Background())
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	rp.clients[0].(*WSSClient).turnV2.entries[0].creds = newCredManager(&countingProvider{kind: "x", gate: gate, result: func(int64) (Credentials, error) { return Credentials{}, errors.New("x") }}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if _, err := sess.dial(ctx); !errors.Is(err, errCredPending) {
-		t.Fatalf("got %v, want errCredPending", err)
+	if _, err := rp.DialContext(ctx, "tcp", "mail.example.org:443"); err == nil {
+		t.Fatal("dial worked while the credentials were pending")
+	}
+	rp.mu.Lock()
+	cooled := len(rp.failedUntil)
+	rp.mu.Unlock()
+	if cooled != 0 {
+		t.Fatal("the route was cooled for a credential fetch still in progress")
+	}
+	// The client keeps the pending-fetch error when its caller's time runs
+	// out, so the pool can tell it from a failure of the route.
+	cctx, ccancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer ccancel()
+	if _, err := rp.clients[0].DialContext(cctx, "tcp", "mail.example.org:443"); !errors.Is(err, errCredPending) {
+		t.Fatalf("client dial: got %v, want errCredPending", err)
 	}
 }
 

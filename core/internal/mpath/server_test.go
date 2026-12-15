@@ -287,6 +287,19 @@ func TestReplayedHelloCannotReopenClosedPath(t *testing.T) {
 	}
 }
 
+// waitServerPaths polls until the server holds want paths; the path close
+// callbacks run on their own goroutines.
+func waitServerPaths(t *testing.T, srv *Server, want int) {
+	t.Helper()
+	end := time.Now().Add(20 * time.Second)
+	for srv.Paths() != want {
+		if time.Now().After(end) {
+			t.Fatalf("server holds %d paths, want %d", srv.Paths(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // Once a path id has been forgotten to keep the table small, an old hello of
 // it must not start a path from another address.
 func TestForgottenPathIDsCannotBeReplayed(t *testing.T) {
@@ -297,19 +310,23 @@ func TestForgottenPathIDsCannotBeReplayed(t *testing.T) {
 	a := newProbe("first")
 	n.srv.Input(first, a.addr, a.send)
 	s, _ := n.srv.Accept()
-	for i := 1; i < 40; i++ { // more ids than the table keeps, each dropped at once
+	// More ids than the table keeps, each dropped at once. Which ids a pruning
+	// pass forgets is random, so go on until the oldest one is gone.
+	known := func() bool {
+		n.srv.mu.Lock()
+		defer n.srv.mu.Unlock()
+		_, ok := n.srv.sessions[id].ids[[8]byte{3, 0}]
+		return ok
+	}
+	for i := 1; i < 2000 && known(); i++ {
 		q := newProbe("q" + string(rune('a'+i)))
-		n.srv.Input(helloWith(n.key, id, [8]byte{3, byte(i)}, base+int64(i), 100000, 0), q.addr, q.send)
+		n.srv.Input(helloWith(n.key, id, [8]byte{3, byte(i), byte(i >> 8)}, base+int64(i), 100000, 0), q.addr, q.send)
 		for _, st := range s.Stats().Paths {
 			s.DropPath(st.ID)
 		}
-		time.Sleep(time.Millisecond)
+		waitServerPaths(t, n.srv, 0)
 	}
-	time.Sleep(50 * time.Millisecond)
-	n.srv.mu.Lock()
-	_, known := n.srv.sessions[id].ids[[8]byte{3, 0}]
-	n.srv.mu.Unlock()
-	if known {
+	if known() {
 		t.Fatal("the oldest id was never forgotten; the test does not reach the case")
 	}
 	r := newProbe("replay")
