@@ -202,6 +202,9 @@ func (r *siteRelay) tlsFlightLocked() bool {
 // that waits for an answer; several of them do not add up to one.
 const siteRequestMin = 64
 
+// siteSetupHook runs while a relay's goroutines already run; tests only.
+var siteSetupHook func()
+
 type relayEvent struct {
 	gen      int
 	answered bool // else: the remote closed or failed before a reply
@@ -475,8 +478,9 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 	t.siteOpen.Add(1)
 	defer t.siteOpen.Add(-1)
 
-	r := &siteRelay{t: t, entry: entry, browser: c, started: time.Now(), wrote: make(chan struct{}), events: make(chan relayEvent, 16), finished: make(chan struct{})}
 	first := siteWay{route, strat}
+	next := t.siteNextWays(entry, first)
+	r := &siteRelay{t: t, entry: entry, browser: c, started: time.Now(), wrote: make(chan struct{}), events: make(chan relayEvent, 16), finished: make(chan struct{}), canSwitch: len(next) > 0}
 	r.setRemote(remote, first)
 	defer func() {
 		cur, _, _ := r.current()
@@ -492,10 +496,9 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 		}
 	}
 	names = append(names, first.String())
-	next := t.siteNextWays(entry, first)
-	r.mu.Lock()
-	r.canSwitch = len(next) > 0
-	r.mu.Unlock()
+	if siteSetupHook != nil {
+		siteSetupHook()
+	}
 	// A listed tunnel site may fall through to the next route (see above).
 	falls, maxFalls := 0, 0
 	if entry.tunnel || entry.only { // also when the tunnel comes after direct or smart

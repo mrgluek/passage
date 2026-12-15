@@ -68,6 +68,7 @@ var (
 type WSSClient struct {
 	turnMode    bool
 	turnParams  links.TURNParams
+	turnV2      *turnV2
 	httpMode    bool
 	httpSilence time.Duration
 	params      links.WSSParams
@@ -186,6 +187,9 @@ func (c *WSSClient) DialContext(ctx context.Context, network, target string) (ne
 			if errors.Is(handshake.Err(), context.DeadlineExceeded) && errors.As(err, &timeout) {
 				return nil, err // keeps the stage of a handshake that timed out
 			}
+			if errors.Is(err, errCredPending) {
+				return nil, err // a fetch still running is not a failed route
+			}
 			return nil, handshake.Err()
 		}
 		if !errors.Is(err, errWSSBusy) || attempt == 2 {
@@ -244,6 +248,9 @@ func (c *WSSClient) reserve(ctx context.Context) (*wssSession, *wssStream, error
 	}
 }
 func (c *WSSClient) dialSession(ctx context.Context) (*wssSession, error) {
+	if c.turnV2 != nil {
+		return c.dialTURNV2Session(ctx)
+	}
 	if c.turnMode {
 		return c.dialTURNSession(ctx)
 	}
@@ -427,22 +434,23 @@ func (r *wssRecords) write(plain []byte) error {
 // wssSession multiplexes streams over one WebSocket. With accept set it is
 // the exit side, which tests use as a reference relay.
 type wssSession struct {
-	ws      *websocket.Conn
-	rec     *wssRecords
-	life    context.Context
-	cancel  context.CancelFunc
-	accept  func(host string, port uint16) (net.Conn, byte)
-	onClose func(*wssSession)
-	wire    *countingConn // nil on the exit side
-	ready   chan struct{} // closed when HELLO arrives
-	done    chan struct{}
-	mu      sync.Mutex
-	streams map[uint32]*wssStream
-	limit   int
-	nextID  uint32
-	err     error
-	idle    *time.Timer
-	carried atomic.Int64 // DATA bytes both ways
+	ws       *websocket.Conn
+	rec      *wssRecords
+	life     context.Context
+	cancel   context.CancelFunc
+	accept   func(host string, port uint16) (net.Conn, byte)
+	onClose  func(*wssSession)
+	wire     *countingConn // nil on the exit side
+	ready    chan struct{} // closed when HELLO arrives
+	done     chan struct{}
+	mu       sync.Mutex
+	streams  map[uint32]*wssStream
+	limit    int
+	noRotate bool // turn-v2: one multipath session per route, never rotated by volume
+	nextID   uint32
+	err      error
+	idle     *time.Timer
+	carried  atomic.Int64 // DATA bytes both ways
 }
 
 func newWSSSession(parent context.Context, ws *websocket.Conn, rec *wssRecords, limit int, accept func(string, uint16) (net.Conn, byte), onClose func(*wssSession)) *wssSession {
@@ -463,7 +471,7 @@ func (s *wssSession) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return le
 func (s *wssSession) reserve() *wssStream {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.err != nil || len(s.streams) >= s.limit || s.carried.Load() >= wssRotate {
+	if s.err != nil || len(s.streams) >= s.limit || !s.noRotate && s.carried.Load() >= wssRotate {
 		return nil
 	}
 	s.nextID++
@@ -482,7 +490,7 @@ func (s *wssSession) release(id uint32) {
 	}
 	delete(s.streams, id)
 	empty := len(s.streams) == 0 && s.accept == nil && s.err == nil
-	drained := empty && s.carried.Load() >= wssRotate
+	drained := empty && !s.noRotate && s.carried.Load() >= wssRotate
 	if empty && !drained {
 		if s.idle == nil {
 			s.idle = time.AfterFunc(wssIdle, func() {

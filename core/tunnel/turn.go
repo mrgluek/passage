@@ -133,6 +133,7 @@ type turnWire struct {
 	stream                           bool
 	mu                               sync.Mutex
 	pendingMu                        sync.Mutex
+	nonceMu                          sync.Mutex // guards nonce
 	pending                          map[string]chan []byte
 	data                             chan []byte
 	done                             chan struct{}
@@ -140,6 +141,7 @@ type turnWire struct {
 	username, password, realm, nonce string
 	key                              []byte
 	peer                             string
+	maxData                          int // largest ChannelData payload accepted; 0 means 1200
 }
 
 func (w *turnWire) close() { w.once.Do(func() { close(w.done); w.conn.Close() }) }
@@ -199,11 +201,14 @@ func (w *turnWire) readLoop() {
 		}
 		if len(b) >= 4 && binary.BigEndian.Uint16(b) == 0x4000 {
 			n := int(binary.BigEndian.Uint16(b[2:]))
-			if n <= len(b)-4 && n <= 1200 {
+			if n <= len(b)-4 && n <= cmp.Or(w.maxData, 1200) {
+				// A full queue drops the packet: the reader may be idle (a
+				// pooled allocation), and control replies must keep flowing.
 				select {
 				case w.data <- bytes.Clone(b[4 : 4+n]):
 				case <-w.done:
 					return
+				default:
 				}
 			}
 			continue
@@ -229,7 +234,10 @@ func (w *turnWire) request(ctx context.Context, kind uint16, attrs []turnAttr, a
 		a := slices.Clone(attrs)
 		var key []byte
 		if auth {
-			a = append(a, turnAttr{6, []byte(w.username)}, turnAttr{0x14, []byte(w.realm)}, turnAttr{0x15, []byte(w.nonce)})
+			w.nonceMu.Lock()
+			nonce := w.nonce
+			w.nonceMu.Unlock()
+			a = append(a, turnAttr{6, []byte(w.username)}, turnAttr{0x14, []byte(w.realm)}, turnAttr{0x15, []byte(nonce)})
 			key = w.key
 		}
 		b := turnMessage(kind, id, a, key)
@@ -272,17 +280,36 @@ func (w *turnWire) request(ctx context.Context, kind uint16, attrs []turnAttr, a
 		}
 		code := at[9]
 		if auth && len(code) >= 4 && code[2] == 4 && code[3] == 38 && len(at[0x15]) > 0 {
+			w.nonceMu.Lock()
 			w.nonce = string(at[0x15])
+			w.nonceMu.Unlock()
 			continue
 		}
 		if !auth {
 			return response, nil
 		}
+		if len(code) >= 4 && code[2] == 4 && (code[3] == 1 || code[3] == 41) {
+			return nil, errTURNAuth
+		}
 		return nil, errors.New("TURN request refused")
 	}
 	return nil, errors.New("TURN stale nonce")
 }
+
+// errTURNAuth means the relay rejected the credentials, not a stale nonce.
+var errTURNAuth = errors.New("TURN credentials rejected")
+
+// turnTarget is what one allocation needs; turn-v1 and turn-v2 both fill it.
+type turnTarget struct {
+	Relay, Exit, Username, Credential, Secret, DialIP, SNI string
+	MaxData                                                int
+	PublicOnly                                             bool // refuse non-public addresses when dialing
+}
+
 func openTURN(ctx context.Context, p links.TURNParams) (*turnWire, error) {
+	return openTURNTarget(ctx, turnTarget{Relay: p.Relay, Exit: p.Exit, Username: p.Username, Credential: p.Credential, Secret: p.Secret, DialIP: p.DialIP, SNI: p.SNI})
+}
+func openTURNTarget(ctx context.Context, p turnTarget) (*turnWire, error) {
 	u, err := links.TURNURL(p.Relay)
 	if err != nil {
 		return nil, err
@@ -298,7 +325,11 @@ func openTURN(ctx context.Context, p links.TURNParams) (*turnWire, error) {
 	if u.Scheme == "turns" || u.Query().Get("transport") == "tcp" {
 		network = "tcp"
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(cmp.Or(p.DialIP, u.Hostname()), port))
+	dialer := &net.Dialer{}
+	if p.PublicOnly {
+		dialer.Control = publicOnlyControl
+	}
+	conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(cmp.Or(p.DialIP, u.Hostname()), port))
 	if err != nil {
 		return nil, err
 	}
@@ -312,22 +343,29 @@ func openTURN(ctx context.Context, p links.TURNParams) (*turnWire, error) {
 		}
 		conn = secure
 	}
-	w := &turnWire{conn: conn, wire: wire, stream: network == "tcp", pending: map[string]chan []byte{}, data: make(chan []byte, 64), done: make(chan struct{}), username: p.Username, password: p.Credential, peer: p.Exit}
+	w := &turnWire{conn: conn, wire: wire, stream: network == "tcp", pending: map[string]chan []byte{}, data: make(chan []byte, 64), done: make(chan struct{}), username: p.Username, password: p.Credential, peer: p.Exit, maxData: p.MaxData}
 	if w.username == "" {
 		if p.Secret == "" {
 			return nil, errors.New("turn: no secret or credentials")
 		}
-		w.username = strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
-		m := hmac.New(sha1.New, []byte(p.Secret))
-		m.Write([]byte(w.username))
-		w.password = base64.StdEncoding.EncodeToString(m.Sum(nil))
+		w.username, w.password = turnSecretCredentials(p.Secret, time.Now().Add(time.Hour))
 	}
 	go w.readLoop()
-	ok := false
+	ok, allocated := false, false
 	defer func() {
-		if !ok {
-			w.close()
+		if ok {
+			return
 		}
+		if allocated { // give the allocation back: the relay keeps it for its whole lifetime otherwise
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				w.request(ctx, 4, []turnAttr{{0xd, turnU32(0)}}, true)
+				w.close()
+			}()
+			return
+		}
+		w.close()
 	}()
 	attrs := []turnAttr{{0x19, turnU32(17 << 24)}}
 	r, err := w.request(ctx, 3, attrs, false)
@@ -348,11 +386,21 @@ func openTURN(ctx context.Context, p links.TURNParams) (*turnWire, error) {
 	if _, err = w.request(ctx, 3, attrs, true); err != nil {
 		return nil, err
 	}
+	allocated = true
 	if err = w.bind(ctx); err != nil {
 		return nil, err
 	}
 	ok = true
 	return w, nil
+}
+
+// turnSecretCredentials is the shared-secret scheme of coturn: the user name
+// is the expiry time and the password an HMAC of it.
+func turnSecretCredentials(secret string, expires time.Time) (username, password string) {
+	username = strconv.FormatInt(expires.Unix(), 10)
+	m := hmac.New(sha1.New, []byte(secret))
+	m.Write([]byte(username))
+	return username, base64.StdEncoding.EncodeToString(m.Sum(nil))
 }
 func (w *turnWire) bind(ctx context.Context) error {
 	_, err := w.request(ctx, 9, []turnAttr{{0xc, turnU32(0x40000000)}, {0x12, turnPeer(w.peer)}}, true)
@@ -658,14 +706,19 @@ func (c *WSSClient) dialTURNSession(ctx context.Context) (*wssSession, error) {
 	}
 }
 
-// TURNExit serves turn-v1 packets. Dial must enforce the destination policy.
+// TURNExit serves turn-v1 and turn-v2 packets. Dial must enforce the
+// destination policy. turn-v1 sessions are single-address ARQ sessions;
+// turn-v2 sessions are multipath sessions (see turn_v2_exit.go) and share the
+// socket, the key and the session cap with turn-v1.
 type TURNExit struct {
+	v2       *turnExitV2
 	key      []byte
 	dial     func(string, uint16) (net.Conn, byte)
 	mu       sync.Mutex
 	sessions map[string]*turnExitSession
 	used     map[string]time.Time
 	conn     net.PacketConn
+	conns    []net.PacketConn // ServeV2 sockets
 	closed   bool
 }
 type turnExitSession struct {
@@ -677,12 +730,13 @@ func NewTURNExit(key []byte, dial func(string, uint16) (net.Conn, byte)) (*TURNE
 	if len(key) != 32 || dial == nil {
 		return nil, errors.New("invalid TURN exit configuration")
 	}
-	return &TURNExit{key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}}, nil
+	return &TURNExit{v2: newTURNExitV2(key), key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}}, nil
 }
 func (e *TURNExit) Close() error {
 	e.mu.Lock()
 	e.closed = true
 	conn := e.conn
+	extra := e.conns
 	all := make([]*turnARQ, 0, len(e.sessions))
 	for _, s := range e.sessions {
 		all = append(all, s.arq)
@@ -691,11 +745,21 @@ func (e *TURNExit) Close() error {
 	if conn != nil {
 		conn.Close()
 	}
+	for _, c := range extra {
+		c.Close()
+	}
+	e.v2.close()
 	for _, a := range all {
 		a.close()
 	}
 	return nil
 }
+
+// turnMaxPacket bounds what the exit reads: a turn-v2 packet (at most 1179
+// bytes) carries the cloak's 24 (plus up to 48 of padding) on top.
+const turnMaxPacket = 1300
+
+// Serve reads turn-v1 and turn-v2 packets from conn until it fails.
 func (e *TURNExit) Serve(conn net.PacketConn) error {
 	e.mu.Lock()
 	if e.closed || e.conn != nil {
@@ -705,17 +769,41 @@ func (e *TURNExit) Serve(conn net.PacketConn) error {
 	e.conn = conn
 	e.mu.Unlock()
 	defer e.Close()
+	return e.read(conn, true)
+}
+
+// ServeV2 reads only turn-v2 packets from conn, a second socket for the v2
+// listener address (see passage-turn-exit). It returns when conn fails.
+func (e *TURNExit) ServeV2(conn net.PacketConn) error {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return net.ErrClosed
+	}
+	e.conns = append(e.conns, conn)
+	e.mu.Unlock()
+	return e.read(conn, false)
+}
+
+func (e *TURNExit) read(conn net.PacketConn, v1 bool) error {
+	if err := e.v2.start(e); err != nil {
+		return err
+	}
 	for {
-		b := make([]byte, 1201)
+		b := make([]byte, turnMaxPacket+1)
 		n, addr, err := conn.ReadFrom(b)
 		if err != nil {
 			return err
 		}
-		if n > 1200 || n < 45 {
+		if n > turnMaxPacket || n < 45 {
 			continue
 		}
 		b = b[:n]
-		e.packet(b, addr)
+		if e.v2.handles(b) {
+			e.v2.packet(b, addr, conn)
+		} else if v1 && n <= 1200 {
+			e.packet(b, addr)
+		}
 	}
 }
 func (e *TURNExit) packet(b []byte, addr net.Addr) {
@@ -774,19 +862,23 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 	}
 	e.mu.Unlock()
 }
-func (e *TURNExit) session(a *turnARQ) {
-	defer a.close()
+func (e *TURNExit) session(a *turnARQ) { e.records(a.conn, a.close, e.key, a.nonce, 32) }
+
+// records runs the record layer of one session over conn; closer ends the
+// transport when the session ends.
+func (e *TURNExit) records(conn net.Conn, closer func(), key, nonce []byte, streams int) {
+	defer closer()
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	rec := &wssRecords{conn: a.conn, open: wssAEAD(wssKey(e.key, a.nonce, "c2s")), seal: wssAEAD(wssKey(e.key, slices.Concat(a.nonce, salt), "s2c"))}
-	s := newWSSSession(context.Background(), nil, rec, 32, e.dial, nil)
-	stop := context.AfterFunc(s.life, a.close)
+	rec := &wssRecords{conn: conn, open: wssAEAD(wssKey(key, nonce, "c2s")), seal: wssAEAD(wssKey(key, slices.Concat(nonce, salt), "s2c"))}
+	s := newWSSSession(context.Background(), nil, rec, streams, e.dial, nil)
+	stop := context.AfterFunc(s.life, closer)
 	defer stop()
 	defer s.fail(net.ErrClosed)
-	if _, err := a.conn.Write(salt); err != nil {
+	if _, err := conn.Write(salt); err != nil {
 		return
 	}
-	if err := s.send(frameHello, 0, []byte{0, 32}); err != nil {
+	if err := s.send(frameHello, 0, []byte{byte(streams >> 8), byte(streams)}); err != nil {
 		return
 	}
 	s.run(func() error {

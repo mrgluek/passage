@@ -142,6 +142,218 @@ type TURNParams struct {
 	SNI        string `json:"sni,omitempty"`
 }
 
+// TURNV2Params carries turn-v2 parameters. TURNParams is frozen: a new key
+// there would make every older app drop the whole subscription.
+//
+// One route is one session to one exit with one key; its paths (relay
+// allocations) come from one or more providers, mixed in a single stream.
+type TURNV2Params struct {
+	Exit      string          `json:"exit"`
+	Key       []byte          `json:"key"`
+	Providers []ProviderEntry `json:"providers"`
+	Paths     uint8           `json:"paths,omitempty"` // total paths to share out; 0 means TURNV2DefaultPaths
+	Cloak     string          `json:"cloak,omitempty"` // "srtp" (default) or "none"
+}
+
+// ProviderEntry is one source of relay credentials and the paths it carries.
+// Cfg holds strings the kind reads; they are passed through unparsed.
+type ProviderEntry struct {
+	Kind   string            `json:"kind"`
+	Cfg    map[string]string `json:"cfg,omitempty"`
+	Relays []string          `json:"relays,omitempty"`  // fixed relay URIs of the static and secret kinds
+	Paths  uint8             `json:"paths,omitempty"`   // allocations from this provider; 0 means an equal share
+	RateKB uint16            `json:"rate_kb,omitempty"` // per-path pace in KB/s; 0 means TURNV2DefaultRateKB
+	DialIP string            `json:"dial_ip,omitempty"` // connect to this IP instead of the relay's host, for this provider's relays only
+	SNI    string            `json:"sni,omitempty"`
+}
+
+const (
+	TURNV2DefaultPaths  = 8
+	TURNV2MaxPaths      = 20
+	TURNV2MaxProviders  = 6
+	TURNV2DefaultRateKB = 200
+	TURNV2MaxRateKB     = 8192
+)
+
+// turnV2Kinds are the provider kinds this version runs.
+var turnV2Kinds = map[string]bool{"static": true, "secret": true, "service-guest": true, "external-services": true}
+
+// Usable returns p with the entries of kinds this version does not know
+// left out. A later version may add kinds; a route that still has an entry
+// this version runs keeps working on that entry.
+func (p TURNV2Params) Usable() TURNV2Params {
+	var keep []ProviderEntry
+	for _, e := range p.Providers {
+		if turnV2Kinds[e.Kind] {
+			keep = append(keep, e)
+		}
+	}
+	p.Providers = keep
+	return p
+}
+
+// PathPlan says how many paths each provider entry carries. An entry with
+// Paths set keeps its count; the others share what is left of the total
+// (TURNV2DefaultPaths when Paths is 0), at least one each. A single entry
+// without a count therefore gets the whole total.
+func (p TURNV2Params) PathPlan() []int {
+	total := int(p.Paths)
+	if total == 0 {
+		total = TURNV2DefaultPaths
+	}
+	plan := make([]int, len(p.Providers))
+	used, open := 0, 0
+	for i, e := range p.Providers {
+		plan[i] = int(e.Paths)
+		used += plan[i]
+		if plan[i] == 0 {
+			open++
+		}
+	}
+	for i := range plan {
+		if plan[i] == 0 {
+			plan[i] = max(1, (total-used)/open)
+		}
+	}
+	return plan
+}
+
+var providerCfgKey = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
+
+// validTURNV2 checks a turn-v2 route's parameters.
+func validTURNV2(p TURNV2Params) error {
+	if len(p.Key) != 32 {
+		return errors.New("invalid TURN key")
+	}
+	if err := validateHostPort(p.Exit, true); err != nil {
+		return err
+	}
+	if p.Paths > TURNV2MaxPaths {
+		return errors.New("invalid TURN limits")
+	}
+	if p.Cloak != "" && p.Cloak != "srtp" && p.Cloak != "none" {
+		return errors.New("invalid TURN cloak")
+	}
+	if len(p.Providers) == 0 || len(p.Providers) > TURNV2MaxProviders {
+		return errors.New("invalid provider list")
+	}
+	paths := 0
+	for _, e := range p.PathPlan() {
+		paths += e
+	}
+	if paths > TURNV2MaxPaths {
+		return errors.New("too many TURN paths")
+	}
+	for _, e := range p.Providers {
+		if err := validProviderEntry(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateProviderEntry checks one provider entry the way a route's
+// validation does.
+func ValidateProviderEntry(e ProviderEntry) error { return validProviderEntry(e) }
+
+func validProviderEntry(e ProviderEntry) error {
+	if e.DialIP != "" && net.ParseIP(e.DialIP) == nil {
+		return errors.New("invalid TURN dial IP")
+	}
+	if e.SNI != "" && (len(e.SNI) > 253 || net.ParseIP(e.SNI) != nil || !validZone(e.SNI)) {
+		return errors.New("invalid TURN SNI")
+	}
+	if e.Paths > TURNV2MaxPaths || e.RateKB > TURNV2MaxRateKB {
+		return errors.New("invalid TURN limits")
+	}
+	if len(e.Relays) > 8 {
+		return errors.New("too many TURN relays")
+	}
+	for _, relay := range e.Relays {
+		if _, err := TURNURL(relay); err != nil {
+			return err
+		}
+	}
+	if len(e.Cfg) > 32 {
+		return errors.New("invalid provider")
+	}
+	for k, v := range e.Cfg {
+		if !providerCfgKey.MatchString(k) || len(v) > 2048 || !utf8.ValidString(v) {
+			return errors.New("invalid provider")
+		}
+	}
+	cfg := e.Cfg
+	switch e.Kind {
+	case "static":
+		if len(e.Relays) == 0 || cfg["username"] == "" || cfg["credential"] == "" || len(cfg["username"]) > 255 || len(cfg["credential"]) > 255 {
+			return errors.New("invalid provider")
+		}
+	case "secret":
+		if len(e.Relays) == 0 || cfg["secret"] == "" || len(cfg["secret"]) > 255 {
+			return errors.New("invalid provider")
+		}
+	case "service-guest":
+		if cfg["call1"] == "" {
+			return errors.New("invalid provider")
+		}
+	case "external-services":
+		if err := validExternalServices(cfg); err != nil {
+			return err
+		}
+	default:
+		return errors.New("invalid provider")
+	}
+	return nil
+}
+
+// validExternalServices checks the settings of the external-services kind:
+// "site" (host or host:port), optional "config_url" (https) and "ws_url"
+// (wss), "relay" (udp, tcp or tls), "ua" (the browser string to send) and
+// "own" ("1" for a trusted own server).
+func validExternalServices(cfg map[string]string) error {
+	bad := errors.New("invalid provider")
+	for k := range cfg {
+		switch k {
+		case "site", "config_url", "ws_url", "relay", "own", "ua":
+		default:
+			return bad
+		}
+	}
+	host := cfg["site"]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		if err := validateHostPort(host, false); err != nil {
+			return bad
+		}
+		host = h
+	}
+	if net.ParseIP(host) == nil && !validZone(host) {
+		return bad
+	}
+	for key, scheme := range map[string]string{"config_url": "https", "ws_url": "wss"} {
+		if v := cfg[key]; v != "" {
+			u, err := url.Parse(v)
+			if err != nil || u.Scheme != scheme || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(v) > 512 {
+				return bad
+			}
+			if net.ParseIP(u.Hostname()) == nil && !validZone(u.Hostname()) {
+				return bad
+			}
+		}
+	}
+	switch cfg["relay"] {
+	case "", "udp", "tcp", "tls":
+	default:
+		return bad
+	}
+	if v := cfg["own"]; v != "" && v != "1" {
+		return bad
+	}
+	if v := cfg["ua"]; len(v) > 256 || strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return bad
+	}
+	return nil
+}
+
 // TURNURL accepts the hierarchical and opaque TURN URI forms.
 func TURNURL(raw string) (*url.URL, error) {
 	if len(raw) > 1024 || strings.ContainsAny(raw, "#\\") {
@@ -365,6 +577,17 @@ func ValidateRoute(r Route) (bool, error) {
 		}
 		if p.SNI != "" && (len(p.SNI) > 253 || net.ParseIP(p.SNI) != nil || !validZone(p.SNI)) {
 			return true, errors.New("invalid TURN SNI")
+		}
+	case "turn/turn-v2":
+		// A route this version cannot read or run is unsupported, never an
+		// error: an error would drop the whole bundle, and a later version
+		// may add kinds, cloaks and keys that this one has to step over.
+		p, err := Params[TURNV2Params](r)
+		if err != nil {
+			return false, nil
+		}
+		if p = p.Usable(); validTURNV2(p) != nil {
+			return false, nil
 		}
 	case "soar/soar-v1":
 		p, err := Params[SoarParams](r)

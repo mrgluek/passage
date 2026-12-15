@@ -177,6 +177,7 @@ C3:C9:73:50:37:FF:A5:00:6D:D9:88:AB:29:D6:11:D6:A4:41:31:E5:3F:D8:1D:FA:CF:06:49
     // and route type. Add a row here with every new one.
     var KINDS = { sub: "0.7.0" };
     var FEATURES = { sub: "0.7.0" };
+    var WIRES = { "turn-v2": "0.9.22" };
     var TYPES = { soar: "0.3.0", iroh: "0.3.0", wss: "0.4.0", http: "0.6.0", turn: "0.7.0" };
     function newer(a, b) {
       var x = a.split("."), y = b.split(".");
@@ -237,7 +238,7 @@ C3:C9:73:50:37:FF:A5:00:6D:D9:88:AB:29:D6:11:D6:A4:41:31:E5:3F:D8:1D:FA:CF:06:49
         sub = body.kind === "sub";
         up(KINDS[body.kind]);
         (body.required || []).forEach(function (r) { up(FEATURES[r]); });
-        (body.routes || []).forEach(function (r) { up(TYPES[r.type]); });
+        (body.routes || []).forEach(function (r) { up(TYPES[r.type]); up(WIRES[r.wire]); });
       } catch (e) {}
       return { need: need, sub: sub };
     }

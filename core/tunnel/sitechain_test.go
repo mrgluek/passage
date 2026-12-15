@@ -583,6 +583,13 @@ func TestAlertReplyMovesToTheNextWay(t *testing.T) {
 	}
 }
 
+// A slow setup of the relay does not let an early alert reach the browser.
+func TestAlertBeforeSetupFinishesMovesToTheNextWay(t *testing.T) {
+	siteSetupHook = func() { time.Sleep(100 * time.Millisecond) }
+	t.Cleanup(func() { siteSetupHook = nil })
+	TestAlertReplyMovesToTheNextWay(t)
+}
+
 // Plain data is not sent again on another way: the first server may have
 // acted on it already.
 func TestPlainDataIsNotReplayed(t *testing.T) {
