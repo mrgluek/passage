@@ -187,6 +187,9 @@ func (c *WSSClient) DialContext(ctx context.Context, network, target string) (ne
 			if errors.Is(handshake.Err(), context.DeadlineExceeded) && errors.As(err, &timeout) {
 				return nil, err // keeps the stage of a handshake that timed out
 			}
+			if errors.Is(err, errCredPending) {
+				return nil, err // a fetch still running is not a failed route
+			}
 			return nil, handshake.Err()
 		}
 		if !errors.Is(err, errWSSBusy) || attempt == 2 {

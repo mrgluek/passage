@@ -66,6 +66,7 @@ func (c *Conn) manage() {
 		if active {
 			lastBusy = now
 			c.undrainLocked(-1)
+			want = max(want, c.pathAlive()) // paths back in use are paths to shrink from later
 		}
 		alive := c.pathAlive()
 		if alive < want {
