@@ -229,6 +229,9 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 			}
 		}
 	}
+	if !trustedAuthor {
+		bundle.Routes = withoutScripts(bundle.Routes)
+	}
 	takeover := map[string]bool{}
 	if trustedAuthor {
 		for _, r := range bundle.Routes {

@@ -1,4 +1,5 @@
-// Command passage-turn-exit serves encrypted streams over UDP.
+// Command passage-turn-exit serves encrypted streams over UDP, for turn-v1
+// and turn-v2 clients on the same port and key.
 package main
 
 import (
@@ -21,6 +22,19 @@ import (
 type config struct {
 	Key     string            `json:"key"`
 	Allowed []exitpolicy.Rule `json:"allowed"`
+	// V2Listen is an optional second UDP address that serves turn-v2 only
+	// (the listener behind the relay route). Empty: turn-v2 shares the main
+	// listener with turn-v1. turn-v1 packets on it are dropped.
+	V2Listen string `json:"v2_listen,omitempty"`
+	// Limits of the turn-v2 side; 0 means the default. A turn-v2 client uses
+	// several relay source addresses at once, so every limit is per session
+	// or global, never per address.
+	V2MaxSessions     int `json:"v2_max_sessions,omitempty"`      // 128
+	V2MaxPathsSession int `json:"v2_max_paths_session,omitempty"` // 24
+	V2MaxPaths        int `json:"v2_max_paths,omitempty"`         // 512
+	V2MaxPathKB       int `json:"v2_max_path_kb,omitempty"`       // 2048: largest per-path pace a client may ask for, KB/s
+	V2SessionKB       int `json:"v2_session_kb,omitempty"`        // 4096: one session, KB/s each way
+	V2EgressKB        int `json:"v2_egress_kb,omitempty"`         // all turn-v2 sessions, KB/s; 0: no cap
 }
 
 func run() error {
@@ -50,11 +64,31 @@ func run() error {
 		return err
 	}
 	defer exit.Close()
+	for _, n := range []int{cfg.V2MaxSessions, cfg.V2MaxPathsSession, cfg.V2MaxPaths, cfg.V2MaxPathKB, cfg.V2SessionKB, cfg.V2EgressKB} {
+		if n < 0 || n > 1<<20 {
+			return errors.New("invalid turn-v2 limit")
+		}
+	}
+	exit.SetV2Options(tunnel.TURNExitV2Options{MaxSessions: cfg.V2MaxSessions, MaxPathsPerSession: cfg.V2MaxPathsSession, MaxPaths: cfg.V2MaxPaths, MaxPathRateKB: cfg.V2MaxPathKB, SessionRateKB: cfg.V2SessionKB, EgressRateKB: cfg.V2EgressKB})
 	conn, err := net.ListenPacket("udp", *listen)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	buffers(conn)
+	var v2conn net.PacketConn
+	if cfg.V2Listen != "" {
+		if v2conn, err = net.ListenPacket("udp", cfg.V2Listen); err != nil {
+			return err
+		}
+		defer v2conn.Close()
+		buffers(v2conn)
+		go func() {
+			if err := exit.ServeV2(v2conn); err != nil && !errors.Is(err, net.ErrClosed) {
+				fmt.Fprintln(os.Stderr, "passage-turn-exit: v2 listener stopped:", err)
+			}
+		}()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() { <-ctx.Done(); exit.Close(); conn.Close() }()
@@ -63,6 +97,15 @@ func run() error {
 		return nil
 	}
 	return err
+}
+
+// buffers makes room for bursts of ~1 KB packets from many clients (the
+// kernel caps this).
+func buffers(conn net.PacketConn) {
+	if uc, ok := conn.(*net.UDPConn); ok {
+		uc.SetReadBuffer(4 << 20)
+		uc.SetWriteBuffer(4 << 20)
+	}
 }
 func main() {
 	if err := run(); err != nil {

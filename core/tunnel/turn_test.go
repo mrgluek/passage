@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
@@ -29,13 +30,26 @@ import (
 const turnTestSecret = "test-secret"
 
 type testTURN struct {
-	t       *testing.T
-	exit    net.Addr
-	loss    bool
-	static  bool
-	padded  atomic.Int64
-	inits   atomic.Int64
-	packets atomic.Int64
+	t         *testing.T
+	exit      net.Addr
+	loss      bool
+	static    bool
+	padded    atomic.Int64
+	inits     atomic.Int64
+	packets   atomic.Int64
+	bindDelay time.Duration          // answers the first channel bind this late, as a loaded machine does
+	maxData   int                    // largest ChannelData payload; 0 means 1200
+	deny      func(user string) bool // answers 401 to authenticated requests of this user
+	peers     atomic.Int64           // allocations opened
+	released  atomic.Int64           // allocations given back with lifetime 0
+	peak      atomic.Int64           // most allocations held at once
+	rx        atomic.Int64           // bytes of ChannelData received from clients
+	tx        atomic.Int64           // bytes sent down to clients
+	shaped    atomic.Int64           // ChannelData payloads in the RTP frame layout
+	plain     atomic.Int64
+	refreshes atomic.Int64 // allocation refreshes that ask for a lifetime
+	dropBind  atomic.Bool  // never answers a channel bind
+	mute      atomic.Bool  // drops all ChannelData both ways, as a relay whose permission ran out does
 }
 type testTURNPeer struct {
 	server *testTURN
@@ -44,6 +58,7 @@ type testTURNPeer struct {
 	key    []byte
 	bound  bool
 	stale  bool
+	bindID string // transaction id of the first bind, which was answered with a stale-nonce challenge
 }
 
 func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
@@ -53,14 +68,18 @@ func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
 	}
 	s.t.Cleanup(func() { relay.Close() })
 	p := &testTURNPeer{server: s, relay: relay, write: write}
+	if held := s.peers.Add(1) - s.released.Load(); held > s.peak.Load() {
+		s.peak.Store(held)
+	}
 	go func() {
 		for {
-			b := make([]byte, 1200)
+			b := make([]byte, 2048)
 			n, _, err := relay.ReadFrom(b)
 			if err != nil {
 				return
 			}
 			b = b[:n]
+			s.tx.Add(int64(n))
 			wire := []byte{0x40, 0}
 			wire = binary.BigEndian.AppendUint16(wire, uint16(n))
 			wire = append(wire, b...)
@@ -73,6 +92,9 @@ func (s *testTURN) peer(write func([]byte) error) *testTURNPeer {
 	return p
 }
 func (s *testTURN) forward(send func()) {
+	if s.mute.Load() {
+		return
+	}
 	n := s.packets.Add(1)
 	if s.loss && (n <= 3 || n%7 == 0) {
 		return
@@ -89,7 +111,7 @@ func (s *testTURN) forward(send func()) {
 func (p *testTURNPeer) handle(b []byte) {
 	if len(b) >= 4 && binary.BigEndian.Uint16(b) == 0x4000 {
 		n := int(binary.BigEndian.Uint16(b[2:]))
-		if len(b) != (n+7)&^3 || n > 1200 || n > len(b)-4 {
+		if len(b) != (n+7)&^3 || n > cmp.Or(p.server.maxData, 1200) || n > len(b)-4 {
 			p.server.t.Error("ChannelData missing padding or exceeds MTU")
 			return
 		}
@@ -98,6 +120,12 @@ func (p *testTURNPeer) handle(b []byte) {
 			return
 		}
 		data := bytes.Clone(b[4 : 4+n])
+		p.server.rx.Add(int64(n))
+		if n > 1 && data[0] == 0x80 && data[1] == 100 {
+			p.server.shaped.Add(1)
+		} else {
+			p.server.plain.Add(1)
+		}
 		if len(data) > 0 && data[0] == 1 {
 			p.server.inits.Add(1)
 		}
@@ -118,6 +146,10 @@ func (p *testTURNPeer) handle(b []byte) {
 		return
 	}
 	username := string(a[6])
+	if p.server.deny != nil && p.server.deny(username) {
+		p.write(turnMessage(kind|0x110, id, []turnAttr{{9, []byte{0, 0, 4, 1}}, {0x14, []byte("example.org")}, {0x15, []byte("nonce")}}, nil))
+		return
+	}
 	password := "password"
 	if p.server.static {
 		if username != "user" {
@@ -140,8 +172,27 @@ func (p *testTURNPeer) handle(b []byte) {
 		p.server.t.Error("invalid request integrity")
 		return
 	}
+	// A client retransmits a request whose answer is slow (500 ms on a loaded
+	// machine); the copy carries the same transaction id and old nonce and gets
+	// the same answer again.
+	if kind == 9 && p.server.dropBind.Load() {
+		return
+	}
+	if kind == 9 && p.bindID != "" && string(id) == p.bindID {
+		if p.bound {
+			p.write(turnMessage(kind|0x100, id, []turnAttr{{0xd, turnU32(600)}}, p.key))
+		} else {
+			challenge(38, "fresh-nonce")
+		}
+		return
+	}
 	if kind == 9 && !p.stale {
 		p.stale = true
+		p.bindID = string(id)
+		if d := p.server.bindDelay; d > 0 {
+			time.AfterFunc(d, func() { challenge(38, "fresh-nonce") })
+			return
+		}
 		challenge(38, "fresh-nonce")
 		return
 	}
@@ -170,6 +221,11 @@ func (p *testTURNPeer) handle(b []byte) {
 	if kind == 3 && !bytes.Equal(a[0x19], turnU32(17<<24)) {
 		p.server.t.Error("invalid requested transport")
 		return
+	}
+	if kind == 4 && bytes.Equal(a[0xd], turnU32(0)) {
+		p.server.released.Add(1)
+	} else if kind == 4 {
+		p.server.refreshes.Add(1)
 	}
 	p.write(turnMessage(kind|0x100, id, []turnAttr{{0xd, turnU32(600)}}, p.key))
 }

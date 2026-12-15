@@ -66,6 +66,13 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 	if decoded.Bundle.Sub != nil {
 		return result, errors.New("subscription bundle requires an invite")
 	}
+	if decoded.Signature != "trusted_author" {
+		before := len(decoded.Bundle.Routes)
+		decoded.Bundle.Routes = withoutScripts(decoded.Bundle.Routes)
+		if before > 0 && len(decoded.Bundle.Routes) == 0 {
+			return result, errors.New("these routes are accepted only from the trusted author")
+		}
+	}
 	for _, r := range decoded.Bundle.Routes {
 		result.IDs = append(result.IDs, r.ID)
 	}
