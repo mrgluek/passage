@@ -121,7 +121,7 @@ func (p *testTURNPeer) handle(b []byte) {
 		}
 		data := bytes.Clone(b[4 : 4+n])
 		p.server.rx.Add(int64(n))
-		if n > 1 && data[0] == 0x80 && data[1] == 100 {
+		if n > 1 && data[0] == 0x80 && data[1]&0x7f == 100 {
 			p.server.shaped.Add(1)
 		} else {
 			p.server.plain.Add(1)
