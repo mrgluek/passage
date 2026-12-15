@@ -805,7 +805,7 @@ func (c *Conn) build(p *path, t *txPkt, flags byte, now time.Time) []byte {
 		t.pseq, t.p, t.sentAt = pk.pseq, p, now
 	}
 	pk.sack = c.rcv.ranges(maxRanges)
-	if c.client && !p.confirmed {
+	if c.client && (!p.confirmed || flags&flagClosing != 0) { // a close notice names its path, like a hello
 		pk.typ = typeHello
 		pk.pathID = p.pathID
 		pk.unix = now.Unix()

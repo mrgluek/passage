@@ -158,12 +158,24 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		return
 	}
 	e := s.sessions[id]
+	if typ == typeHello && b[1]&flagClosing != 0 {
+		// A close notice names the path it closes; one for a path this
+		// address no longer holds must not start a new path.
+		if e == nil || e.paths[key] == nil || helloPathID(b) != e.paths[key].pathID {
+			s.mu.Unlock()
+			return
+		}
+	}
+	var stale *path // the entry this address still holds when a hello brings a new path id
 	if e != nil {
 		if p := e.paths[key]; p != nil {
-			c := e.conn
-			s.mu.Unlock()
-			c.receive(p, b) // verifies the tag, then charges the ingress cap
-			return
+			if typ != typeHello || helloPathID(b) == p.pathID {
+				c := e.conn
+				s.mu.Unlock()
+				c.receive(p, b) // verifies the tag, then charges the ingress cap
+				return
+			}
+			stale = p
 		}
 	}
 	if e == nil && typ != typeHello {
@@ -220,7 +232,11 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	}
 	// A path id is bound to the first address that used it, for good: a
 	// replayed hello cannot take a path over or bring a closed one back.
-	if bound, ok := e.ids[pk.pathID]; ok && (bound != key || e.paths[key] == nil) {
+	if bound, ok := e.ids[pk.pathID]; ok && (bound != key || e.paths[key] == nil || stale != nil) {
+		s.mu.Unlock()
+		return
+	}
+	if stale != nil && pk.unix < e.idAt[stale.pathID] {
 		s.mu.Unlock()
 		return
 	}
@@ -245,6 +261,11 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		}
 	}
 	c := e.conn
+	if stale != nil {
+		// The client took this address again for a new path: the old entry is gone.
+		delete(e.paths, key)
+		s.total--
+	}
 	rate := int(pk.rate)
 	if rate <= 0 {
 		rate = cmp.Or(s.cfg.Rate, defaultRate)
@@ -265,6 +286,9 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	}
 	s.mu.Unlock()
 	c.mu.Lock()
+	if stale != nil {
+		c.closePathLocked(stale)
+	}
 	if c.err != nil {
 		c.mu.Unlock()
 		return
@@ -323,3 +347,16 @@ func (s *Server) drop(id [16]byte, e *srvSession) {
 // ServerDefaultMaxPathsPerSession is the default cap of paths one session may
 // hold on a server (for tests of callers that size routes against it).
 func ServerDefaultMaxPathsPerSession() int { return defaultMaxPathsPerSession }
+
+// helloPathID reads the path id of a hello without checking its tag; the
+// caller verifies the packet before it acts on the value.
+func helloPathID(b []byte) (id [8]byte) {
+	if len(b) <= fixedLen {
+		return
+	}
+	off := fixedLen + int(b[fixedLen-1])*8
+	if off+8 <= len(b) {
+		copy(id[:], b[off:])
+	}
+	return
+}
