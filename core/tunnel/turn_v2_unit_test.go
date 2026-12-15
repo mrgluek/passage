@@ -56,7 +56,7 @@ func TestSRTPCloakShapeAndAuthentication(t *testing.T) {
 	}
 }
 
-func TestSRTPCloakFrames(t *testing.T) {
+func TestSRTPCloakGroups(t *testing.T) {
 	key := bytes.Repeat([]byte{5}, 32)
 	c := newSRTPCloak(key)
 	c.intn = rand.New(rand.NewSource(1)).Intn
@@ -76,8 +76,8 @@ func TestSRTPCloakFrames(t *testing.T) {
 			t.Fatalf("stateless unwrap %d", seq)
 		}
 		ts := binary.BigEndian.Uint32(b[4:])
-		if closing := b[1]&srtpMarker != 0; closing != (len(b) > len(p)+srtpOverhead) {
-			t.Fatalf("packet %d: marker %v, size %d", seq, closing, len(b))
+		if closing := b[1]&srtpGroupEnd != 0; closing != (len(b) > len(p)+srtpOverhead) {
+			t.Fatalf("packet %d: end flag %v, size %d", seq, closing, len(b))
 		} else if !closing && len(b) != len(p)+srtpOverhead {
 			t.Fatalf("packet %d padded", seq)
 		}
@@ -88,8 +88,8 @@ func TestSRTPCloakFrames(t *testing.T) {
 			shared = true
 			run++
 		case ts-prev == srtpTick:
-			if run < srtpFrameMin || run > srtpFrameMax {
-				t.Fatalf("frame of %d packets", run)
+			if run < srtpGroupMin || run > srtpGroupMax {
+				t.Fatalf("group of %d packets", run)
 			}
 			lengths[run] = true
 			run = 1
@@ -109,7 +109,7 @@ func TestSRTPCloakFrames(t *testing.T) {
 		t.Fatal("no two packets share a timestamp")
 	}
 	if len(lengths) < 3 {
-		t.Fatalf("frame length barely varies: %v", lengths)
+		t.Fatalf("group length barely varies: %v", lengths)
 	}
 }
 

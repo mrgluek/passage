@@ -21,35 +21,34 @@ type Cloak interface {
 }
 
 const (
-	srtpFirstByte byte = 0x80 // version 2, no padding, no extension, no CSRC
-	srtpPayload   byte = 100  // dynamic payload type
+	srtpFirstByte byte = 0x80 // first header byte
+	srtpPayload   byte = 100  // type byte, low 7 bits
 	srtpHeader         = 12
 	srtpLenPrefix      = 2 // big-endian length of the packet inside
 	srtpTrailer        = 10
 	// srtpOverhead is what one framed packet adds, without padding.
 	srtpOverhead = srtpHeader + srtpLenPrefix + srtpTrailer
-	// A frame-closing packet gets 1..srtpPadMax padding bytes, and no framed
-	// packet grows past srtpMaxFramed (the IPv6 minimum MTU less IP, UDP and
-	// ChannelData framing).
+	// The last packet of a group gets 1..srtpPadMax padding bytes, and no
+	// framed packet grows past srtpMaxFramed.
 	srtpPadMax    = 48
 	srtpMaxFramed = 1228
-	srtpTick      = 3000 // timestamp step per frame
+	srtpTick      = 3000 // clock step per group
 
-	// A synthetic frame is srtpFrameMin..srtpFrameMax packets.
-	srtpFrameMin = 2
-	srtpFrameMax = 6
-	srtpMarker   = 0x80 // marker bit of the payload type byte: last packet of a frame
+	// A group is srtpGroupMin..srtpGroupMax packets.
+	srtpGroupMin = 2
+	srtpGroupMax = 6
+	srtpGroupEnd = 0x80 // set in the type byte of the last packet of a group
 )
 
-// srtpCloak frames a packet in the RTP/SRTP layout: a 12-byte header with a
-// sequence number and a timestamp, a 2-byte length, the packet, optional
-// padding, and a 10-byte keyed authentication trailer in the place of the SRTP tag. The packet inside is
-// already sealed, so nothing here encrypts; the trailer lets the receiver
-// drop strangers cheaply.
+// srtpCloak frames a packet: a 12-byte header with a sequence number and a
+// clock value, a 2-byte length of the packet, the packet, optional padding,
+// and a 10-byte keyed authentication trailer. The packet inside is already
+// sealed, so nothing here encrypts; the trailer lets the receiver drop
+// strangers cheaply.
 //
-// Packets are grouped into synthetic video frames: those of one frame share a
-// timestamp, the last one carries the marker bit, and the clock steps once per
-// frame. The frame length varies.
+// Packets are numbered in groups of varying length: those of one group share
+// a clock value, the last one has the flag set and is padded, and the
+// clock steps once per group.
 type srtpCloak struct {
 	key  []byte
 	ssrc [4]byte
@@ -60,8 +59,8 @@ type srtpCloak struct {
 	fill func(b []byte)
 
 	mu     sync.Mutex
-	frames uint32 // frames finished
-	left   int    // packets left in the current frame; 0 means start a new one
+	groups uint32 // groups finished
+	left   int    // packets left in the current group; 0 means start a new one
 }
 
 func randFill(b []byte) { rand.Read(b) }
@@ -90,15 +89,15 @@ func srtpTag(key, framed []byte) []byte {
 func (c *srtpCloak) Wrap(seq uint32, b []byte) []byte {
 	c.mu.Lock()
 	if c.left == 0 {
-		c.left = srtpFrameMin + c.intn(srtpFrameMax-srtpFrameMin+1)
+		c.left = srtpGroupMin + c.intn(srtpGroupMax-srtpGroupMin+1)
 	}
-	ts := c.ts0 + c.frames*srtpTick
+	ts := c.ts0 + c.groups*srtpTick
 	pt := srtpPayload
 	if c.left--; c.left == 0 {
-		c.frames++
-		pt |= srtpMarker
+		c.groups++
+		pt |= srtpGroupEnd
 	}
-	closing := pt&srtpMarker != 0
+	closing := pt&srtpGroupEnd != 0
 	pad := 0
 	if closing {
 		pad = 1 + c.intn(srtpPadMax)

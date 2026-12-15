@@ -39,8 +39,12 @@ func TestTURNV2AllocationsAreBoundedAndReusedAcrossSessions(t *testing.T) {
 		t.Fatal("no allocation was taken from the idle pool")
 	}
 	// Idle allocations are not kept for ever: the sweep gives them all back.
-	v.sweep(true)
-	waitUntil(t, 5*time.Second, func() bool { return srv.released.Load() == srv.peers.Load() && v.entries[0].allocs.Load() == 0 })
+	// A session's paths reach the pool a moment after it counts as ended, so
+	// sweep until they are all given back.
+	waitUntil(t, 10*time.Second, func() bool {
+		v.sweep(true)
+		return srv.released.Load() == srv.peers.Load() && v.entries[0].allocs.Load() == 0
+	})
 }
 
 func TestTURNV2NewSessionsWaitForABusyProvider(t *testing.T) {
