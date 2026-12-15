@@ -261,7 +261,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 			s.mu.Unlock()
 			return
 		}
-		if s.cfg.MaxSessions <= len(s.sessions) || len(s.used) >= maxUsed {
+		if s.cfg.MaxSessions <= len(s.sessions) || len(s.used) >= maxUsed || s.total >= s.cfg.MaxPaths {
 			s.mu.Unlock()
 			return
 		}
@@ -294,7 +294,8 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		s.mu.Unlock()
 		return
 	}
-	if len(e.paths) >= s.cfg.MaxPathsPerSession || s.total >= s.cfg.MaxPaths {
+	// A replacement of the path this address holds adds none.
+	if stale == nil && (len(e.paths) >= s.cfg.MaxPathsPerSession || s.total >= s.cfg.MaxPaths) {
 		s.mu.Unlock()
 		return
 	}
@@ -304,7 +305,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	}
 	if len(e.ids) >= 4*s.cfg.MaxPathsPerSession {
 		for id, k := range e.ids {
-			if e.paths[k] == nil {
+			if cur := e.paths[k]; cur == nil || cur.pathID != id {
 				e.floor = max(e.floor, e.idAt[id])
 				delete(e.ids, id)
 				delete(e.idAt, id)
@@ -345,7 +346,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	if stale != nil {
 		c.closePathLocked(stale)
 	}
-	if c.err != nil {
+	if c.err != nil || p.dead {
 		c.mu.Unlock()
 		return
 	}

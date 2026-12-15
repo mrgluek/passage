@@ -38,6 +38,7 @@ type path struct {
 
 	confirmed bool
 	dead      bool
+	attached  bool // set under Conn.mu once the path is registered; packets before that are dropped
 	draining  bool // takes no new packets; closed once idle
 	drainAt   time.Time
 	noteAt    time.Time // client: the close notice went out, the path closes soon
@@ -338,6 +339,7 @@ func (c *Conn) attach(p *path, rate int) *path {
 	}
 	p.baseRate = float64(rate)
 	p.pacer.rate = p.baseRate
+	p.attached = true
 	return p
 }
 
@@ -594,7 +596,7 @@ func (c *Conn) receive(p *path, b []byte) {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.err != nil || p.dead {
+	if c.err != nil || p.dead || !p.attached {
 		return
 	}
 	pk, ok := parse(b, c.rxMac)
