@@ -11,7 +11,7 @@ import (
 // ServerConfig configures the exit side.
 type ServerConfig struct {
 	Config
-	// MaxSessions, MaxPathsPerSession, MaxPaths: defaults 128, 48, 512.
+	// MaxSessions, MaxPathsPerSession, MaxPaths: defaults 128, 48, 1024.
 	MaxSessions, MaxPathsPerSession, MaxPaths int
 	// SessionRate caps one session's egress and ingress in bytes per second (default 4 MB/s).
 	SessionRate int
@@ -66,7 +66,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.MaxPathsPerSession = defaultMaxPathsPerSession
 	}
 	if cfg.MaxPaths <= 0 {
-		cfg.MaxPaths = 512
+		cfg.MaxPaths = 1024
 	}
 	if cfg.SessionRate <= 0 {
 		cfg.SessionRate = 4 << 20

@@ -616,8 +616,7 @@ type turnV2Session struct {
 	mu     sync.Mutex
 	leases map[*turnLease]struct{}
 	counts []int // leases per provider, by entry index
-	everUp bool
-	empty  bool // every path was lost; the next one rejoins
+	empty  bool  // every path was lost; the next one rejoins
 }
 
 func newTurnV2Session(v *turnV2, life context.Context) *turnV2Session {
@@ -779,7 +778,12 @@ func (s *turnV2Session) replace(old *turnLease, broken bool) {
 	}
 	s.mu.Lock()
 	c := s.conn
+	_, still := s.leases[old]
 	s.mu.Unlock()
+	if !still { // the shrink retired old while the new path was opening
+		s.v.putIdle(p, false)
+		return
+	}
 	nl := s.lease(p)
 	if c == nil {
 		s.drop(nl, false)
@@ -1020,7 +1024,8 @@ type TURNPathEvents struct {
 // counts, rates and age buckets only: no addresses, names or credentials.
 type TURNPathStats struct {
 	Up        int                 `json:"up"`
-	Total     int                 `json:"total"`
+	Total     int                 `json:"total"`            // paths planned, the most the route opens
+	Target    int                 `json:"target,omitempty"` // paths the session keeps now: fewer than total while the route is quiet
 	KBps      int                 `json:"kbps"`
 	ResentPct float64             `json:"resent_pct"`
 	RTTms     []int               `json:"rtt_ms,omitempty"`
@@ -1092,6 +1097,7 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 		st := cur.conn.Stats()
 		sent += st.Sent
 		resent += st.Resent
+		s.Target = st.Target
 		for _, p := range st.Paths {
 			if p.Confirmed && p.RTT > 0 {
 				s.RTTms = append(s.RTTms, int(p.RTT/time.Millisecond))
@@ -1107,7 +1113,11 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	if len(v.entries) > 1 {
 		word = "providers"
 	}
-	s.Line = fmt.Sprintf("relay route %s: %d/%d paths, %d KB/s, %.1f%% resent, credentials %s, %s %s", id, s.Up, s.Total, s.KBps, s.ResentPct, s.Creds, word, s.Provider)
+	paths := fmt.Sprintf("%d/%d paths", s.Up, s.Total)
+	if s.Target > 0 && s.Target < s.Total {
+		paths += fmt.Sprintf(" (target %d)", s.Target)
+	}
+	s.Line = fmt.Sprintf("relay route %s: %s, %d KB/s, %.1f%% resent, credentials %s, %s %s", id, paths, s.KBps, s.ResentPct, s.Creds, word, s.Provider)
 	return s
 }
 

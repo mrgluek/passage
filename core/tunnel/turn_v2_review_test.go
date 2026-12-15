@@ -293,3 +293,70 @@ func TestCredentialWaitCutByTheCallerIsNotTheRoutesFault(t *testing.T) {
 		t.Fatal("a cut wait kept an allocation slot")
 	}
 }
+
+// The caller's own limit (the 30 s handshake) is shorter than a long
+// credential flow may take: a dial cut by it reports a pending fetch, which
+// the route pool does not hold against the route.
+func TestCredentialFlowLongerThanTheHandshakeIsNotAFailure(t *testing.T) {
+	f := newFakeCallService(t)
+	cfg := f.cfg()
+	for i := 5; i <= 8; i++ {
+		cfg["call"+string(rune('0'+i))] = cfg["call2"]
+	}
+	g, err := newGuestProvider(cfg, TURNV2Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := newCredManager(g, nil).credWait(); w <= handshakeTimeout {
+		t.Fatalf("credential wait %v does not exceed the %v handshake limit", w, handshakeTimeout)
+	}
+	env := v2Fixture(t, v2Opts{})
+	v := env.client.turnV2
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	v.entries[0].creds = newCredManager(&countingProvider{kind: "x", gate: gate, result: func(int64) (Credentials, error) { return Credentials{}, errors.New("x") }}, nil)
+	sess := newTurnV2Session(v, context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := sess.dial(ctx); !errors.Is(err, errCredPending) {
+		t.Fatalf("got %v, want errCredPending", err)
+	}
+}
+
+// A path retired while replace() opens its successor leaves the session at
+// its count: the new path is pooled, not added.
+func TestReplaceOfARetiredPathPoolsTheNewOne(t *testing.T) {
+	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 2}}})
+	v := env.client.turnV2
+	e := v.entries[0]
+	env.dial(t)
+	sess := v.cur.Load()
+	waitUntil(t, 5*time.Second, func() bool { return sess.count(e) >= 1 })
+	l := sess.list()[0]
+	sess.mu.Lock()
+	delete(sess.leases, l) // retired by the shrink
+	sess.counts[e.idx]--
+	sess.mu.Unlock()
+	live := len(sess.list())
+	idle := idleCount(e)
+	sess.replace(l, false)
+	if got := len(sess.list()); got != live {
+		t.Fatalf("session holds %d paths, was %d", got, live)
+	}
+	if idleCount(e) != idle+1 {
+		t.Fatalf("idle pool %d, want %d: the new path was not pooled", idleCount(e), idle+1)
+	}
+}
+
+// The status line shows the session target next to the planned paths while
+// the route is shrunk.
+func TestStatusShowsTargetOfAShrunkRoute(t *testing.T) {
+	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 4}}})
+	v := env.client.turnV2
+	env.dial(t)
+	waitUntil(t, 10*time.Second, func() bool { return v.cur.Load() != nil && v.cur.Load().conn != nil })
+	waitUntil(t, 5*time.Second, func() bool {
+		s := v.snapshot("r", time.Now())
+		return s.Target == 1 && s.Total >= 4 && strings.Contains(s.Line, "(target 1)")
+	})
+}

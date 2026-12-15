@@ -59,7 +59,7 @@ const (
 	guestMinLife         = 90 * time.Second
 	guestMaxLife         = 48 * time.Hour
 	// guestRegisterFloor is the least time between two registration attempts
-	// whatever their outcome; it doubles with each failed one.
+	// after a failed one; it doubles with each further failure.
 	guestRegisterFloor = 30 * time.Minute
 )
 

@@ -142,6 +142,7 @@ type Stats struct {
 	// Peak buffer sizes in bytes: queued by Write, unacknowledged, reorder plus read queue.
 	PeakSend, PeakInflight, PeakRecv int
 	Delivered                        int64 // in-order bytes handed to Read
+	Target                           int   // paths the client session currently keeps (0 on the exit)
 }
 
 // PathStats describes one path.
@@ -200,6 +201,7 @@ type Conn struct {
 	heard        bool
 	lastHeard    time.Time
 	unconfDeaths int
+	target       int // client: paths worth keeping now
 	backlogSince time.Time
 	err          error
 	rdl, wdl     time.Time
@@ -406,6 +408,7 @@ func (c *Conn) Stats() Stats {
 	defer c.mu.Unlock()
 	s := c.stats
 	s.Resent = c.rtxN
+	s.Target = c.target
 	s.Paths = nil
 	for _, p := range c.paths {
 		s.Paths = append(s.Paths, PathStats{ID: p.id, RTT: p.srtt, Loss: p.loss, Rate: p.effRate(), Inflight: p.inflight, Sent: p.sent, Acked: p.acked, Lost: p.lost, Resent: p.rtx, Confirmed: p.confirmed})

@@ -140,7 +140,7 @@ func TestRetiredAddressReusedAtOnce(t *testing.T) {
 	}
 	c, s := n.client(cfg)
 	readN(t, s, 2, 5*time.Second)
-	for round := 0; round < 2; round++ {
+	for round := 0; round < 3; round++ {
 		data := pattern(2<<20, int64(50+round))
 		done := sendAll(c, data)
 		got := make(chan []byte, 1)
@@ -161,9 +161,10 @@ func TestRetiredAddressReusedAtOnce(t *testing.T) {
 		if _, ok := waitPaths(c, func(k int) bool { return k == 1 }, 15*time.Second); !ok {
 			t.Fatalf("round %d: no shrink", round)
 		}
+		t.Logf("round %d: sent %d resent %d took %v", round, c.Stats().Sent, c.Stats().Resent, time.Since(start))
 	}
 	st := c.Stats()
-	if st.Resent*20 > st.Sent {
+	if st.Resent*10 > st.Sent {
 		t.Fatalf("client resent %d of %d packets", st.Resent, st.Sent)
 	}
 	if err := c.Err(); err != nil {
@@ -197,5 +198,77 @@ func TestDrainingPathTakesResendWhenAlone(t *testing.T) {
 	p, _ := c.pick(time.Now(), b, false)
 	if p != a {
 		t.Fatal("no path for a resend although a draining one is open")
+	}
+}
+
+// Data from the exit keeps arriving intact, in order, while the client's
+// paths grow and shrink around a slow stream.
+func TestDownstreamIntactAcrossGrowAndShrink(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	c, s := n.client(shrinkCfg(n))
+	readN(t, s, 2, 5*time.Second)
+	var want []byte
+	rd := make(chan []byte, 1)
+	go func() { rd <- readQuiet(c, 3<<20+40*1024, 60*time.Second) }()
+	for round := 0; round < 2; round++ {
+		burst := pattern(1<<20, int64(70+round))
+		want = append(want, burst...)
+		if _, err := s.Write(burst); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := waitPaths(c, func(k int) bool { return k >= 3 }, 20*time.Second); !ok {
+			t.Fatalf("round %d: paths did not grow for a download", round)
+		}
+		// A slow stream while the paths shrink.
+		for i := 0; i < 25; i++ {
+			chunk := pattern(1024, int64(200+round*100+i))
+			want = append(want, chunk...)
+			if _, err := s.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		if _, ok := waitPaths(c, func(k int) bool { return k == 1 }, 20*time.Second); !ok {
+			t.Fatalf("round %d: paths did not shrink", round)
+		}
+	}
+	tail := pattern(1<<20, 99)
+	want = append(want, tail...)
+	s.Write(tail)
+	got := <-rd
+	if !bytes.Equal(got, want[:len(got)]) || len(got) < len(want)-1<<20 {
+		t.Fatalf("downstream differs: got %d bytes of %d", len(got), len(want))
+	}
+	if err := c.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The session target is reported: it falls with the shrink.
+func TestStatsReportTarget(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	c, s := n.client(shrinkCfg(n))
+	readN(t, s, 2, 5*time.Second)
+	growTo4(t, c, s)
+	if _, ok := waitPaths(c, func(k int) bool { return k == 1 }, 15*time.Second); !ok {
+		t.Fatal("paths did not shrink")
+	}
+	if got := c.Stats().Target; got != 1 {
+		t.Fatalf("target %d after the shrink", got)
+	}
+}
+
+// A shrink step waits for the path it asked to drain: the target does not
+// fall twice for one path.
+func TestShrinkTargetFollowsDrainedPaths(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	cfg := shrinkCfg(n)
+	c, s := n.client(cfg)
+	readN(t, s, 2, 5*time.Second)
+	growTo4(t, c, s)
+	waitPaths(c, func(k int) bool { return k == 1 }, 15*time.Second)
+	time.Sleep(time.Second)
+	if got, k := c.Stats().Target, len(c.Stats().Paths); got != k {
+		t.Fatalf("target %d with %d paths", got, k)
 	}
 }

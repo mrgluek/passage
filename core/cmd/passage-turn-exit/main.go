@@ -30,8 +30,8 @@ type config struct {
 	// several relay source addresses at once, so every limit is per session
 	// or global, never per address.
 	V2MaxSessions     int `json:"v2_max_sessions,omitempty"`      // 128
-	V2MaxPathsSession int `json:"v2_max_paths_session,omitempty"` // 24
-	V2MaxPaths        int `json:"v2_max_paths,omitempty"`         // 512
+	V2MaxPathsSession int `json:"v2_max_paths_session,omitempty"` // 48
+	V2MaxPaths        int `json:"v2_max_paths,omitempty"`         // 1024
 	V2MaxPathKB       int `json:"v2_max_path_kb,omitempty"`       // 2048: largest per-path pace a client may ask for, KB/s
 	V2SessionKB       int `json:"v2_session_kb,omitempty"`        // 4096: one session, KB/s each way
 	V2EgressKB        int `json:"v2_egress_kb,omitempty"`         // all turn-v2 sessions, KB/s; 0: no cap

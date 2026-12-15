@@ -9,6 +9,9 @@
   a closed relay allocation is not reused for 10 seconds. A download alone now
   also opens more paths, because the exit marks its packets while its queue is
   backed up.
+- The status line of a `turn-v2` route shows the number of paths the session
+  keeps now (`target`) next to the planned number while the route is quiet.
+  The exit's default limit on source addresses over all sessions is 1024.
 - A route with the top priority that keeps losing the race to a later route
   without answering no longer delays every new connection by two seconds:
   after three such losses in a row it is tried after the other routes for 3

@@ -75,7 +75,7 @@ func (c *Conn) manage() {
 		c.finishDrainLocked(now)
 		if alive >= want && alive < c.cfg.Paths && busy {
 			want = alive + 1
-		} else if !active && want > 1 && now.Sub(lastBusy) >= c.cfg.ShrinkAfter && now.Sub(lastShrink) >= c.cfg.ShrinkStep {
+		} else if !active && !excess && want > 1 && now.Sub(lastBusy) >= c.cfg.ShrinkAfter && now.Sub(lastShrink) >= c.cfg.ShrinkStep {
 			want--
 			lastShrink = now
 			excess = true
@@ -88,6 +88,10 @@ func (c *Conn) manage() {
 		if excess && alive > want && c.drainOneLocked(now) {
 			excess = false
 		}
+		if alive <= want {
+			excess = false // nothing left to drain: the step is done
+		}
+		c.target = want
 		need := alive < want
 		c.mu.Unlock()
 		if !need {

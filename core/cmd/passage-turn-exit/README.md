@@ -23,8 +23,8 @@ A private JSON file; unknown keys are refused.
 | `allowed` | required | Destination rules (`internal/exitpolicy`), the same for both wires. |
 | `v2_listen` | empty | A second UDP address that serves `turn-v2` only (`turn-v1` packets on it are dropped). The main listener keeps serving `turn-v2` as well, so this adds a port; it does not move the route. Empty: no second address. |
 | `v2_max_sessions` | 128 | `turn-v2` sessions at once (`turn-v1` has its own cap of 128). |
-| `v2_max_paths_session` | 24 | Source addresses of one session. |
-| `v2_max_paths` | 512 | Source addresses over all sessions. |
+| `v2_max_paths_session` | 48 | Source addresses of one session. |
+| `v2_max_paths` | 1024 | Source addresses over all sessions. |
 | `v2_max_path_kb` | 2048 | The largest pace per path a client may ask for, in KB/s. A client announces the pace its provider allows; the exit sends down each path at that pace, clamped to this. |
 | `v2_session_kb` | 4096 | Traffic of one session in each direction, KB/s. |
 | `v2_egress_kb` | 0 | All `turn-v2` sessions together, KB/s; 0 is no cap. |
