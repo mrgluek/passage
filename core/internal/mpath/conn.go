@@ -37,6 +37,8 @@ type path struct {
 
 	confirmed bool
 	dead      bool
+	draining  bool // takes no new packets; closed once idle
+	drainAt   time.Time
 	lastSend  time.Time
 	lastRecv  time.Time
 	waitSince time.Time
@@ -378,7 +380,7 @@ func (c *Conn) readLoop(p *path) {
 func (c *Conn) pathAlive() int {
 	n := 0
 	for _, p := range c.paths {
-		if !p.dead {
+		if !p.dead && !p.draining {
 			n++
 		}
 	}
@@ -725,7 +727,7 @@ func (c *Conn) pick(now time.Time, avoid *path, capped bool) (best *path, wakeAt
 	var bestScore float64
 	cands := 0
 	for _, p := range c.paths {
-		if p.dead || p == avoid && len(c.paths) > 1 {
+		if p.dead || (p == avoid || p.draining) && len(c.paths) > 1 {
 			continue
 		}
 		if capped && p.inflight >= c.pathCap(p) {
@@ -1021,3 +1023,46 @@ func (c *Conn) busyLocked(now time.Time) bool {
 func rand8(b []byte) { crand.Read(b) }
 
 var errSeqSpace = errors.New("mpath: sequence space exhausted")
+
+// drainOneLocked stops sending new packets on the path used least recently.
+// finishDrainLocked closes it once its packets are acknowledged.
+func (c *Conn) drainOneLocked(now time.Time) bool {
+	var victim *path
+	for _, p := range c.paths {
+		if p.dead || p.draining {
+			continue
+		}
+		if !p.confirmed {
+			return false
+		}
+		if victim == nil || p.lastSend.Before(victim.lastSend) {
+			victim = p
+		}
+	}
+	if victim == nil {
+		return false
+	}
+	victim.draining, victim.drainAt = true, now
+	c.kick()
+	return true
+}
+
+// undrainLocked puts draining paths back into use.
+func (c *Conn) undrainLocked() {
+	for _, p := range c.paths {
+		p.draining = false
+	}
+}
+
+// finishDrainLocked closes draining paths that have no packets in flight, or
+// that have been draining longer than DeadAfter; the rest are resent elsewhere.
+func (c *Conn) finishDrainLocked(now time.Time) {
+	for _, p := range append([]*path(nil), c.paths...) {
+		if p.draining && (p.inflight <= 0 || now.Sub(p.drainAt) >= c.cfg.DeadAfter) {
+			if r, ok := p.io.(Retirer); ok {
+				r.Retire()
+			}
+			c.closePathLocked(p)
+		}
+	}
+}

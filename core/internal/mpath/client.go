@@ -41,7 +41,10 @@ func Dial(cfg Config) (*Conn, error) {
 // manage keeps the path set at its target. One dial at a time, so one
 // credential flow at a time.
 func (c *Conn) manage() {
-	want := 1 // paths worth keeping; grows while the stream is busy
+	want := 1 // paths worth keeping; grows while the stream is busy, shrinks when it is quiet
+	lastBusy := time.Now()
+	var lastShrink time.Time
+	excess := false // a shrink step is waiting for a path to close
 	var backoff time.Duration
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -57,9 +60,28 @@ func (c *Conn) manage() {
 			c.mu.Unlock()
 			return
 		}
+		now := time.Now()
+		busy := c.busyLocked(now)
+		if busy {
+			lastBusy = now
+			c.undrainLocked()
+		}
+		c.finishDrainLocked(now)
 		alive := c.pathAlive()
-		if alive >= want && alive < c.cfg.Paths && c.busyLocked(time.Now()) {
+		if alive >= want && alive < c.cfg.Paths && busy {
 			want = alive + 1
+		} else if !busy && want > 1 && now.Sub(lastBusy) >= c.cfg.ShrinkAfter && now.Sub(lastShrink) >= c.cfg.ShrinkStep {
+			want--
+			lastShrink = now
+			excess = true
+		}
+		if busy {
+			excess = false
+		}
+		// Only for a shrink step, with every path answered: an overlap while a
+		// path is being replaced is not an excess.
+		if excess && alive > want && c.drainOneLocked(now) {
+			excess = false
 		}
 		need := alive < want
 		c.mu.Unlock()

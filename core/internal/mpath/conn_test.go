@@ -637,3 +637,167 @@ func TestClosingSessionDialsNoMorePaths(t *testing.T) {
 		t.Fatalf("%d paths dialed while closing", after-before)
 	}
 }
+
+func readQuiet(s *Conn, n int, timeout time.Duration) []byte {
+	buf := make([]byte, 0, n)
+	tmp := make([]byte, 64<<10)
+	s.SetReadDeadline(time.Now().Add(timeout))
+	for len(buf) < n {
+		k, err := s.Read(tmp)
+		buf = append(buf, tmp[:k]...)
+		if err != nil {
+			break
+		}
+	}
+	return buf
+}
+
+func waitPaths(c *Conn, ok func(int) bool, d time.Duration) (int, bool) {
+	end := time.Now().Add(d)
+	for {
+		n := len(c.Stats().Paths)
+		if ok(n) {
+			return n, true
+		}
+		if time.Now().After(end) {
+			return n, false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func shrinkCfg(n *testNet) Config {
+	cfg := n.cfg(4)
+	cfg.ShrinkAfter = 500 * time.Millisecond
+	cfg.ShrinkStep = 400 * time.Millisecond
+	return cfg
+}
+
+func TestIdlePathsClosedStepByStepAndRegrow(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	c, s := n.client(shrinkCfg(n))
+	readN(t, s, 2, 5*time.Second)
+	for round := 0; round < 2; round++ {
+		data := pattern(3<<20, int64(round+10))
+		done := sendAll(c, data)
+		got := make(chan []byte, 1)
+		go func() { got <- readQuiet(s, len(data), 40*time.Second) }()
+		if k, ok := waitPaths(c, func(k int) bool { return k >= 4 }, 20*time.Second); !ok {
+			t.Fatalf("round %d: paths grew to %d, want 4", round, k)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(<-got, data) {
+			t.Fatalf("round %d: data differs", round)
+		}
+		// Quiet: the count must go 4, 3, 2, 1 one step at a time.
+		prev := 4
+		for prev > 1 {
+			k, ok := waitPaths(c, func(k int) bool { return k < prev }, 10*time.Second)
+			if !ok {
+				t.Fatalf("round %d: stuck at %d paths", round, k)
+			}
+			if k != prev-1 {
+				t.Fatalf("round %d: went from %d to %d paths", round, prev, k)
+			}
+			prev = k
+		}
+		time.Sleep(1500 * time.Millisecond)
+		if k := len(c.Stats().Paths); k != 1 {
+			t.Fatalf("round %d: %d paths after shrink, want 1", round, k)
+		}
+		if err := c.Err(); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		deaths := c.unconfDeaths
+		c.mu.Unlock()
+		if deaths != 0 {
+			t.Fatalf("shrink counted %d dead paths", deaths)
+		}
+	}
+}
+
+func TestNoDataLostWhileShrinking(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	c, s := n.client(shrinkCfg(n))
+	readN(t, s, 2, 5*time.Second)
+	big := pattern(3<<20, 20)
+	done := sendAll(c, big)
+	got := make(chan []byte, 1)
+	go func() { got <- readQuiet(s, len(big), 40*time.Second) }()
+	if _, ok := waitPaths(c, func(k int) bool { return k >= 3 }, 20*time.Second); !ok {
+		t.Fatal("paths did not grow")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(<-got, big) {
+		t.Fatal("burst differs")
+	}
+	// A slow trickle keeps packets in flight on the paths that get closed.
+	var want []byte
+	rd := make(chan []byte, 1)
+	total := 0
+	go func() {
+		var out []byte
+		tmp := make([]byte, 4096)
+		s.SetReadDeadline(time.Now().Add(30 * time.Second))
+		for {
+			k, err := s.Read(tmp)
+			out = append(out, tmp[:k]...)
+			if err != nil || len(out) >= 120*1024 {
+				break
+			}
+		}
+		rd <- out
+	}()
+	for i := 0; i < 120; i++ {
+		chunk := pattern(1024, int64(100+i))
+		want = append(want, chunk...)
+		total += len(chunk)
+		if _, err := c.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if out := <-rd; !bytes.Equal(out, want) {
+		t.Fatalf("trickle differs: got %d bytes, want %d", len(out), total)
+	}
+	if k := len(c.Stats().Paths); k >= 3 {
+		t.Fatalf("%d paths still open after the quiet period", k)
+	}
+}
+
+type retirePath struct {
+	Path
+	n *atomic.Int64
+}
+
+func (r retirePath) Retire() { r.n.Add(1) }
+
+func TestIdleShrinkRetiresPaths(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	var retired atomic.Int64
+	cfg := shrinkCfg(n)
+	cfg.Dial = func() (Path, error) {
+		p, err := n.dial()
+		return retirePath{p, &retired}, err
+	}
+	c, s := n.client(cfg)
+	readN(t, s, 2, 5*time.Second)
+	data := pattern(2<<20, 30)
+	done := sendAll(c, data)
+	go func() { io.Copy(io.Discard, io.LimitReader(s, int64(len(data)))) }()
+	if _, ok := waitPaths(c, func(k int) bool { return k >= 3 }, 20*time.Second); !ok {
+		t.Fatal("paths did not grow")
+	}
+	<-done
+	if _, ok := waitPaths(c, func(k int) bool { return k == 1 }, 15*time.Second); !ok {
+		t.Fatal("paths did not shrink")
+	}
+	if retired.Load() < 2 {
+		t.Fatalf("retired %d paths, want at least 2", retired.Load())
+	}
+}
