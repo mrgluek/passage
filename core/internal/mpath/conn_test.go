@@ -345,7 +345,13 @@ func TestMemoryBounded(t *testing.T) {
 	if !bytes.Equal(h.Sum(nil), rh.Sum(nil)) {
 		t.Fatal("hash mismatch")
 	}
-	for name, st := range map[string]Stats{"client": c.Stats(), "exit": s.Stats()} {
+	// Each side is held to its own limits: the exit runs with its own defaults,
+	// which are larger than the client's here.
+	for name, side := range map[string]struct {
+		st  Stats
+		cfg Config
+	}{"client": {c.Stats(), c.cfg}, "exit": {s.Stats(), s.cfg}} {
+		st, cfg := side.st, side.cfg
 		t.Logf("%s peaks: send %d KB, inflight %d KB, recv %d KB", name, st.PeakSend>>10, st.PeakInflight>>10, st.PeakRecv>>10)
 		if st.PeakSend > cfg.SendBuf+cfg.Chunk {
 			t.Errorf("%s send buffer reached %d", name, st.PeakSend)

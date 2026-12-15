@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -751,7 +752,8 @@ func TestExtServicesStateSurvivesARestart(t *testing.T) {
 		t.Fatalf("%d files", len(entries))
 	}
 	name := entries[0].Name()
-	if strings.Contains(name, "meet") || strings.Contains(name, "127") || strings.Contains(name, "u-1") {
+	// The name is a fixed prefix and a hash: it carries nothing about the site or the guest.
+	if !regexp.MustCompile(`^relay-ext-[0-9a-f]{12}\.json$`).MatchString(name) || strings.Contains(name, "meet") {
 		t.Fatalf("name says something: %s", name)
 	}
 	if runtime.GOOS != "windows" {
