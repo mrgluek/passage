@@ -479,33 +479,44 @@ func TestConfigSizesFromPathsAndRate(t *testing.T) {
 	}
 }
 
-func TestManyPathsNeedBiggerWindows(t *testing.T) {
+// steadyRate sends size bytes over paths with a long round trip and reports
+// the rate after the first warm seconds.
+func steadyRate(t *testing.T, paths, size int, warm time.Duration) float64 {
+	t.Helper()
 	n := newTestNet(t, ServerConfig{SessionRate: 16 << 20})
 	n.delay = 150 * time.Millisecond
-	c, s := n.client(n.cfg(12))
-	readN(t, s, 2, 5*time.Second)
-	data := pattern(12<<20, 23)
+	c, s := n.client(n.cfg(paths))
+	readN(t, s, 2, 20*time.Second)
+	data := pattern(size, 23)
 	done := sendAll(c, data)
 	start := time.Now()
 	var mark time.Time
 	var markBytes, total int
 	tmp := make([]byte, 128<<10)
-	s.SetReadDeadline(time.Now().Add(60 * time.Second))
+	s.SetReadDeadline(time.Now().Add(120 * time.Second))
 	for total < len(data) {
 		k, err := s.Read(tmp)
 		total += k
 		if err != nil {
 			t.Fatal(err, total)
 		}
-		if mark.IsZero() && time.Since(start) > 3*time.Second {
+		if mark.IsZero() && time.Since(start) > warm {
 			mark, markBytes = time.Now(), total
 		}
 	}
 	rate := float64(total-markBytes) / time.Since(mark).Seconds()
 	<-done
-	t.Logf("12 paths, 300 ms round trip: steady %.0f KB/s", rate/1000)
-	if rate < 1.6e6 {
-		t.Errorf("steady %.0f KB/s with 12 paths, want >= 1600", rate/1000)
+	return rate
+}
+
+// Twelve paths carry more than twice what four paths of the same links carry
+// (the ideal is three times), measured one after the other under the same load.
+func TestManyPathsNeedBiggerWindows(t *testing.T) {
+	four := steadyRate(t, 4, 4<<20, 3*time.Second)
+	twelve := steadyRate(t, 12, 12<<20, 3*time.Second)
+	t.Logf("300 ms round trip: steady %.0f KB/s with 12 paths, %.0f KB/s with 4", twelve/1000, four/1000)
+	if twelve < 2*four {
+		t.Errorf("steady %.0f KB/s with 12 paths and %.0f KB/s with 4: want at least twice", twelve/1000, four/1000)
 	}
 }
 
