@@ -17,9 +17,10 @@ import (
 	"time"
 )
 
-// fakeCallService stands in for an external call service: a made-up API with
-// the same shape of flow (register, open a session, trade tokens, start a
-// call, read relay credentials). The addresses and field names are test data.
+// fakeCallService is a made-up HTTP service that exercises the script runner:
+// a form step, JSON steps, a GET with a header, a value taken from a reply and
+// reused later, a boolean check, and an answer that carries a list. The paths,
+// fields and values are test data and mirror no real service.
 type fakeCallService struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -36,8 +37,10 @@ type fakeCallService struct {
 	forgetAll   bool   // session step rejects every known guest
 	ttl         int
 	onlyOneURLs bool
-	turnURL     string // overrides the relay list
+	turnURL     string   // overrides the relay list
+	urls        []string // overrides the relay list with several entries
 	turnUser    string
+	noise       bool // the relay reply carries a field whose name holds a refusal word
 	turnCred    string
 }
 
@@ -63,41 +66,44 @@ func (f *fakeCallService) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply := func(v any) { json.NewEncoder(w).Encode(v) }
+	no := func() { reply(map[string]any{"ok": false}) }
 	switch r.URL.Path {
-	case "/reg":
+	case "/enrol":
 		f.registered++
 		token := "TOKSENTINEL" + string(rune('A'+f.registered))
 		f.validGuest[token] = true
-		reply(map[string]any{"results": map[string]any{"token": token, "sn": "SNSENTINEL"}})
-	case "/session":
-		form, _ := url.ParseQuery(string(raw))
-		f.seenDevice = form.Get("device")
-		if f.forgetAll && !f.validGuest[form.Get("a")] || !f.validGuest[form.Get("a")] {
-			reply(map[string]any{"status": map[string]any{"code": 40100}})
-			return
-		}
-		reply(map[string]any{"status": map[string]any{"code": 20000}, "response": map[string]any{"data": map[string]any{"aimsid": "AIMSENTINEL"}}})
-	case "/calltoken":
+		reply(map[string]any{"data": map[string]any{"ident": token, "extra": "SNSENTINEL"}})
+	case "/open":
 		var body map[string]any
 		json.Unmarshal(raw, &body)
-		if body["aimsid"] != "AIMSENTINEL" || r.Header.Get("X-Aim") != "AIMSENTINEL" {
-			reply(map[string]any{"error_code": 7})
+		who, _ := body["who"].(string)
+		f.seenDevice, _ = body["dev"].(string)
+		if !f.validGuest[who] {
+			reply(map[string]any{"result": map[string]any{"status": "denied"}})
 			return
 		}
-		reply(map[string]any{"results": map[string]any{"token": "CALLSENTINEL"}})
-	case "/login":
-		form, _ := url.ParseQuery(string(raw))
-		var data map[string]any
-		json.Unmarshal([]byte(form.Get("session_data")), &data)
-		if data["auth_token"] != "CALLSENTINEL" || data["device_id"] != f.seenDevice {
-			reply(map[string]any{"error_code": 7})
+		reply(map[string]any{"result": map[string]any{"status": "granted", "sid": "SIDSENTINEL"}})
+	case "/ticket":
+		if r.Header.Get("Authorization") != "Bearer SIDSENTINEL" {
+			no()
 			return
 		}
-		reply(map[string]any{"session_key": "SKSENTINEL"})
-	case "/start":
+		reply(map[string]any{"ok": true, "ticket": "CALLSENTINEL"})
+	case "/offer":
+		var body struct {
+			Ticket string
+			Opts   map[string]any
+		}
+		json.Unmarshal(raw, &body)
+		if body.Ticket != "CALLSENTINEL" || body.Opts["dev"] != f.seenDevice {
+			no()
+			return
+		}
+		reply(map[string]any{"ok": true, "offer": "SKSENTINEL"})
+	case "/relay":
 		form, _ := url.ParseQuery(string(raw))
-		if form.Get("session_key") != "SKSENTINEL" {
-			reply(map[string]any{"error_code": 7})
+		if form.Get("offer") != "SKSENTINEL" {
+			no()
 			return
 		}
 		f.calls++
@@ -105,15 +111,22 @@ func (f *fakeCallService) handle(w http.ResponseWriter, r *http.Request) {
 		if f.onlyOneURLs {
 			urls = urls[:1]
 		}
-		ts := map[string]any{"username": "USRSENTINEL", "credential": "CRDSENTINEL", "urls": urls}
+		ts := map[string]any{"user": "USRSENTINEL", "secret": "CRDSENTINEL", "addrs": urls}
 		if f.turnURL != "" {
-			ts["urls"] = []string{f.turnURL}
-			ts["username"], ts["credential"] = f.turnUser, f.turnCred
+			ts["addrs"] = []string{f.turnURL}
+			ts["user"], ts["secret"] = f.turnUser, f.turnCred
+		}
+		if len(f.urls) > 0 {
+			ts["addrs"] = f.urls
 		}
 		if f.ttl > 0 {
-			ts["ttl"] = f.ttl
+			ts["life"] = f.ttl
 		}
-		reply(map[string]any{"turn_server": ts})
+		out := map[string]any{"ok": true, "list": ts}
+		if f.noise {
+			out["captcha_required"] = false
+		}
+		reply(out)
 	default:
 		http.NotFound(w, r)
 	}
@@ -131,18 +144,17 @@ func (f *fakeCallService) cfg() map[string]string {
 	t := f.t
 	return map[string]string{
 		"base": f.srv.URL, "ua": "TestAgent/1", "origin": "https://app.example.org",
-		"reg1": mustJSON(t, map[string]any{"url": "{base}/reg", "kind": "json", "body": map[string]any{"reqId": "{uuid}", "params": map[string]any{"name": "Guest"}},
-			"take": map[string]string{"g_token": "results.token", "g_sn": "results.sn"}}),
-		"call1": mustJSON(t, map[string]any{"url": "{base}/session", "kind": "form", "auth": true, "body": map[string]any{"a": "{g_token}", "device": "{device}", "ts": "{now}"},
-			"check": []map[string]any{{"path": "status.code", "eq": "20000"}}, "take": map[string]string{"aimsid": "response.data.aimsid"}}),
-		"call2": mustJSON(t, map[string]any{"url": "{base}/calltoken", "kind": "json", "body": map[string]any{"aimsid": "{aimsid}"}, "header": map[string]string{"X-Aim": "{aimsid}"},
-			"check": []map[string]any{{"path": "error_code", "eq": "0"}}, "take": map[string]string{"calltoken": "results.token"}}),
-		"call3": mustJSON(t, map[string]any{"url": "{base}/login", "kind": "form", "body": map[string]any{"method": "login",
-			"session_data": map[string]any{"version": 3, "device_id": "{device}", "auth_token": "{calltoken}"}},
-			"check": []map[string]any{{"path": "error_code", "eq": "0"}}, "take": map[string]string{"skey": "session_key"}}),
-		"call4": mustJSON(t, map[string]any{"url": "{base}/start", "kind": "form", "body": map[string]any{"session_key": "{skey}", "id": "{uuid}", "video": false},
-			"check": []map[string]any{{"path": "error_code", "eq": "0"}},
-			"take":  map[string]string{"turn_user": "turn_server.username", "turn_cred": "turn_server.credential", "turn_urls": "turn_server.urls", "turn_ttl": "turn_server.ttl"}}),
+		"reg1": mustJSON(t, map[string]any{"url": "{base}/enrol", "kind": "form", "body": map[string]any{"n": "{uuid}"},
+			"take": map[string]string{"g_token": "data.ident", "g_sn": "data.extra"}}),
+		"call1": mustJSON(t, map[string]any{"url": "{base}/open", "kind": "json", "auth": true, "body": map[string]any{"who": "{g_token}", "dev": "{device}", "at": "{now}"},
+			"check": []map[string]any{{"path": "result.status", "eq": "granted"}}, "take": map[string]string{"sid": "result.sid"}}),
+		"call2": mustJSON(t, map[string]any{"url": "{base}/ticket", "method": "GET", "header": map[string]string{"Authorization": "Bearer {sid}"},
+			"check": []map[string]any{{"path": "ok", "eq": "true"}}, "take": map[string]string{"ticket": "ticket"}}),
+		"call3": mustJSON(t, map[string]any{"url": "{base}/offer", "kind": "json", "body": map[string]any{"ticket": "{ticket}", "opts": map[string]any{"dev": "{device}"}},
+			"check": []map[string]any{{"path": "ok", "eq": "true"}}, "take": map[string]string{"offer": "offer"}}),
+		"call4": mustJSON(t, map[string]any{"url": "{base}/relay", "kind": "form", "body": map[string]any{"offer": "{offer}", "n": "{uuid}"},
+			"check": []map[string]any{{"path": "ok", "eq": "true"}},
+			"take":  map[string]string{"turn_user": "list.user", "turn_cred": "list.secret", "turn_urls": "list.addrs", "turn_ttl": "list.life"}}),
 	}
 }
 
@@ -181,10 +193,10 @@ func TestGuestFlowReusesTheGuestAndPaces(t *testing.T) {
 	if c.Username != "USRSENTINEL" || c.Credential != "CRDSENTINEL" || !c.Expires.IsZero() {
 		t.Fatalf("credentials %+v", []string{c.Username})
 	}
-	if want := []string{"turn:192.0.2.10:3478", "turn:192.0.2.11:3478"}; !slices.Equal(c.Relays, want) {
-		t.Fatalf("relays %v, want %v (stripped, default port, no duplicates)", c.Relays, want)
+	if want := []string{"turn:192.0.2.10:3478?transport=udp", "turns:192.0.2.10:3478?transport=tcp", "turn:192.0.2.11:3478"}; !slices.Equal(c.Relays, want) {
+		t.Fatalf("relays %v, want %v (offered scheme and transport kept, default port, no duplicates)", c.Relays, want)
 	}
-	if want := []string{"/reg", "/session", "/calltoken", "/login", "/start"}; !slices.Equal(f.order, want) {
+	if want := []string{"/enrol", "/open", "/ticket", "/offer", "/relay"}; !slices.Equal(f.order, want) {
 		t.Fatalf("request order %v", f.order)
 	}
 	if f.seenUA != "TestAgent/1" {
@@ -247,14 +259,14 @@ func TestGuestRegistersAgainOnlyAfterAnAuthRejectionAndHours(t *testing.T) {
 	// A guest that keeps being rejected is replaced once per fetch, not in a loop,
 	// and not again for hours.
 	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/reg" {
+		if r.URL.Path == "/enrol" {
 			f.mu.Lock()
 			f.registered++
 			f.mu.Unlock()
-			io.WriteString(w, `{"results":{"token":"BADSENTINEL","sn":"x"}}`)
+			io.WriteString(w, `{"data":{"ident":"BADSENTINEL","extra":"x"}}`)
 			return
 		}
-		io.WriteString(w, `{"status":{"code":40100}}`)
+		io.WriteString(w, `{"result":{"status":"denied"}}`)
 	})
 	clock.Advance(guestReregisterFloor + time.Hour)
 	before := f.registered
@@ -285,7 +297,7 @@ func TestGuestSurvivesServerErrorsAndOtherFailures(t *testing.T) {
 		"not auth 404": func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
 	} {
 		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/start" {
+			if r.URL.Path == "/relay" {
 				bad(w, r)
 				return
 			}
@@ -306,8 +318,8 @@ func TestGuestSurvivesServerErrorsAndOtherFailures(t *testing.T) {
 
 func TestGuestStopsOnRefusalAndCaptcha(t *testing.T) {
 	for name, set := range map[string]func(*fakeCallService){
-		"rate limit": func(f *fakeCallService) { f.refuseAt = "/calltoken" },
-		"captcha":    func(f *fakeCallService) { f.captchaAt = "/login" },
+		"rate limit": func(f *fakeCallService) { f.refuseAt = "/ticket" },
+		"captcha":    func(f *fakeCallService) { f.captchaAt = "/offer" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCallService(t)
@@ -322,7 +334,7 @@ func TestGuestStopsOnRefusalAndCaptcha(t *testing.T) {
 				t.Fatalf("registered %d", f.registered)
 			}
 			last := f.order[len(f.order)-1]
-			if last != "/calltoken" && last != "/login" {
+			if last != "/ticket" && last != "/offer" {
 				t.Fatalf("went on after a refusal: %v", f.order)
 			}
 		})
@@ -355,7 +367,7 @@ func TestGuestSettingsAreChecked(t *testing.T) {
 		"no call":       func(c map[string]string) { delete(c, "call1") },
 		"no result":     func(c map[string]string) { c["call4"] = strings.Replace(c["call4"], "turn_urls", "other", 1) },
 		"unknown field": func(c map[string]string) { c["call1"] = strings.Replace(c["call1"], `"url"`, `"extra":1,"url"`, 1) },
-		"bad kind":      func(c map[string]string) { c["call1"] = strings.Replace(c["call1"], `"form"`, `"xml"`, 1) },
+		"bad kind":      func(c map[string]string) { c["call1"] = strings.Replace(c["call1"], `"json"`, `"xml"`, 1) },
 		"bad step":      func(c map[string]string) { c["call2"] = "not json" },
 		"no url":        func(c map[string]string) { c["call2"] = `{"kind":"json"}` },
 	} {
@@ -382,7 +394,7 @@ func TestGuestSettingsAreChecked(t *testing.T) {
 			t.Errorf("%s: class %v %v", name, c, err)
 		}
 		for _, path := range f.order {
-			if path != "/reg" {
+			if path != "/enrol" {
 				t.Errorf("%s: a request was sent to %s", name, path)
 			}
 		}
@@ -410,10 +422,10 @@ func TestGuestErrorsNeverHoldDetail(t *testing.T) {
 	f := newFakeCallService(t)
 	cfg := f.cfgNoTTL()
 	g, _, _ := testGuest(t, cfg, f, "")
-	f.refuseAt = "/login"
+	f.refuseAt = "/offer"
 	_, err := g.Fetch(context.Background())
 	host := strings.TrimPrefix(f.srv.URL, "https://")
-	for _, bad := range []string{host, "SENTINEL", "https://", "login", "turn_server"} {
+	for _, bad := range []string{host, "SENTINEL", "https://", "offer", "list"} {
 		if strings.Contains(err.Error(), bad) {
 			t.Fatalf("error %q holds %q", err, bad)
 		}

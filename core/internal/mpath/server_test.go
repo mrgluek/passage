@@ -175,7 +175,7 @@ func TestExitAnswersLostSessionWithReset(t *testing.T) {
 	c.Write([]byte("more"))
 	select {
 	case <-c.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Second): // well under the dead-path timeout: the reset is not held back by the replay window
 		t.Fatal("client was never told the exit lost its session")
 	}
 	if c.Err() != ErrReset {
@@ -284,5 +284,43 @@ func TestReplayedHelloCannotReopenClosedPath(t *testing.T) {
 	n.srv.mu.Unlock()
 	if ids > 4*3+1 {
 		t.Fatalf("%d path ids remembered", ids)
+	}
+}
+
+// Once a path id has been forgotten to keep the table small, an old hello of
+// it must not start a path from another address.
+func TestForgottenPathIDsCannotBeReplayed(t *testing.T) {
+	n := newTestNet(t, ServerConfig{MaxPathsPerSession: 3})
+	id := [16]byte{9}
+	base := time.Now().Unix() - 60
+	first := helloWith(n.key, id, [8]byte{3, 0}, base, 100000, 0)
+	a := newProbe("first")
+	n.srv.Input(first, a.addr, a.send)
+	s, _ := n.srv.Accept()
+	for i := 1; i < 40; i++ { // more ids than the table keeps, each dropped at once
+		q := newProbe("q" + string(rune('a'+i)))
+		n.srv.Input(helloWith(n.key, id, [8]byte{3, byte(i)}, base+int64(i), 100000, 0), q.addr, q.send)
+		for _, st := range s.Stats().Paths {
+			s.DropPath(st.ID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	n.srv.mu.Lock()
+	_, known := n.srv.sessions[id].ids[[8]byte{3, 0}]
+	n.srv.mu.Unlock()
+	if known {
+		t.Fatal("the oldest id was never forgotten; the test does not reach the case")
+	}
+	r := newProbe("replay")
+	n.srv.Input(first, r.addr, r.send)
+	if n.srv.Paths() != 0 {
+		t.Fatal("a replayed hello of a forgotten id opened a path")
+	}
+	// A new id still joins.
+	f := newProbe("fresh")
+	n.srv.Input(helloWith(n.key, id, [8]byte{4, 0}, time.Now().Unix()+1, 100000, 0), f.addr, f.send)
+	if n.srv.Paths() != 1 {
+		t.Fatalf("%d paths after a fresh hello", n.srv.Paths())
 	}
 }

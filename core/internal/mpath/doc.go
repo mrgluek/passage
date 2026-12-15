@@ -3,7 +3,7 @@
 //
 // A path is anything that moves whole packets: a relay allocation, a UDP
 // socket, a test double. The package knows nothing about how a path is
-// opened, authenticated or disguised; that is the job of whoever implements
+// opened or authenticated; that is the job of whoever implements
 // Path (and Config.Dial). The stream on top is meant to carry the existing
 // AEAD record layer unchanged: Conn is a net.Conn.
 //
@@ -19,7 +19,7 @@
 // Wire format. Every packet is
 //
 //	type(1) flags(1) session(16) pseq(4) seq(4) cum(4) wnd(4) echo(4)
-//	nsack(1) sack(nsack*8) [hello: pathid(8) unix(8)] payload tag(16)
+//	nsack(1) sack(nsack*8) [hello: pathid(8) unix(8) rate(4)] payload tag(16)
 //
 // type 3 is a hello (the first packets of a path, until the peer answers),
 // type 4 is everything else; type bytes 1 and 2 belong to turn-v1, so both
@@ -41,8 +41,7 @@ import (
 
 // Path is one packet pipe, for example one relay allocation. It is io-like:
 // Read returns exactly one packet per call and Write sends exactly one. A
-// connected UDP net.Conn satisfies it. Phase 1 (cloak, credentials, relay
-// allocation) wraps its allocation in a Path, doing any cloak wrapping inside
+// connected UDP net.Conn satisfies it. The caller wraps its allocation in a Path, doing any packet framing inside
 // Read and Write, and returns it from Config.Dial.
 //
 // Rules for implementations:
@@ -50,7 +49,7 @@ import (
 //     or silently drops, it never queues without bound.
 //   - Read must return an error once the path is unusable or closed.
 //   - Close must unblock a pending Read.
-//   - Packets are at most Config.MaxPacket bytes.
+//   - Packets are at most maxPacketBytes.
 //
 // The package paces each path itself (Config.Rate), so a Path needs no pacer.
 type Path interface {
@@ -60,8 +59,7 @@ type Path interface {
 }
 
 // Rater is an optional interface of a Path: the pacing rate, in bytes per
-// second, that the provider of this path allows (200000 for the shared call
-// service relays, about 1.9 MB/s for an own coturn allocation).
+// second, that the provider of this path allows.
 type Rater interface{ Rate() int }
 
 var (
@@ -126,11 +124,11 @@ const (
 	defaultRate  = 200000
 	// maxPayload bounds the data bytes of one packet. Worst case on a relay
 	// over IPv6, in bytes: payload 1040 + fixed header 39 + 8 sack ranges 64
-	// + hello fields 20 + tag 16 = 1179 per mpath packet. The RTP-shaped cloak
+	// + hello fields 20 + tag 16 = 1179 per mpath packet. The packet frame
 	// adds 22, ChannelData framing 4, IPv6 and UDP headers 48: 1253 on the
 	// wire, under the 1280 IPv6 minimum MTU. A Send indication (about 36 bytes
-	// instead of 4) fits too once the hello fields are gone. Keep any cloak
-	// at 24 bytes or less.
+	// instead of 4) fits too once the hello fields are gone. Keep any frame
+	// overhead at 24 bytes or less.
 	maxPayload = 1040
 	// maxPacketBytes is the largest mpath packet a Path may carry (1300).
 	maxPacketBytes = 1300

@@ -53,7 +53,7 @@ func (c *Conn) manage() {
 		case <-tick.C:
 		}
 		c.mu.Lock()
-		if c.err != nil {
+		if c.err != nil || c.closing {
 			c.mu.Unlock()
 			return
 		}
@@ -70,7 +70,7 @@ func (c *Conn) manage() {
 		penalty := time.Duration(0)
 		if c.unconfDeaths > 0 {
 			// Paths that die without ever being answered: the exit may have
-			// lost the session. Slow down instead of burning allocations.
+			// lost the session. Slow down redialing instead of replacing paths in a tight loop.
 			penalty = min(time.Second<<min(c.unconfDeaths-1, 5), 30*time.Second)
 		}
 		c.mu.Unlock()

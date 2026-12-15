@@ -18,18 +18,18 @@ import (
 )
 
 // turn-v2 carries the same sealed record stream as turn-v1 over relay
-// allocations, with providers for the credentials, a cloak that gives each
-// packet the shape the relay lets through, and the multipath transport
-// (internal/mpath) that spreads the stream over the allocations and paces each
-// one under the rate its relay shapes at. A path is one allocation.
+// allocations, with providers for the credentials, a cloak that frames each
+// packet, and the multipath transport (internal/mpath) that spreads the
+// stream over the allocations and paces each one at its provider's rate. A
+// path is one allocation.
 // A route has one or more providers; their paths are mixed in one session,
 // whose sequence space is shared by all of them, so a provider only changes
 // which allocation a packet leaves on and how fast that allocation may go.
 //
 // Allocations belong to the route, not to a session: an idle session hands its
 // healthy allocations back to a small pool of the provider they came from and
-// the next session takes them, so sessions that come and go do not walk the
-// relay's per-address allocation limit up. A provider holds at most its path
+// the next session takes them, so sessions that come and go reuse allocations
+// instead of opening new ones. A provider holds at most its path
 // count plus one allocations at any time, pooled, in use or being opened.
 
 const (
@@ -37,7 +37,7 @@ const (
 	turnV2MaxData       = 1300 // largest ChannelData payload: an ARQ packet plus the cloak
 	relayCooldown       = 30 * time.Second
 	pathDrain           = time.Second // an old path stays this long after its replacement is up
-	pathOpenSpacing     = 250 * time.Millisecond
+
 	// How often a path's allocation is refreshed and the credentials' age is checked.
 	turnV2RefreshEvery = 4 * time.Minute
 	turnV2AgeEvery     = time.Minute
@@ -53,7 +53,8 @@ const (
 	turnV2PoolMaxAge  = 4 * time.Minute  // permissions last 300 s, so a path not refreshed for this long is released
 	turnV2PoolFresh   = time.Minute      // an idle path older than this is refreshed before it is handed out
 	turnV2HeardWithin = 10 * time.Second // a path is pooled only if the exit answered on it this recently
-	turnV2OpenWait    = 20 * time.Second // one allocation attempt, credentials included
+	turnV2OpenWait    = 20 * time.Second // one relay allocation attempt
+	turnV2CredWait    = 45 * time.Second // credentials: a cold paced flow alone takes about 20 s
 	// Streams per session: the multipath session carries many.
 	turnV2Streams = 64
 )
@@ -80,16 +81,17 @@ type turnV2Events struct {
 // turnV2Entry is one provider of a route: its credentials, how many paths it
 // carries and how fast each may go.
 type turnV2Entry struct {
-	idx       int
-	kind      string
-	creds     *credManager
-	rateKB    int
-	want      int
-	dialIP    string
-	sni       string
-	live      atomic.Int64 // its paths up now, over all sessions
-	allocs    atomic.Int64 // allocations held (in use or idle), being opened or released
-	authFails atomic.Int64 // allocation attempts in a row the relay rejected
+	idx        int
+	kind       string
+	creds      *credManager
+	rateKB     int
+	want       int
+	dialIP     string
+	sni        string
+	publicOnly bool         // dial public relay addresses only
+	live       atomic.Int64 // its paths up now, over all sessions
+	allocs     atomic.Int64 // allocations held (in use or idle), being opened or released
+	authFails  atomic.Int64 // allocation attempts in a row the relay rejected
 
 	mu       sync.Mutex
 	next     int
@@ -149,7 +151,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		}
 		cm := newCredManager(provider, opt.Log)
 		cm.label = label
-		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, cooldown: map[string]time.Time{}})
+		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, publicOnly: publicOnly(provider), cooldown: map[string]time.Time{}})
 	}
 	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
 	if err != nil {
@@ -157,6 +159,9 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 	}
 	c.params.Key = wssKey(p.Key, nil, "turn-v2")
 	c.turnV2 = v
+	for _, e := range v.entries {
+		e.creds.base = c.life
+	}
 	return c, nil
 }
 
@@ -193,8 +198,8 @@ type turnPath struct {
 }
 
 // release gives the allocation back to the relay (a refresh with lifetime 0,
-// best effort) before the socket goes, so allocations are not left behind for
-// the relay's 10 per address. It is idempotent.
+// best effort) before the socket goes, so allocations are not left behind on
+// the relay. It is idempotent.
 func (p *turnPath) release() {
 	p.once.Do(func() {
 		go func() {
@@ -265,8 +270,7 @@ func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error
 		return p, nil
 	}
 	// A client never holds more allocations of a provider than it plans for
-	// plus one to replace a path with: sessions come and go, the relay keeps
-	// 10 per address.
+	// plus one to replace a path with: sessions come and go.
 	if e.allocs.Add(1) > int64(e.want+1) {
 		e.allocs.Add(-1)
 		return nil, errRelayBusy
@@ -281,11 +285,15 @@ func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error
 func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
 	var last error = errRelayUnreachable
 	for attempt := 0; attempt < 2; attempt++ {
-		creds, gen, err := e.creds.Get(ctx)
+		cctx, cancel := context.WithTimeout(ctx, e.creds.credWait())
+		creds, gen, err := e.creds.Get(cctx)
+		cancel()
 		if err != nil {
 			return nil, err
 		}
-		w, err := v.allocate(ctx, e, creds)
+		actx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
+		w, err := v.allocate(actx, e, creds)
+		cancel()
 		if errors.Is(err, errTURNAuth) {
 			e.creds.Invalidate(gen)
 			e.authFails.Add(1)
@@ -326,7 +334,7 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	}
 	var last error
 	for _, relay := range order {
-		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData})
+		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData, PublicOnly: e.publicOnly})
 		if err == nil {
 			return w, nil
 		}
@@ -356,10 +364,11 @@ func (v *turnV2) takeIdle(ctx context.Context, e *turnV2Entry) *turnPath {
 		e.idle = e.idle[:len(e.idle)-1]
 		e.mu.Unlock()
 		now := time.Now()
-		if !p.healthy(now) {
-			p.release()
+		if !p.healthy(now) || p.gen < e.creds.Gen() {
+			p.release() // dead, or from before the last credential rotation
 			continue
 		}
+		drainData(p.wire.data) // what arrived while idle must not starve the refresh
 		if now.Sub(time.Unix(0, p.refreshed.Load())) > turnV2PoolFresh {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := p.refresh(rctx)
@@ -369,15 +378,18 @@ func (v *turnV2) takeIdle(ctx context.Context, e *turnV2Entry) *turnPath {
 				continue
 			}
 		}
-	drain:
-		for { // what arrived while it was idle belongs to an ended session
-			select {
-			case <-p.wire.data:
-			default:
-				break drain
-			}
-		}
+		drainData(p.wire.data) // what arrived while it was idle belongs to an ended session
 		return p
+	}
+}
+
+func drainData(ch chan []byte) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
 	}
 }
 
@@ -654,9 +666,7 @@ func (s *turnV2Session) dial(ctx context.Context) (mpath.Path, error) {
 			break
 		}
 		e := c[0]
-		octx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
-		p, err := s.v.openPath(octx, e)
-		cancel()
+		p, err := s.v.openPath(ctx, e)
 		if err != nil {
 			skip[e] = true
 			if firstErr == nil || errors.Is(firstErr, errRelayBusy) {
@@ -695,7 +705,6 @@ func (s *turnV2Session) lease(p *turnPath) *turnLease {
 	s.mu.Lock()
 	s.leases[l] = struct{}{}
 	s.counts[p.e.idx]++
-	s.everUp = true
 	if s.empty { // the exit keeps the session through its grace window and takes this path into it
 		s.empty = false
 		s.v.events.rejoins.Add(1)
@@ -734,9 +743,7 @@ func (s *turnV2Session) replace(old *turnLease, broken bool) {
 	if !old.retiring.CompareAndSwap(false, true) {
 		return
 	}
-	octx, cancel := context.WithTimeout(s.ctx, turnV2OpenWait)
-	defer cancel()
-	p, err := s.v.openPath(octx, old.p.e)
+	p, err := s.v.openPath(s.ctx, old.p.e)
 	if err != nil {
 		if broken {
 			s.drop(old, true)
@@ -753,12 +760,49 @@ func (s *turnV2Session) replace(old *turnLease, broken bool) {
 		s.drop(nl, false)
 		return
 	}
-	c.AddPath(nl, 0)
-	select { // the old path stays a moment so the new one is confirmed first
-	case <-time.After(pathDrain):
-	case <-s.ctx.Done():
+	id, err := c.AddPath(nl, 0)
+	if err != nil {
+		s.drop(nl, false)
+		old.retiring.Store(false)
+		return
+	}
+	// The old path stays until the exit has answered the new one. A new path
+	// that is not confirmed in time is given up and a working old one stays.
+	confirmed := s.confirmed(c, id, pathConfirmWait)
+	if !confirmed && !broken {
+		s.drop(nl, true)
+		old.retiring.Store(false)
+		return
+	}
+	if confirmed {
+		select {
+		case <-time.After(pathDrain):
+		case <-s.ctx.Done():
+		}
 	}
 	s.drop(old, true)
+}
+
+// confirmed waits until path id of c has been answered by the exit.
+func (s *turnV2Session) confirmed(c *mpath.Conn, id int, wait time.Duration) bool {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		for _, ps := range c.Stats().Paths {
+			if ps.ID == id && ps.Confirmed {
+				return true
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			return false
+		case <-s.ctx.Done():
+			return false
+		}
+	}
 }
 
 // maintain refreshes the allocations, and replaces those opened with
@@ -826,6 +870,9 @@ func (s *turnV2Session) maintain() {
 func (s *turnV2Session) watch() {
 	<-s.conn.Done()
 	st := s.conn.Stats()
+	// Out of cur first: the totals below take over this session's counts, and
+	// a status read must not add them twice or report its stale RTT.
+	s.v.cur.CompareAndSwap(s, nil)
 	s.v.events.sent.Add(st.Sent)
 	s.v.events.resent.Add(st.Resent)
 	switch err := s.conn.Err(); {
@@ -913,16 +960,18 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 	case <-s.ready:
 		return s, nil
 	case <-s.done:
+		conn.Abort()
 		return nil, errors.New("TURN session refused")
 	case <-ctx.Done():
 		s.fail(ctx.Err())
+		conn.Abort() // no FIN linger: it would keep dialing and hold allocation slots
 		return nil, ctx.Err()
 	}
 }
 
 // TURNProviderStats is one provider of a turn-v2 route.
 type TURNProviderStats struct {
-	Kind     string `json:"kind"` // static, secret or service-guest
+	Kind     string `json:"kind"` // static, secret, service-guest or external-services
 	Up       int    `json:"up"`
 	Total    int    `json:"total"`
 	RateKB   int    `json:"rate_kb"`
@@ -985,7 +1034,7 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	rate := v.rate
 	v.mu.Unlock()
 	s := &TURNPathStats{KBps: int(rate + 0.5), Providers: []TURNProviderStats{}}
-	cur := v.cur.Load() // the newest session: paths of older ones still closing do not count
+	cur := v.cur.Load() // the newest live session: its packet counts and RTTs; paths (up, total) sum every live session
 	var oldest time.Duration
 	haveAny := false
 	var outcomes []string
@@ -1036,3 +1085,12 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	s.Line = fmt.Sprintf("relay route %s: %d/%d paths, %d KB/s, %.1f%% resent, credentials %s, %s %s", id, s.Up, s.Total, s.KBps, s.ResentPct, s.Creds, word, s.Provider)
 	return s
 }
+
+func publicOnly(p Provider) bool {
+	f, ok := p.(relayFilter)
+	return ok && f.PublicRelaysOnly()
+}
+
+// pathConfirmWait is how long the exit has to answer a new path before it is
+// given up (a variable for tests).
+var pathConfirmWait = 3 * time.Second

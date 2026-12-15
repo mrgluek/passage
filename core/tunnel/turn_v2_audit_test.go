@@ -11,9 +11,8 @@ import (
 	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
-// Sessions come and go (30 s idle, rotation); the relay keeps 10 allocations
-// per address for 10 minutes unless they are given back, so an ending session
-// hands its working allocations to the next one instead of opening more.
+// Sessions come and go (30 s idle, rotation); an ending session hands its
+// working allocations to the next one instead of opening more.
 func TestTURNV2AllocationsAreBoundedAndReusedAcrossSessions(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 4}}})
 	v := env.client.turnV2
@@ -212,16 +211,36 @@ func TestTURNV2RejectedCredentialsSlowTheRetries(t *testing.T) {
 	}
 }
 
-func TestTURNV2StatusCountsTheNewestSessionOnly(t *testing.T) {
+// Paths (up, total) sum every live session; packet counts and RTTs come from
+// the newest live session, and an ended session is counted once, in the totals.
+func TestTURNV2StatusAfterASessionEnds(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 2}}})
 	v := env.client.turnV2
 	env.dial(t)
 	env.busy(t) // more paths are opened while the stream has a backlog
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 2 })
-	v.cur.Load().conn.Close()
+	ended := v.cur.Load().conn
+	ended.Close()
 	waitUntil(t, 5*time.Second, func() bool { return v.snapshot("r", time.Now()).Up == 0 })
 	if s := v.snapshot("r", time.Now()); s.Total != 2 {
 		t.Fatalf("%+v", s)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return v.cur.Load() == nil })
+	if s := v.snapshot("r", time.Now()); len(s.RTTms) != 0 {
+		t.Fatalf("round-trip times of an ended session still reported: %v", s.RTTms)
+	}
+	sent, resent := v.events.sent.Load(), v.events.resent.Load()
+	// The ended session is in the totals once: what the route counts is what
+	// the session itself counted, not that and again the live figure.
+	if st := ended.Stats(); sent != st.Sent || resent != st.Resent || sent == 0 {
+		t.Fatalf("route totals %d/%d, the session counted %d/%d", sent, resent, st.Sent, st.Resent)
+	}
+	want := 0.0
+	if sent > 0 {
+		want = float64(int(float64(resent)*1000/float64(sent)+0.5)) / 10
+	}
+	if s := v.snapshot("r", time.Now()); s.ResentPct != want {
+		t.Fatalf("resent %.1f%%, want %.1f%% from the totals alone (counted twice?)", s.ResentPct, want)
 	}
 }
 

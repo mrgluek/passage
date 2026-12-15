@@ -133,6 +133,7 @@ type turnWire struct {
 	stream                           bool
 	mu                               sync.Mutex
 	pendingMu                        sync.Mutex
+	nonceMu                          sync.Mutex // guards nonce
 	pending                          map[string]chan []byte
 	data                             chan []byte
 	done                             chan struct{}
@@ -201,10 +202,13 @@ func (w *turnWire) readLoop() {
 		if len(b) >= 4 && binary.BigEndian.Uint16(b) == 0x4000 {
 			n := int(binary.BigEndian.Uint16(b[2:]))
 			if n <= len(b)-4 && n <= cmp.Or(w.maxData, 1200) {
+				// A full queue drops the packet: the reader may be idle (a
+				// pooled allocation), and control replies must keep flowing.
 				select {
 				case w.data <- bytes.Clone(b[4 : 4+n]):
 				case <-w.done:
 					return
+				default:
 				}
 			}
 			continue
@@ -230,7 +234,10 @@ func (w *turnWire) request(ctx context.Context, kind uint16, attrs []turnAttr, a
 		a := slices.Clone(attrs)
 		var key []byte
 		if auth {
-			a = append(a, turnAttr{6, []byte(w.username)}, turnAttr{0x14, []byte(w.realm)}, turnAttr{0x15, []byte(w.nonce)})
+			w.nonceMu.Lock()
+			nonce := w.nonce
+			w.nonceMu.Unlock()
+			a = append(a, turnAttr{6, []byte(w.username)}, turnAttr{0x14, []byte(w.realm)}, turnAttr{0x15, []byte(nonce)})
 			key = w.key
 		}
 		b := turnMessage(kind, id, a, key)
@@ -273,7 +280,9 @@ func (w *turnWire) request(ctx context.Context, kind uint16, attrs []turnAttr, a
 		}
 		code := at[9]
 		if auth && len(code) >= 4 && code[2] == 4 && code[3] == 38 && len(at[0x15]) > 0 {
+			w.nonceMu.Lock()
 			w.nonce = string(at[0x15])
+			w.nonceMu.Unlock()
 			continue
 		}
 		if !auth {
@@ -294,6 +303,7 @@ var errTURNAuth = errors.New("TURN credentials rejected")
 type turnTarget struct {
 	Relay, Exit, Username, Credential, Secret, DialIP, SNI string
 	MaxData                                                int
+	PublicOnly                                             bool // refuse non-public addresses when dialing
 }
 
 func openTURN(ctx context.Context, p links.TURNParams) (*turnWire, error) {
@@ -315,7 +325,11 @@ func openTURNTarget(ctx context.Context, p turnTarget) (*turnWire, error) {
 	if u.Scheme == "turns" || u.Query().Get("transport") == "tcp" {
 		network = "tcp"
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(cmp.Or(p.DialIP, u.Hostname()), port))
+	dialer := &net.Dialer{}
+	if p.PublicOnly {
+		dialer.Control = publicOnlyControl
+	}
+	conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(cmp.Or(p.DialIP, u.Hostname()), port))
 	if err != nil {
 		return nil, err
 	}

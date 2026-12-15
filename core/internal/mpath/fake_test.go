@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// shaper models one direction of a relay allocation: a fixed delay, random
-// loss and a rate limit that drops what exceeds it (the measured behaviour).
+// shaper models one direction of a path: a fixed delay, random loss and a
+// rate limit that drops what exceeds it.
 type shaper struct {
 	rate  float64 // bytes/s, 0 = none
 	burst float64
@@ -150,7 +150,7 @@ type testNet struct {
 	t      *testing.T
 	srv    *Server
 	key    []byte
-	rate   float64 // shaper rate of every path (relay cap)
+	rate   float64 // rate limit of every path
 	loss   float64
 	delay  time.Duration
 	outage atomic.Bool

@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -75,7 +76,7 @@ func TestThroughputFourPaths(t *testing.T) {
 	for _, p := range n.live() {
 		drops += p.sh.drops.Load()
 	}
-	t.Logf("steady %.0f KB/s, %d paths, sent %d resent %d (%.3f%%), shaper drops %d", rate/1000, len(st.Paths), st.Sent, st.Resent, ratio*100, drops)
+	t.Logf("steady %.0f KB/s, %d paths, sent %d resent %d (%.3f%%), limiter drops %d", rate/1000, len(st.Paths), st.Sent, st.Resent, ratio*100, drops)
 	if rate < 600000 {
 		t.Errorf("steady rate %.0f KB/s, want >= 600", rate/1000)
 	}
@@ -580,5 +581,53 @@ func TestPathAddDropAtRuntime(t *testing.T) {
 	<-done
 	if !bytes.Equal(got[2:], data) {
 		t.Fatal("mismatch")
+	}
+}
+
+// A reader that stops until the read buffer is full and then drains it must
+// not leave the sender waiting for the next keep-alive.
+func TestReaderMakingRoomAcksAtOnce(t *testing.T) {
+	n := newTestNet(t, ServerConfig{SessionRate: 100 << 20})
+	n.rate = 0
+	cfg := n.cfg(1)
+	cfg.Rate = 20 << 20
+	cfg.Chunk = 1024
+	cfg.RecvWindow, cfg.SendWindow = 64, 64
+	cfg.ReadBuf = 16 << 10
+	cfg.KeepAlive = 4 * time.Second
+	c, s := n.client(cfg)
+	readN(t, s, 2, 5*time.Second)
+	const total = 512 << 10
+	sent := sendAll(c, pattern(total, 3))
+	time.Sleep(500 * time.Millisecond) // the receiver's buffer and window fill up
+	start := time.Now()
+	readN(t, s, total, 10*time.Second)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("draining took %v: the sender waited for a keep-alive", took)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A closing session stops dialing new paths, even while its linger runs.
+func TestClosingSessionDialsNoMorePaths(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	var dials atomic.Int64
+	cfg := n.cfg(2)
+	cfg.Dial = func() (Path, error) { dials.Add(1); return n.dial() }
+	c, s := n.client(cfg)
+	readN(t, s, 2, 5*time.Second)
+	n.outage.Store(true) // the peer never answers the FIN: the linger runs its 10 s
+	c.Close()
+	time.Sleep(300 * time.Millisecond)
+	for _, e := range n.live() {
+		e.Close() // every path is lost: an open session would dial again
+	}
+	time.Sleep(300 * time.Millisecond)
+	before := dials.Load()
+	time.Sleep(2 * time.Second)
+	if after := dials.Load(); after != before {
+		t.Fatalf("%d paths dialed while closing", after-before)
 	}
 }

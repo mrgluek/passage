@@ -11,7 +11,7 @@ import (
 // ServerConfig configures the exit side.
 type ServerConfig struct {
 	Config
-	// MaxSessions, MaxPathsPerSession, MaxPaths: defaults 128, 24, 512.
+	// MaxSessions, MaxPathsPerSession, MaxPaths: defaults 128, 48, 512.
 	MaxSessions, MaxPathsPerSession, MaxPaths int
 	// SessionRate caps one session's egress and ingress in bytes per second (default 4 MB/s).
 	SessionRate int
@@ -47,7 +47,13 @@ type srvSession struct {
 	conn  *Conn
 	paths map[string]*path
 	ids   map[[8]byte]string
+	idAt  map[[8]byte]int64 // hello time of each remembered id
+	floor int64             // hellos at or before this time belong to forgotten ids
 }
+
+// defaultMaxPathsPerSession leaves room for a full route and the paths of a
+// rotation that the exit has not yet forgotten.
+const defaultMaxPathsPerSession = 48
 
 func NewServer(cfg ServerConfig) (*Server, error) {
 	if len(cfg.Key) != 32 {
@@ -57,7 +63,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.MaxSessions = 128
 	}
 	if cfg.MaxPathsPerSession <= 0 {
-		cfg.MaxPathsPerSession = 24
+		cfg.MaxPathsPerSession = defaultMaxPathsPerSession
 	}
 	if cfg.MaxPaths <= 0 {
 		cfg.MaxPaths = 512
@@ -198,7 +204,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		c.global = s.global
 		c.capPacer = &pacer{rate: float64(s.cfg.SessionRate)}
 		c.ingress = &dropper{rate: float64(s.cfg.SessionRate), burst: float64(s.cfg.SessionRate) / 4}
-		e = &srvSession{conn: c, paths: map[string]*path{}, ids: map[[8]byte]string{}}
+		e = &srvSession{conn: c, paths: map[string]*path{}, ids: map[[8]byte]string{}, idAt: map[[8]byte]int64{}}
 		c.onClose = func() { s.drop(id, e) }
 		select {
 		case s.accept <- c:
@@ -222,10 +228,16 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 		s.mu.Unlock()
 		return
 	}
+	if pk.unix <= e.floor {
+		s.mu.Unlock()
+		return // an old hello of an id that was forgotten: never a new path
+	}
 	if len(e.ids) >= 4*s.cfg.MaxPathsPerSession {
 		for id, k := range e.ids {
 			if e.paths[k] == nil {
+				e.floor = max(e.floor, e.idAt[id])
 				delete(e.ids, id)
+				delete(e.idAt, id)
 			}
 			if len(e.ids) < 2*s.cfg.MaxPathsPerSession {
 				break
@@ -241,6 +253,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 	p := &path{sendFn: send, addr: a, pathID: pk.pathID, confirmed: true, lastRecv: now}
 	e.paths[key] = p
 	e.ids[pk.pathID] = key
+	e.idAt[pk.pathID] = pk.unix
 	s.total++
 	p.closeFn = func() {
 		s.mu.Lock()
@@ -306,3 +319,7 @@ func (s *Server) drop(id [16]byte, e *srvSession) {
 	e.paths = map[string]*path{}
 	s.mu.Unlock()
 }
+
+// ServerDefaultMaxPathsPerSession is the default cap of paths one session may
+// hold on a server (for tests of callers that size routes against it).
+func ServerDefaultMaxPathsPerSession() int { return defaultMaxPathsPerSession }

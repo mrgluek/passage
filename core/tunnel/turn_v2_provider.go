@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +41,19 @@ type Provider interface {
 	Fetch(ctx context.Context) (Credentials, error)
 }
 
+// invalidator is implemented by providers that cache: the relay rejected what
+// they handed out, so the next Fetch must not serve it again.
+type invalidator interface{ Invalidate() }
+
+// credWaiter is implemented by providers whose first fetch takes long; the
+// wait for credentials follows it.
+type credWaiter interface{ CredWait() time.Duration }
+
+// relayFilter is implemented by providers whose relay addresses come from a
+// third party: the allocation must dial public addresses only, checked when
+// the connection is made.
+type relayFilter interface{ PublicRelaysOnly() bool }
+
 // fixedProvider is implemented by providers whose credentials never expire.
 type fixedProvider interface{ Fixed() bool }
 
@@ -49,7 +63,7 @@ type providerClass int
 const (
 	classNetwork  providerClass = iota // no usable answer: timeout, refused connection, bad TLS
 	classRejected                      // the service answered and said no or sent nothing usable
-	classRefused                       // captcha, rate limit or block: stop for a while
+	classRefused                       // a refusal such as a rate limit: stop for a while
 	classPaced                         // our own pacing declined to ask
 	classConfig                        // the route's provider settings cannot work
 	classGuest                         // the service does not know the stored guest
@@ -125,7 +139,8 @@ type credManager struct {
 	p     Provider
 	now   func() time.Time
 	log   func(string)
-	label string // prefix of status lines: "relay provider", or with a number when a route has several
+	label string          // prefix of status lines: "relay provider", or with a number when a route has several
+	base  context.Context // fetches stop with it (the route's life); nil means they run to their timeout
 
 	mu       sync.Mutex
 	cur      *Credentials
@@ -146,6 +161,14 @@ type credFlight struct {
 	err  error
 }
 
+// wait is how long a caller may wait for credentials.
+func (m *credManager) credWait() time.Duration {
+	if w, ok := m.p.(credWaiter); ok {
+		return max(turnV2CredWait, w.CredWait())
+	}
+	return turnV2CredWait
+}
+
 func newCredManager(p Provider, log func(string)) *credManager {
 	return &credManager{p: p, now: time.Now, log: log, outcome: "none", label: "relay provider"}
 }
@@ -163,10 +186,27 @@ func (m *credManager) due(now time.Time) bool {
 	if f, ok := m.p.(fixedProvider); ok && f.Fixed() {
 		return false
 	}
-	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires.Add(-credExpiryMargin)) && now.Sub(m.attempt) >= time.Minute {
+	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires.Add(-m.margin())) && now.Sub(m.attempt) >= time.Minute {
 		return true // a short lifetime from the provider beats the fixed age
 	}
 	return now.Sub(m.fetched) >= credRefetchAge && now.Sub(m.attempt) >= credRefetchSpace
+}
+
+// margin is how long before expiry new credentials are wanted: the fixed
+// margin, or a third of the lifetime when that is shorter, so a short lifetime
+// is not spent before the first attempt.
+func (m *credManager) margin() time.Duration {
+	if life := m.cur.Expires.Sub(m.fetched); life > 0 {
+		return min(credExpiryMargin, life/3)
+	}
+	return credExpiryMargin
+}
+
+// Gen is the generation of the current credentials.
+func (m *credManager) Gen() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gen
 }
 
 // Get returns usable credentials: the cached ones while they are fresh, a new
@@ -233,7 +273,11 @@ func (m *credManager) wait(ctx context.Context, f *credFlight) (Credentials, int
 func (m *credManager) fetch(f *credFlight) {
 	// The fetch outlives the caller that started it: others may be waiting, and
 	// the provider's pacing makes a cancelled half-flow worse than a finished one.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	parent := m.base
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	c, err := m.p.Fetch(ctx)
 	m.mu.Lock()
@@ -243,10 +287,15 @@ func (m *credManager) fetch(f *credFlight) {
 	}
 	if err == nil {
 		cc := c
-		m.gen++
+		// A provider that hands back what it had (a cached answer) changes
+		// nothing for the paths: no new generation, no rotation.
+		same := m.cur != nil && m.cur.Username == c.Username && m.cur.Credential == c.Credential && slices.Equal(m.cur.Relays, c.Relays)
+		if !same {
+			m.gen++
+		}
 		m.cur, m.fetched, m.stale = &cc, now, false
 		m.outcome, m.failures, m.until, m.lastErr = "ok", 0, time.Time{}, nil
-		if m.gen > 1 {
+		if m.gen > 1 && !same {
 			m.say("credentials refreshed")
 		}
 	} else {
@@ -282,6 +331,9 @@ func (m *credManager) Invalidate(gen int) {
 	m.mu.Lock()
 	if gen == m.gen {
 		m.stale = true
+		if i, ok := m.p.(invalidator); ok {
+			i.Invalidate()
+		}
 	}
 	m.mu.Unlock()
 }
@@ -314,16 +366,18 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 		return &secretProvider{relays: e.Relays, secret: cfg["secret"]}, nil
 	case "service-guest":
 		return newGuestProvider(cfg, opt)
+	case "external-services":
+		return newExtProvider(cfg, opt.Dir)
 	}
 	return nil, errors.New("unknown relay provider")
 }
 
 // needsTrustedAuthor reports a turn-v2 route that only the trusted author's
 // signed subscription may install: any entry of a kind other than the plain
-// static and secret ones (a provider script, or a kind this version does not
-// know), and a route this version cannot read. It is an allow list: a build
-// that predates a kind must not store it from an unsigned link, because a
-// later build would run it.
+// static and secret ones (a provider script, a site to contact, or a kind
+// this version does not know), and a route this version cannot read. It is
+// an allow list: a build that predates a kind must not store it from an
+// unsigned link, because a later build would run it.
 func needsTrustedAuthor(r links.Route) bool {
 	if r.Type != "turn" || r.Wire != "turn-v2" {
 		return false
