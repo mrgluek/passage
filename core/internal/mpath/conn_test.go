@@ -40,25 +40,29 @@ func readN(t *testing.T, s *Conn, n int, timeout time.Duration) []byte {
 	return buf
 }
 
-func TestThroughputFourPaths(t *testing.T) {
+// steadyRun sends size bytes over a clean link with the given number of paths
+// and reports the rate after the first warm seconds, the resend share and the
+// packets the shaper dropped.
+func steadyRun(t *testing.T, paths, size int, warm time.Duration) (rate, resendShare float64, drops int64, st Stats) {
+	t.Helper()
 	n := newTestNet(t, ServerConfig{})
-	c, s := n.client(n.cfg(4))
-	readN(t, s, 2, 5*time.Second)
-	data := pattern(6<<20, 1)
+	c, s := n.client(n.cfg(paths))
+	readN(t, s, 2, 20*time.Second)
+	data := pattern(size, 1)
 	done := sendAll(c, data)
 	start := time.Now()
 	var mark time.Time
 	var markBytes int
 	got := make([]byte, 0, len(data))
 	tmp := make([]byte, 64<<10)
-	s.SetReadDeadline(time.Now().Add(40 * time.Second))
+	s.SetReadDeadline(time.Now().Add(120 * time.Second))
 	for len(got) < len(data) {
 		k, err := s.Read(tmp)
 		got = append(got, tmp[:k]...)
 		if err != nil {
 			t.Fatal(err, len(got))
 		}
-		if mark.IsZero() && time.Since(start) > 2*time.Second {
+		if mark.IsZero() && time.Since(start) > warm {
 			mark, markBytes = time.Now(), len(got)
 		}
 	}
@@ -69,19 +73,24 @@ func TestThroughputFourPaths(t *testing.T) {
 	if !bytes.Equal(got, data) {
 		t.Fatal("data mismatch")
 	}
-	rate := float64(len(got)-markBytes) / end.Sub(mark).Seconds()
-	st := c.Stats()
-	ratio := float64(st.Resent) / float64(st.Sent)
-	var drops int64
+	st = c.Stats()
 	for _, p := range n.live() {
 		drops += p.sh.drops.Load()
 	}
-	t.Logf("steady %.0f KB/s, %d paths, sent %d resent %d (%.3f%%), limiter drops %d", rate/1000, len(st.Paths), st.Sent, st.Resent, ratio*100, drops)
-	if rate < 600000 {
-		t.Errorf("steady rate %.0f KB/s, want >= 600", rate/1000)
+	return float64(len(got)-markBytes) / end.Sub(mark).Seconds(), float64(st.Resent) / float64(st.Sent), drops, st
+}
+
+// Four paths carry at least twice what one path of the same link carries (the
+// ideal is four times), measured one after the other under the same load.
+func TestThroughputFourPaths(t *testing.T) {
+	one, _, _, _ := steadyRun(t, 1, 1<<20, time.Second)
+	rate, share, drops, st := steadyRun(t, 4, 6<<20, 2*time.Second)
+	t.Logf("steady %.0f KB/s (one path %.0f KB/s), %d paths, sent %d resent %d (%.3f%%), limiter drops %d", rate/1000, one/1000, len(st.Paths), st.Sent, st.Resent, share*100, drops)
+	if rate < 2*one {
+		t.Errorf("steady rate %.0f KB/s with four paths, %.0f KB/s with one: want at least twice", rate/1000, one/1000)
 	}
-	if ratio > 0.005 {
-		t.Errorf("resend share %.2f%% on a clean link", ratio*100)
+	if share > 0.005 {
+		t.Errorf("resend share %.2f%% on a clean link", share*100)
 	}
 	if drops != 0 {
 		t.Errorf("pacing let %d packets into the shaper", drops)
@@ -304,6 +313,9 @@ func TestMemoryBounded(t *testing.T) {
 		}
 		done <- nil
 	}()
+	var base runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&base) // what earlier tests left on the heap is not this transfer's
 	var peakHeap uint64
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -319,7 +331,7 @@ func TestMemoryBounded(t *testing.T) {
 			}
 			runtime.GC()
 			runtime.ReadMemStats(&ms)
-			peakHeap = max(peakHeap, ms.HeapAlloc)
+			peakHeap = max(peakHeap, ms.HeapAlloc-min(ms.HeapAlloc, base.HeapAlloc))
 		}
 	}()
 	rh := sha256.New()

@@ -264,17 +264,62 @@ func TestStatsReportTarget(t *testing.T) {
 }
 
 // A shrink step waits for the path it asked to drain: the target does not
-// fall twice for one path.
+// fall twice for one path. An unanswered path blocks the drain, so the step
+// stays open while the target is watched.
 func TestShrinkTargetFollowsDrainedPaths(t *testing.T) {
 	n := newTestNet(t, ServerConfig{})
 	cfg := shrinkCfg(n)
 	c, s := n.client(cfg)
 	readN(t, s, 2, 5*time.Second)
 	growTo4(t, c, s)
-	waitPaths(c, func(k int) bool { return k == 1 }, 15*time.Second)
-	time.Sleep(time.Second)
-	if got, k := c.Stats().Target, len(c.Stats().Paths); got != k {
-		t.Fatalf("target %d with %d paths", got, k)
+	a, b := newFakePair(n.rate, 0, n.delay)
+	a.holed.Store(true) // never answered
+	t.Cleanup(func() { a.Close(); b.Close() })
+	id, err := c.AddPath(a, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := func() bool {
+		for _, p := range c.Stats().Paths {
+			if p.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	// The first step lowers the target by one; it then waits for the drain.
+	deadline := time.Now().Add(10 * time.Second)
+	for c.Stats().Target >= 4 {
+		if time.Now().After(deadline) || !present() {
+			t.Fatal("the shrink did not start while the unanswered path was held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Several steps long, well inside the unanswered path's lifetime.
+	hold := time.Now().Add(4 * cfg.ShrinkStep)
+	for time.Now().Before(hold) {
+		st := c.Stats()
+		if !present() {
+			t.Fatal("the unanswered path was dropped before the check ended")
+		}
+		if st.Target < 3 {
+			t.Fatalf("target fell to %d while one path waited to drain", st.Target)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := waitPaths(c, func(k int) bool { return k == 1 }, 20*time.Second); !ok {
+		t.Fatal("paths did not shrink")
+	}
+	end := time.Now().Add(5 * time.Second)
+	for {
+		st := c.Stats()
+		if st.Target == len(st.Paths) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("target %d with %d paths", st.Target, len(st.Paths))
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
