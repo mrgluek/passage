@@ -552,6 +552,9 @@ func (l *turnLease) writer() {
 	}
 }
 
+// Retire is called when the session closes the path because it is idle.
+func (l *turnLease) Retire() { l.dropped.Store(true) }
+
 func (l *turnLease) Close() error {
 	l.once.Do(func() {
 		close(l.stop)

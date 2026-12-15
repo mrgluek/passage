@@ -62,6 +62,11 @@ type Path interface {
 // second, that the provider of this path allows.
 type Rater interface{ Rate() int }
 
+// Retirer is an optional interface of a Path: Retire is called just before
+// the session closes the path because it is no longer needed (not because it
+// failed), so the owner can keep it for reuse.
+type Retirer interface{ Retire() }
+
 var (
 	// ErrNoPaths ends a session that heard nothing from the peer for longer than the grace window.
 	ErrNoPaths = errors.New("mpath: no usable path")
@@ -114,6 +119,11 @@ type Config struct {
 	Grace time.Duration
 	// AckDelay is the delayed-ack timer (default 15 ms).
 	AckDelay time.Duration
+	// ShrinkAfter is how long the stream must be free of backlog before the
+	// path target drops by one (default 45 s). It never drops below one path.
+	ShrinkAfter time.Duration
+	// ShrinkStep is the hold between further steps down (default 45 s).
+	ShrinkStep time.Duration
 	// Handshake bounds the wait for the first packet from the exit (default 15 s).
 	Handshake time.Duration
 }
@@ -170,6 +180,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Grace <= 0 {
 		c.Grace = 60 * time.Second
+	}
+	if c.ShrinkAfter <= 0 {
+		c.ShrinkAfter = 45 * time.Second
+	}
+	if c.ShrinkStep <= 0 {
+		c.ShrinkStep = 45 * time.Second
 	}
 	if c.AckDelay <= 0 {
 		c.AckDelay = 15 * time.Millisecond

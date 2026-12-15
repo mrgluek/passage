@@ -2,6 +2,9 @@
 
 ## 0.9.22
 
+- Multipath routes close extra paths after a quiet period (45 seconds without
+  backlog, then one path every 45 seconds, down to one) and open them again
+  when traffic returns.
 - A route with the top priority that keeps losing the race to a later route
   without answering no longer delays every new connection by two seconds:
   after three such losses in a row it is tried after the other routes for 3
