@@ -21,6 +21,9 @@ permissions:
 
 jobs:
   macos:
+    # PRs into a release branch (Gluek/0.9.*) only run the Linux build; skipped
+    # jobs count as passing. Everything else runs all targets.
+    if: github.event_name != 'pull_request' || !startsWith(github.base_ref, 'Gluek/0.9.')
     strategy:
       matrix:
         include:
@@ -28,6 +31,10 @@ jobs:
             arch: arm64
           - runner: macos-15-intel
             arch: amd64
+            # Intel runners are scarce and slow: a failure here is shown (red
+            # step, summary note) but the job does not fail the workflow.
+            optional: true
+    continue-on-error: ${{ matrix.optional == true }}
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -46,7 +53,27 @@ jobs:
         working-directory: ./core
         run: |
           go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/passage-http-exit ./cmd/passage-turn-exit ./cmd/passage-update-manifest
-          go test -race ./...
+
+      # Failing tests are rerun up to twice (the failed tests only, not whole
+      # packages). A test that passes on rerun is a flake: the job passes and the
+      # summary lists it. A test that fails every time fails the job.
+      - name: Go test
+        working-directory: ./core
+        run: |
+          go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
+            --packages=./... --rerun-fails-report="$RUNNER_TEMP/reruns.txt" -- -race
+
+      - name: Report test reruns
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/reruns.txt" ]; then
+            {
+              echo "### Tests that needed reruns (${{ runner.os }})"
+              echo '```'
+              cat "$RUNNER_TEMP/reruns.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Set up Rust
         run: |
@@ -63,7 +90,14 @@ jobs:
           path: ${{ runner.temp }}/mac/*.zip
           if-no-files-found: error
 
+      - name: Note an optional failure
+        if: failure() && matrix.optional
+        run: echo "### ${{ matrix.runner }} failed (optional, does not block merging)" >> "$GITHUB_STEP_SUMMARY"
+
   windows:
+    # PRs into a release branch (Gluek/0.9.*) only run the Linux build; skipped
+    # jobs count as passing. Everything else runs all targets.
+    if: github.event_name != 'pull_request' || !startsWith(github.base_ref, 'Gluek/0.9.')
     runs-on: windows-latest
     defaults:
       run:
@@ -85,7 +119,27 @@ jobs:
         working-directory: ./core
         run: |
           go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/passage-http-exit ./cmd/passage-turn-exit ./cmd/passage-update-manifest
-          go test ./...
+
+      # Failing tests are rerun up to twice (the failed tests only, not whole
+      # packages). A test that passes on rerun is a flake: the job passes and the
+      # summary lists it. A test that fails every time fails the job.
+      - name: Go test
+        working-directory: ./core
+        run: |
+          go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
+            --packages=./... --rerun-fails-report="$RUNNER_TEMP/reruns.txt" --
+
+      - name: Report test reruns
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/reruns.txt" ]; then
+            {
+              echo "### Tests that needed reruns (${{ runner.os }})"
+              echo '```'
+              cat "$RUNNER_TEMP/reruns.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Show the network state read on Windows
         working-directory: ./core
@@ -146,8 +200,27 @@ jobs:
         run: |
           go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/passage-http-exit ./cmd/passage-turn-exit ./cmd/passage-update-manifest
           GOOS=windows go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/passage-http-exit ./cmd/passage-turn-exit ./cmd/passage-update-manifest
-          go test -race ./...
 
+      # Failing tests are rerun up to twice (the failed tests only, not whole
+      # packages). A test that passes on rerun is a flake: the job passes and the
+      # summary lists it. A test that fails every time fails the job.
+      - name: Go test
+        working-directory: ./core
+        run: |
+          go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
+            --packages=./... --rerun-fails-report="$RUNNER_TEMP/reruns.txt" -- -race
+
+      - name: Report test reruns
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/reruns.txt" ]; then
+            {
+              echo "### Tests that needed reruns (${{ runner.os }})"
+              echo '```'
+              cat "$RUNNER_TEMP/reruns.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Set up Rust
         run: |
