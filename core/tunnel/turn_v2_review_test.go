@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"slices"
@@ -232,5 +233,63 @@ func TestCredentialBudgetCoversAColdPacedFlow(t *testing.T) {
 	}
 	if newCredManager(&staticProvider{}, nil).credWait() != turnV2CredWait {
 		t.Fatal("a provider without a flow gets the default")
+	}
+}
+
+// A path the session closed on purpose waits out the hold before it is
+// handed out again; the others are handed out at once.
+func TestRetiredPathIsHeldBeforeReuse(t *testing.T) {
+	env := v2Fixture(t, v2Opts{})
+	v := env.client.turnV2
+	e := v.entries[0]
+	mk := func() *turnPath {
+		a, b := net.Pipe()
+		go io.Copy(io.Discard, b)
+		t.Cleanup(func() { a.Close(); b.Close() })
+		w := &turnWire{conn: a, pending: map[string]chan []byte{}, data: make(chan []byte, 4), done: make(chan struct{})}
+		p := &turnPath{wire: w, e: e, v: v}
+		p.refreshed.Store(time.Now().UnixNano())
+		e.allocs.Add(1)
+		return p
+	}
+	e.mu.Lock()
+	e.want = 4
+	e.mu.Unlock()
+	held, plain := mk(), mk()
+	v.putIdle(held, true)
+	if got := v.takeIdle(context.Background(), e); got != nil {
+		t.Fatal("a retired path was handed out at once")
+	}
+	if idleCount(e) != 1 {
+		t.Fatal("the held path left the pool")
+	}
+	v.putIdle(plain, false)
+	if got := v.takeIdle(context.Background(), e); got != plain {
+		t.Fatal("a path that was not retired waited behind a held one")
+	}
+	e.mu.Lock()
+	held.holdUntil = time.Now().Add(-time.Second)
+	e.mu.Unlock()
+	if got := v.takeIdle(context.Background(), e); got != held {
+		t.Fatal("the held path was not handed out after the hold")
+	}
+}
+
+// A caller whose time runs out while the credentials are still being fetched
+// gets an error the route pool does not hold against the route.
+func TestCredentialWaitCutByTheCallerIsNotTheRoutesFault(t *testing.T) {
+	env := v2Fixture(t, v2Opts{})
+	v := env.client.turnV2
+	e := v.entries[0]
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	e.creds = newCredManager(&countingProvider{kind: "x", gate: gate, result: func(int64) (Credentials, error) { return Credentials{}, errors.New("x") }}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := v.openPath(ctx, e); !errors.Is(err, errCredPending) {
+		t.Fatalf("got %v, want errCredPending", err)
+	}
+	if e.allocs.Load() != 0 {
+		t.Fatal("a cut wait kept an allocation slot")
 	}
 }

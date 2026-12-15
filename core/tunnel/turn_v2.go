@@ -54,7 +54,12 @@ const (
 	turnV2PoolFresh   = time.Minute      // an idle path older than this is refreshed before it is handed out
 	turnV2HeardWithin = 10 * time.Second // a path is pooled only if the exit answered on it this recently
 	turnV2OpenWait    = 20 * time.Second // one relay allocation attempt
-	turnV2CredWait    = 45 * time.Second // credentials: a cold paced flow alone takes about 20 s
+	// A path the session closed on purpose is not handed out again for this
+	// long: the exit may still hold its old entry for that address (its idle
+	// timer is a keep-alive interval plus the dead-path wait), and a new path
+	// of the same session would be taken for the old one.
+	turnV2RetireHold = 10 * time.Second
+	turnV2CredWait   = 45 * time.Second // credentials: a cold paced flow alone takes about 20 s
 	// Streams per session: the multipath session carries many.
 	turnV2Streams = 64
 )
@@ -194,6 +199,7 @@ type turnPath struct {
 	refreshed atomic.Int64 // unix nanoseconds of the last allocation refresh
 	stale     atomic.Bool  // do not reuse: the credentials or the allocation are suspect
 	idleSince time.Time
+	holdUntil time.Time // pooled but not handed out before this time
 	once      sync.Once
 }
 
@@ -242,6 +248,7 @@ var (
 	errRelayUnreachable = errors.New("relay unreachable")
 	errRelayRefused     = errors.New("relay refused")
 	errRelayBusy        = errors.New("relay allocations in use")
+	errCredPending      = errors.New("credentials still being fetched")
 )
 
 // relayError drops the detail of a network error, which holds an address.
@@ -289,6 +296,9 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 		creds, gen, err := e.creds.Get(cctx)
 		cancel()
 		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, errCredPending // the caller's time ran out; the fetch goes on
+			}
 			return nil, err
 		}
 		actx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
@@ -355,15 +365,19 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 // lasts 300 s); one that cannot be refreshed is released.
 func (v *turnV2) takeIdle(ctx context.Context, e *turnV2Entry) *turnPath {
 	for {
+		now := time.Now()
 		e.mu.Lock()
-		if len(e.idle) == 0 {
+		i := len(e.idle) - 1
+		for i >= 0 && now.Before(e.idle[i].holdUntil) {
+			i--
+		}
+		if i < 0 {
 			e.mu.Unlock()
 			return nil
 		}
-		p := e.idle[len(e.idle)-1]
-		e.idle = e.idle[:len(e.idle)-1]
+		p := e.idle[i]
+		e.idle = append(e.idle[:i:i], e.idle[i+1:]...)
 		e.mu.Unlock()
-		now := time.Now()
 		if !p.healthy(now) || p.gen < e.creds.Gen() {
 			p.release() // dead, or from before the last credential rotation
 			continue
@@ -394,7 +408,8 @@ func drainData(ch chan []byte) {
 }
 
 // putIdle keeps p for the next session, or releases it when the pool is full.
-func (v *turnV2) putIdle(p *turnPath) {
+// With hold set, p is not handed out before turnV2RetireHold has passed.
+func (v *turnV2) putIdle(p *turnPath, hold bool) {
 	e := p.e
 	if !p.healthy(time.Now()) || v.closed.Load() {
 		p.release()
@@ -407,6 +422,10 @@ func (v *turnV2) putIdle(p *turnPath) {
 		return
 	}
 	p.idleSince = time.Now()
+	p.holdUntil = time.Time{}
+	if hold {
+		p.holdUntil = p.idleSince.Add(turnV2RetireHold)
+	}
 	e.idle = append(e.idle, p)
 	e.mu.Unlock()
 }
@@ -577,7 +596,7 @@ func (l *turnLease) Close() error {
 		// went silent in a running session is dead or has lost its permission.
 		recent := time.Since(time.Unix(0, l.heard.Load())) < turnV2HeardWithin
 		if l.heard.Load() != 0 && recent && (l.dropped.Load() || ended) && !l.p.stale.Load() {
-			l.p.v.putIdle(l.p)
+			l.p.v.putIdle(l.p, l.dropped.Load() && !ended)
 		} else {
 			l.p.release()
 		}
@@ -675,7 +694,7 @@ func (s *turnV2Session) dial(ctx context.Context) (mpath.Path, error) {
 			if firstErr == nil || errors.Is(firstErr, errRelayBusy) {
 				firstErr = err
 			}
-			if !errors.Is(err, errRelayBusy) && ctx.Err() == nil { // busy is our own bound, not the provider's fault
+			if !errors.Is(err, errRelayBusy) && !errors.Is(err, errCredPending) && ctx.Err() == nil { // busy is our own bound, not the provider's fault
 				s.v.failed(e, err)
 			}
 			continue
@@ -684,6 +703,9 @@ func (s *turnV2Session) dial(ctx context.Context) (mpath.Path, error) {
 		return s.lease(p), nil
 	}
 	if ctx.Err() != nil {
+		if errors.Is(firstErr, errCredPending) {
+			return nil, firstErr
+		}
 		return nil, ctx.Err()
 	}
 	if firstErr == nil { // every provider is waiting out a failure: say why

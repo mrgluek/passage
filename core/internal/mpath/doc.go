@@ -119,7 +119,8 @@ type Config struct {
 	Grace time.Duration
 	// AckDelay is the delayed-ack timer (default 15 ms).
 	AckDelay time.Duration
-	// ShrinkAfter is how long the stream must be free of backlog before the
+	// ShrinkAfter is how long the stream must be free of backlog, and of
+	// incoming data at more than a quarter of one path's rate, before the
 	// path target drops by one (default 45 s). It never drops below one path.
 	ShrinkAfter time.Duration
 	// ShrinkStep is the hold between further steps down (default 45 s).

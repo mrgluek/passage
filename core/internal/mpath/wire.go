@@ -15,6 +15,12 @@ const (
 	flagPing   byte = 2
 	flagReset  byte = 4
 	flagRejoin byte = 8 // hello of a client that has already heard from the exit
+	// flagClosing marks a packet on a path its sender is about to close on
+	// purpose: the receiver stops sending into it. Older peers ignore it.
+	flagClosing byte = 16
+	// flagBacklog marks a packet of a sender whose own queue is backed up:
+	// the receiver may open more paths. Older peers ignore it.
+	flagBacklog byte = 32
 
 	noSeq     uint32 = 0xffffffff
 	fixedLen         = 39
