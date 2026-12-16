@@ -102,4 +102,11 @@ class HomeSetupTest {
         assertEquals(HomeSetup.DotState.TRAFFIC, HomeSetup.dotFor(HomeSetup.Plain.WORKING, true))
         assertEquals(HomeSetup.DotState.ON, HomeSetup.dotFor(HomeSetup.Plain.LIMITED, false))
     }
+
+    @Test
+    fun channelLinesShowOnlyWhileWorking() {
+        assertEquals("Mail: a", HomeSetup.channelsLine(HomeSetup.Plain.WORKING, "Mail: a"))
+        assertEquals("Mail: a", HomeSetup.channelsLine(HomeSetup.Plain.LIMITED, "Mail: a"))
+        assertEquals("", HomeSetup.channelsLine(HomeSetup.Plain.SLOW, "Mail: a"))
+    }
 }

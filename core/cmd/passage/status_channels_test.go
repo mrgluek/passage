@@ -195,3 +195,11 @@ func TestOnlyTypeKnowsMyRoute(t *testing.T) {
 		t.Fatalf("onlyType=%q", got)
 	}
 }
+
+func TestChannelLinesOnlyWhileWorking(t *testing.T) {
+	for state, want := range map[string]string{"working": "Mail: a", "limited": "Mail: a", "problem": "", "starting": ""} {
+		if got := channelLines(tunnel.Health{State: state}, "Mail: a"); got != want {
+			t.Errorf("%s: got %q, want %q", state, got, want)
+		}
+	}
+}
