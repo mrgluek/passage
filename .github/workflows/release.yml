@@ -168,12 +168,7 @@ jobs:
           export PASSAGE_KEYSTORE="$RUNNER_TEMP/release.p12"
           echo "$KEYSTORE_B64" | base64 -d > "$PASSAGE_KEYSTORE"
           ./gradlew --no-daemon assembleRelease
-          # The universal APK holds all three ABIs, each split only its own.
-          apk=app/build/outputs/apk/release
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            unzip -l "$apk/app-universal-release.apk" | grep -q "lib/$abi/libpassage_iroh.so" || { echo "universal APK misses $abi" >&2; exit 1; }
-            unzip -l "$apk/app-$abi-release.apk" | grep -q "lib/$abi/libpassage.so" || { echo "$abi APK misses its library" >&2; exit 1; }
-          done
+          ../scripts/check-apks.sh
           rm -f "$PASSAGE_KEYSTORE"
 
       - name: Download passage-cli

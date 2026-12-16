@@ -369,7 +369,7 @@ Builds use an ad hoc signature, without an Apple Developer ID or notarization.
 See the first-launch instructions under [On a computer](#on-a-computer).
 
 The native build also needs Python 3.12+ and Rust 1.99.1 with rustup.
-It builds the pinned iroh helper for both Android ABIs from source.
+It builds the pinned iroh helper for all three Android ABIs from source.
 Set `PASSAGE_LINK_AUTHOR_KEY` to the author’s raw Ed25519 public key
 (base64url without padding) to recognize signed v2 links. CI and releases
 read it from `release/keys.env` (see `RELEASING.md`). Without it,

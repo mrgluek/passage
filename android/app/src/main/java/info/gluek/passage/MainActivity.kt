@@ -560,7 +560,7 @@ class MainActivity : ThemedActivity() {
         primary.setText(if (!hasLink) R.string.home_add_link else if (error) R.string.home_try_again else R.string.home_turn_on)
         secondary.visibility = if (active || !hasLink) View.VISIBLE else View.GONE
         secondary.setText(if (active) R.string.home_turn_off else R.string.home_turn_on)
-        subscriptionHint.visibility = if (HomeSetup.subscriptionHintVisible(settings.subscriptions.size)) View.VISIBLE else View.GONE
+        subscriptionHint.visibility = if (HomeSetup.subscriptionHintVisible(settings.subscriptionCount)) View.VISIBLE else View.GONE
         manualBox.visibility = if (settings.mode == "auto") View.GONE else View.VISIBLE
         val notice = Subscriptions.decodeNotice(settings.routesNotice)?.takeUnless { it.stale(System.currentTimeMillis()) }
         val corrupt = settings.routesCorruptNotice

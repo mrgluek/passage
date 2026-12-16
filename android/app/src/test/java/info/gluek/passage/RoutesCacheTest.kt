@@ -76,6 +76,13 @@ class RoutesCacheTest {
         assertEquals(1, p.subscriptions.size)
     }
 
+    @Test fun subscriptionRowsAreCopies() {
+        val p = RoutesCache.of(config(3))
+        p.subscriptions[0].put("name", "changed")
+        assertEquals("s0", p.subscriptions[0].getString("name"))
+        assertEquals("s0", RoutesCache.of(config(3)).subscriptions[0].getString("name"))
+    }
+
     @Test fun brokenRouteRowsGiveNothing() {
         val p = RoutesCache.of("""{"routes":[{"type":"soar"}]}""")
         assertTrue(p.installed(false).isEmpty())

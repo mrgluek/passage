@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -104,5 +105,42 @@ func TestExtServicesSocketAnnouncesHTTP1(t *testing.T) {
 		if p.client.Transport.(*http.Transport).DialTLSContext != nil {
 			t.Fatal("config page client changed")
 		}
+	}
+}
+
+// A stalled handshake under a long caller context keeps the "tls timeout"
+// stage, while a caller timeout stays a plain timeout.
+func TestHandshakeTimeoutKeepsStage(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	tr := &http.Transport{TLSHandshakeTimeout: 200 * time.Millisecond}
+	announceHTTP1(tr)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = tr.DialTLSContext(ctx, "tcp", silent.Addr().String())
+	if got := transportStage(err); got != "tls timeout" {
+		t.Fatalf("stage %q (%v)", got, err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline lost: %v", err)
+	}
+	short, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	tr.TLSHandshakeTimeout = 10 * time.Second
+	_, err = tr.DialTLSContext(short, "tcp", silent.Addr().String())
+	if got := transportStage(err); got != "timeout" {
+		t.Fatalf("caller timeout stage %q (%v)", got, err)
 	}
 }
