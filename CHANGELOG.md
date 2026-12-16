@@ -2,6 +2,7 @@
 
 ## 0.9.23
 
+- Subscriptions can be fetched as a compressed file that holds more routes and sites; older versions keep using the previous file.
 - Android: the update offer is shown above the status on the home screen, like on desktop.
 - A turn-v2 route can be marked as a normal route, so it sits in the usual priority order instead of after all other routes; older versions keep treating it as a backup route.
 

@@ -57,6 +57,9 @@ type subscriptionFetchStats struct {
 	elapsed    time.Duration
 	busyStatus int
 	retryAfter time.Time
+	// skipZ tells the fetch not to ask for the compressed file (input). z says
+	// the answer came from it, zMissing that it is absent or unusable here.
+	skipZ, z, zMissing bool
 }
 
 func sourceStatsKey(source string) string {

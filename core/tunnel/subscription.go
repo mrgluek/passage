@@ -20,6 +20,9 @@ import (
 // Only package tests enable HTTP fixtures.
 var subscriptionTestHTTP bool
 
+// subscriptionTestNoZ keeps a test on the first-format file only.
+var subscriptionTestNoZ bool
+
 // Subscription holds private subscription state; only SubscriptionStatus is public.
 type Subscription struct {
 	SourceStats   map[string]SubscriptionSourceStats `json:"source_stats,omitempty"`
@@ -47,10 +50,12 @@ type Subscription struct {
 	// Schema is the state format that applied this copy. A lower value means an
 	// older app stored it, so the next refresh applies the same revision again
 	// and picks up fields that app did not know.
-	Schema     int      `json:"schema,omitempty"`
-	ETag       string   `json:"etag,omitempty"`
-	ETagSource string   `json:"etag_source,omitempty"`
-	RouteIDs   []string `json:"route_ids,omitempty"`
+	Schema     int    `json:"schema,omitempty"`
+	ETag       string `json:"etag,omitempty"`
+	ETagSource string `json:"etag_source,omitempty"`
+	// ETagZ says the tag belongs to the compressed file, not the first-format one.
+	ETagZ    bool     `json:"etag_z,omitempty"`
+	RouteIDs []string `json:"route_ids,omitempty"`
 	// Collided holds routes of the last applied file that another owner held,
 	// so they can be taken when that owner goes away.
 	Collided  []links.Route `json:"collided_routes,omitempty"`
@@ -178,7 +183,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	if bundle.Mode != "replace" {
 		return cfg, errors.New("signature")
 	}
-	if _, err := bundle.Validate(); err != nil {
+	if _, err := bundle.ValidateSubFile(); err != nil {
 		return cfg, err
 	}
 	if bundle.Closed {
@@ -281,7 +286,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 		sub.BundleSources = slices.Clone(bundle.Sources)
 		sources := mergeSubscriptionSources(sub.BundleSources, sub.InviteSources)
 		if !slices.Equal(sources, sub.Sources) {
-			sub.ETag, sub.ETagSource = "", ""
+			sub.ETag, sub.ETagSource, sub.ETagZ = "", "", false
 		}
 		sub.Sources = sources
 		sub.SourceStats = sub.retainedSourceStats()
@@ -362,7 +367,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 				sub.Sources = mergeSubscriptionSources(sub.BundleSources, sub.InviteSources)
 			}
 			if slices.Equal(sub.Sources, old.Sources) && bytes.Equal(sub.ReadKey, old.ReadKey) {
-				sub.ETag, sub.ETagSource = old.ETag, old.ETagSource
+				sub.ETag, sub.ETagSource, sub.ETagZ = old.ETag, old.ETagSource, old.ETagZ
 			}
 		}
 		sub.SourceStats = sub.retainedSourceStats()
@@ -387,7 +392,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 		}
 		// A seed that moved the revision makes the saved tag describe an older file.
 		if j := slices.IndexFunc(cfg.Subscriptions, func(s Subscription) bool { return s.ID == sub.ID }); j >= 0 && cfg.Subscriptions[j].Revision != before {
-			cfg.Subscriptions[j].ETag, cfg.Subscriptions[j].ETagSource = "", ""
+			cfg.Subscriptions[j].ETag, cfg.Subscriptions[j].ETagSource, cfg.Subscriptions[j].ETagZ = "", "", false
 		}
 	}
 	out.Config, err = cfg.Normalize()
