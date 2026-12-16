@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds libpassage.so for arm64-v8a and armeabi-v7a into the Android project.
+# Builds libpassage.so for arm64-v8a, armeabi-v7a and x86_64 into the Android project.
 # Needs ANDROID_HOME with NDK 27.2.12479018 and Go from core/go.mod.
 set -euo pipefail
 
@@ -44,4 +44,5 @@ python3 "$root/scripts/prepare-iroh.py"
 cd "$root/core"
 build arm64-v8a arm64 aarch64-linux-android
 build armeabi-v7a arm armv7a-linux-androideabi
+build x86_64 amd64 x86_64-linux-android
 ls -l "$libs"/*

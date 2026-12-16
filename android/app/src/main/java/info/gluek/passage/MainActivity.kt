@@ -82,6 +82,7 @@ class MainActivity : ThemedActivity() {
         super.onCreate(savedInstanceState)
         expanded = savedInstanceState?.getBoolean("setup_expanded") ?: false
         networkTest = lastNonConfigurationInstance as? NetworkTest
+        MemoryCounters.mainCreated()
         Diagnostics.event("main screen created: recreation=${savedInstanceState != null}")
         settings = Settings(this)
         settings.migrateAppSeen()
@@ -156,6 +157,7 @@ class MainActivity : ThemedActivity() {
         testDialog = null
         Diagnostics.event("main screen destroyed: configuration=$isChangingConfigurations finishing=$isFinishing")
         worker.shutdown()
+        MemoryCounters.mainDestroyed()
         super.onDestroy()
     }
 
@@ -295,19 +297,19 @@ class MainActivity : ThemedActivity() {
         return Ui.scroll(this, col, bottomSpacing = 24)
     }
 
-    private fun renderSetup() {
-        val step = HomeSetup.step(settings.hasLink, PassageService.active, settings.appSeen)
+    private fun renderSetup(hasLink: Boolean = settings.hasLink) {
+        val step = HomeSetup.step(hasLink, PassageService.active, settings.appSeen)
         val key = "$step ${settings.appSeen} $expanded $appTab $passwordVisible ${settings.whatsappEnabled} ${settings.auth} ${settings.port} ${settings.user} ${settings.pass}"
         if (setupKey == key) return
         setupKey = key
         whatsappStatusView = null
         setup.removeAllViews()
-        setup.addView(Ui.heading(this, getString(HomeSetup.heading(settings.hasLink, PassageService.active, settings.appSeen))).apply { setPadding(0, 0, 0, 0) })
+        setup.addView(Ui.heading(this, getString(HomeSetup.heading(hasLink, PassageService.active, settings.appSeen))).apply { setPadding(0, 0, 0, 0) })
         val labels = listOf(R.string.home_step_link, R.string.home_step_on, R.string.home_step_app)
         val doneLabels = listOf(R.string.home_step_link_done, R.string.home_step_on_done, R.string.home_step_app_done)
         val rows = labels.mapIndexed { i, label ->
             val number = i + 1
-            val done = when (number) { 1 -> settings.hasLink; 2 -> PassageService.active; else -> settings.appSeen }
+            val done = when (number) { 1 -> hasLink; 2 -> PassageService.active; else -> settings.appSeen }
             val click: (() -> Unit)? = if (number == 3 && done) ({
                 expanded = !expanded; passwordVisible = false; renderSetup()
             }) else null
@@ -553,12 +555,12 @@ class MainActivity : ThemedActivity() {
         val hasLink = settings.hasLink
         val error = PassageService.lastError != null
         if (!active) { previousTraffic = null; trafficUntil = 0L; healthState = ""; healthReason = ""; networkLimited = false }
-        applyPlain()
+        applyPlain(hasLink)
         primary.visibility = if (!hasLink || !active || error) View.VISIBLE else View.GONE
         primary.setText(if (!hasLink) R.string.home_add_link else if (error) R.string.home_try_again else R.string.home_turn_on)
         secondary.visibility = if (active || !hasLink) View.VISIBLE else View.GONE
         secondary.setText(if (active) R.string.home_turn_off else R.string.home_turn_on)
-        subscriptionHint.visibility = if (HomeSetup.subscriptionHintVisible(settings.subscriptions.size)) View.VISIBLE else View.GONE
+        subscriptionHint.visibility = if (HomeSetup.subscriptionHintVisible(settings.subscriptionCount)) View.VISIBLE else View.GONE
         manualBox.visibility = if (settings.mode == "auto") View.GONE else View.VISIBLE
         val notice = Subscriptions.decodeNotice(settings.routesNotice)?.takeUnless { it.stale(System.currentTimeMillis()) }
         val corrupt = settings.routesCorruptNotice
@@ -579,7 +581,7 @@ class MainActivity : ThemedActivity() {
             backgroundShown = hint
             if (hint != BackgroundHint.Card.NONE) Diagnostics.event("background hint shown: ${hint.name.lowercase()} vendor=${vendor.name.lowercase()}")
         }
-        renderSetup()
+        renderSetup(hasLink)
         if (!active) {
             whatsappStarted = 0L
             whatsappForwards = null
@@ -647,20 +649,22 @@ class MainActivity : ThemedActivity() {
     @Volatile private var healthState = ""
     @Volatile private var healthReason = ""
 
-    private fun applyPlain() {
+    private fun applyPlain(hasLink: Boolean = settings.hasLink) {
         val active = PassageService.active
         val error = PassageService.lastError != null
-        val plain = HomeSetup.plain(active, error, settings.hasLink, healthState, healthReason)
+        val plain = HomeSetup.plain(active, error, hasLink, healthState, healthReason)
         stateView.text = getString(plain.title)
-        val reason = getString(plain.reason(settings.appSeen))
-        reasonView.text = if (active) HomeSetup.withNetworkLimited(HomeSetup.showLimited(networkLimited, plain), getString(R.string.network_limited), reason) else reason
         val channels = if (active) HomeSetup.channelsLine(plain, channelLine) else ""
+        val reason = HomeSetup.reasonLine(plain, getString(plain.reason(settings.appSeen)), channels)
+        val line = if (active) HomeSetup.withNetworkLimited(HomeSetup.showLimited(networkLimited, plain), getString(R.string.network_limited), reason) else reason
+        reasonView.text = line
+        reasonView.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
         channelsView.text = channels
         channelsView.visibility = if (channels.isEmpty()) View.GONE else View.VISIBLE
         val gap = Ui.dp(this, 10)
         val manual = settings.mode != "auto"
         reasonView.setPadding(0, gap, 0, if (channels.isNotEmpty() || manual) gap else Ui.dp(this, 12))
-        channelsView.setPadding(0, 0, 0, if (manual) gap else Ui.dp(this, 12))
+        channelsView.setPadding(0, if (line.isEmpty()) gap else 0, 0, if (manual) gap else Ui.dp(this, 12))
         renderDot(HomeSetup.dotFor(plain, SystemClock.elapsedRealtime() < trafficUntil))
     }
 

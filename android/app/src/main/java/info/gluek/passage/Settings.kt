@@ -27,6 +27,7 @@ class Settings(context: Context) {
     private val guardStore = object : RoutesGuard.Store {
         override fun all(): Map<String, String> =
             prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        override fun get(key: String): String? = prefs.getString(key, null)
         override fun put(key: String, value: String) { prefs.edit().putString(key, value).commit() }
         override fun remove(key: String) { prefs.edit().remove(key).commit() }
     }
@@ -56,7 +57,9 @@ class Settings(context: Context) {
     )
 
     val subscriptions: List<JSONObject>
-        get() = try { Subscriptions.rows(JSONObject(routesConfig)) } catch (_: Exception) { emptyList() }
+        get() = RoutesCache.of(routesConfig).subscriptions
+    val subscriptionCount: Int
+        get() = RoutesCache.of(routesConfig).subscriptionCount
 
     /** Compare and save together so an older refresh cannot overwrite a route edit. */
     fun saveCandidate(previous: String, config: JSONObject): Boolean = synchronized(configLock) {
@@ -113,58 +116,11 @@ class Settings(context: Context) {
 
     /** Only the ID, type and priority are used in the route menu; off routes are omitted. */
     val installedRoutes: List<Route>
-        get() {
-            val legacy = listOf(Route("legacy-dns", "soar", 100))
-            val config = routesConfig
-            if (config.isEmpty()) return if (link.isEmpty()) emptyList() else legacy
-            return try {
-                val json = JSONObject(config)
-                val routes = json.optJSONArray("routes")
-                    ?: return if (json.optString("zone").isNotEmpty()) legacy else emptyList()
-                val edits = json.optJSONObject("route_edits")
-                (0 until routes.length()).map { routes.getJSONObject(it) }
-                    .filter { r ->
-                        val id = r.getString("id")
-                        val edit = edits?.optJSONObject(id)
-                        !(edit != null && edit.optBoolean("off"))
-                    }
-                    .map { r ->
-                        val id = r.getString("id")
-                        val edit = edits?.optJSONObject(id)
-                        val p = if (edit != null && edit.has("priority")) edit.optInt("priority") else r.optInt("priority")
-                        Route(id, r.getString("type"), p, Subscriptions.owner(json, id))
-                    }
-                    .filter { it.type in ROUTE_KINDS && it.type != "my" }
-                    .sortedWith(compareBy({ it.priority }, { it.id }))
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
+        get() = RoutesCache.of(routesConfig).installed(link.isNotEmpty())
 
     /** Every installed route with its local edits, with off routes last. */
     val savedRoutes: List<SavedRoute>
-        get() {
-            val config = routesConfig
-            if (config.isEmpty()) return emptyList()
-            return try {
-                val json = JSONObject(config)
-                val routes = json.optJSONArray("routes") ?: return emptyList()
-                val edits = json.optJSONObject("route_edits")
-                (0 until routes.length()).map { routes.getJSONObject(it) }
-                    .map { r ->
-                        val id = r.getString("id")
-                        val type = r.getString("type")
-                        val origPriority = r.optInt("priority")
-                        val edit = edits?.optJSONObject(id)
-                        val p = if (edit != null && edit.has("priority")) edit.optInt("priority") else origPriority
-                        val on = !(edit != null && edit.optBoolean("off"))
-                        SavedRoute(id, type, origPriority, p, on, Subscriptions.owner(json, id))
-                    }
-                    .sortedWith(compareBy<SavedRoute> { !it.on }.thenBy { it.priority }.thenBy { it.id })
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
+        get() = RoutesCache.of(routesConfig).savedRoutes()
 
     /** Saves local route edits (priority, on/off) and resets an inactive route choice to Auto. */
     fun saveRouteEdits(edits: List<SavedRoute>) = synchronized(configLock) {
@@ -210,7 +166,7 @@ class Settings(context: Context) {
         set(v) = prefs.edit().putBoolean("start_on_boot", v).apply()
 
     val hasLink: Boolean
-        get() = link.isNotEmpty() || subscriptions.isNotEmpty() || savedRoutes.isNotEmpty()
+        get() = link.isNotEmpty() || RoutesCache.of(routesConfig).let { it.hasSubscriptions || it.hasSavedRoutes }
 
     var appSeen: Boolean
         get() = prefs.getBoolean("app_seen", false)

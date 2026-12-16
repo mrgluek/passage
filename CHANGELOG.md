@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.24
+
+- Home screen: while everything works, only the channel line is shown under the status, without the extra sentence.
+- HTTP route: the session token header has a new name; the exit accepts both names.
+- Custom transports announce HTTP/1.1.
+- HTTP route: downloads are read through a larger buffer.
+- Android: an x86_64 APK for Android on PCs, for example Waydroid; the universal APK includes x86_64.
+- Android: the status screen refreshes with less work and keeps a single window when opened from a notification; the report shows heap and window counts.
+
 ## 0.9.23
 
 - Subscriptions can be fetched as a compressed file that holds more routes and sites; older versions keep using the previous file. A copy that came from the previous file takes the compressed file of the same revision once.

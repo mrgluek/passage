@@ -54,6 +54,16 @@ key verifies in every build.
    signing tool accepts either key), then in a later commit make it
    `PASSAGE_UPDATE_PUBLIC_KEY` and make a fresh key the new next one.
 
+## Android APKs
+
+A release has `arm64`, `armv7`, `x86_64` (Android on PCs, for example Waydroid)
+and `universal` APKs; the universal one holds all three ABIs, and the release
+job fails if it misses one. `update.json` lists the three split APKs as
+targets; the app asks for the first of its supported ABIs that has a file there
+(a 32-bit x86 device gets `armv7`). Older apps
+ignore the `x86_64` key. Mirrors that copy the files named in `update.json`
+pick it up without a change.
+
 ## Antivirus warnings
 
 The release notes are the version's CHANGELOG section. When a detection of

@@ -420,7 +420,7 @@ class PassageService : Service() {
             Notification.Builder(this)
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(PassageTileService.OPEN_APP_FLAGS), flags)
         val stop = PendingIntent.getService(
             this, 1, Intent(this, PassageService::class.java).setAction(ACTION_STOP), flags,
         )

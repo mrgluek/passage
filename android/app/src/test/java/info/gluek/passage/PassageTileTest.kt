@@ -47,7 +47,8 @@ class PassageTileTest {
     fun fallbackReachesMainActivityOverOtherScreens() {
         val flags = PassageTileService.OPEN_APP_FLAGS
         assertTrue(flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
-        assertTrue(flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+        assertTrue(flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT != 0)
+        assertTrue(flags and Intent.FLAG_ACTIVITY_CLEAR_TOP == 0)
         assertTrue(flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0)
     }
 }

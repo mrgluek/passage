@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -23,7 +24,13 @@ import (
 
 const httpChunk = 3072
 const httpUploadWindow = 6
-const httpSessionHeader = "X-Passage-Session"
+const (
+	httpSessionHeader = "X-Request-Token"
+	// httpLegacySessionHeader is still accepted by the exit for older clients.
+	httpLegacySessionHeader = "X-Passage-Session"
+	// httpReadBuffer is the download read size.
+	httpReadBuffer = 64 << 10
+)
 
 // The exit sends an empty chunk every httpKeepAlive. A session that hears
 // nothing for httpSilence is dead: the connection can stall without closing.
@@ -61,6 +68,7 @@ func NewHTTPClient(params links.HTTPParams) (*WSSClient, error) {
 		tr.TLSClientConfig.ServerName = params.SNI
 	}
 	tr.ForceAttemptHTTP2 = true
+	tr.DialTLSContext = nil // this route keeps h2
 	if params.DialIP != "" {
 		var host string
 		if u, err := url.Parse(params.Endpoint); err == nil {
@@ -250,7 +258,9 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 		return nil, ctx.Err()
 	}
 }
-func httpDownload(src io.Reader, dst io.Writer, alive func()) error {
+func httpDownload(body io.Reader, dst io.Writer, alive func()) error {
+	// Large reads let the HTTP/2 client refresh its receive window less often.
+	src := bufio.NewReaderSize(body, httpReadBuffer)
 	var head [2]byte
 	for {
 		if _, err := io.ReadFull(src, head[:]); err != nil {
@@ -313,6 +323,9 @@ func (e *HTTPExit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get(httpSessionHeader)
+	if token == "" {
+		token = r.Header.Get(httpLegacySessionHeader)
+	}
 	if r.URL.RawQuery != "" {
 		e.upload(w, r, token)
 		return

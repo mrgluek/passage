@@ -16,16 +16,16 @@ android {
         applicationId = "info.gluek.passage"
         minSdk = 24
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.9.23"
+        versionCode = 49
+        versionName = "0.9.24"
     }
 
-    // One APK per ABI plus a universal one.
+    // One APK per ABI plus a universal one with all of them.
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = true
         }
     }
@@ -62,8 +62,8 @@ android {
 }
 
 // versionCode * 10 + ABI digit, so a phone always gets the APK for its ABI
-// as the newer one: universal 0, armeabi-v7a 1, arm64-v8a 2.
-val abiDigit = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2)
+// as the newer one: universal 0, armeabi-v7a 1, arm64-v8a 2, x86_64 3.
+val abiDigit = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86_64" to 3)
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->

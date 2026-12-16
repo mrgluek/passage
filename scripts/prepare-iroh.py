@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned iroh helper with explicit relay selection.
 
-No arguments: both Android ABIs, 16-KB aligned, into the Android project.
+No arguments: the Android ABIs, 16-KB aligned, into the Android project.
 `desktop <rust-target> <out-file>`: one Linux or macOS binary for passage-cli.
 """
 import hashlib
@@ -25,8 +25,8 @@ IROH = "0.35.0"
 # apps read it and compare it with their own copy of this file.
 LABEL = (ROOT / "core/tunnel/iroh-helper.txt").read_text().strip()
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
-           "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi")}
-
+           "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi"),
+           "x86_64": ("x86_64-linux-android", "x86_64-linux-android")}
 def aligned(path):
     if not path.exists(): return False
     data = path.read_bytes()

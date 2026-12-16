@@ -106,6 +106,37 @@ func TestSources(t *testing.T) {
 	}
 }
 
+// A manifest with more targets than a client knows (x86_64, a future one) is
+// accepted, and each client gets the file of its own target.
+func TestCheckExtraTargets(t *testing.T) {
+	pub, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(name string) File {
+		sum := sha256.Sum256([]byte(name))
+		return File{Name: name, Size: int64(len(name)), SHA256: hex.EncodeToString(sum[:])}
+	}
+	body, err := Sign(Manifest{Version: "1.2.0", Files: map[string]File{
+		"arm64": file("a-arm64.apk"), "x86_64": file("a-x86_64.apk"), "riscv64": file("a-riscv64.apk"),
+	}}, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(body) }))
+	defer srv.Close()
+	c := &Client{Keys: []ed25519.PublicKey{pub}, Sources: []string{srv.URL}}
+	for target, want := range map[string]string{"arm64": "a-arm64.apk", "x86_64": "a-x86_64.apk", "armv7": ""} {
+		offer, err := c.Check(context.Background(), "1.1.0", target)
+		if err != nil {
+			t.Fatal(target, err)
+		}
+		if (want == "") != (offer == nil) || (offer != nil && offer.File.Name != want) {
+			t.Fatalf("%s: offer %+v, want %q", target, offer, want)
+		}
+	}
+}
+
 func TestCheck(t *testing.T) {
 	r := newRelease(t, "1.2.0", []byte("x"))
 	dead := "http://127.0.0.1:1"

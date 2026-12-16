@@ -24,7 +24,7 @@ class PassageTileService : TileService() {
         }
 
         /** Reaches MainActivity even when another Passage screen is on top of the task. */
-        const val OPEN_APP_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        const val OPEN_APP_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
 
         /** Without a link or routes there is nothing to start, so the tile is unavailable while off. */
         fun state(active: Boolean, hasLink: Boolean): Int = when {

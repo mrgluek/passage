@@ -129,15 +129,18 @@ object Diagnostics {
         .put("memory", memory())
 
     /** This process's own memory in KB: the total and its native (Go) and Java parts. */
-    private fun memory(): JSONObject = try {
-        val info = Debug.MemoryInfo()
-        Debug.getMemoryInfo(info)
-        JSONObject()
-            .put("pss_kb", info.totalPss)
-            .put("native_pss_kb", info.nativePss)
-            .put("dalvik_pss_kb", info.dalvikPss)
-    } catch (_: Throwable) {
-        JSONObject()
+    private fun memory(): JSONObject {
+        val out = JSONObject()
+        try {
+            val info = Debug.MemoryInfo()
+            Debug.getMemoryInfo(info)
+            out.put("pss_kb", info.totalPss)
+                .put("native_pss_kb", info.nativePss)
+                .put("dalvik_pss_kb", info.dalvikPss)
+        } catch (_: Throwable) {
+        }
+        MemoryCounters.addTo(out)
+        return out
     }
 
     private fun entry(message: String): JSONObject = JSONObject()

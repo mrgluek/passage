@@ -23,6 +23,10 @@ trap 'rm -rf "$work"' EXIT
 # pick the APK for the phone's ABI.
 mkdir -p "$work/repo" "$work/metadata/$app"
 cp "$apks/passage-$version-arm64.apk" "$apks/passage-$version-armv7.apk" "$work/repo/"
+# Releases before 0.9.24 have no x86_64 APK, so a rebuild for one still works.
+if [ -f "$apks/passage-$version-x86_64.apk" ]; then
+  cp "$apks/passage-$version-x86_64.apk" "$work/repo/"
+fi
 cp "$root/fdroid/metadata/$app.yml" "$work/metadata/"
 cp -R "$root/fastlane/metadata/android/." "$work/metadata/$app/"
 cp "$root/fastlane/metadata/android/en-US/images/icon.png" "$work/icon.png"
