@@ -173,7 +173,7 @@ func RestoreSubscriptionStateFrom(cfg Config, file StateFile) (Config, error) {
 				sources = mergeSubscriptionSources(saved.BundleSources, sub.originalSources())
 			}
 			if !slices.Equal(saved.Sources, sources) || !bytes.Equal(saved.ReadKey, sub.ReadKey) {
-				saved.ETag, saved.ETagSource = "", ""
+				saved.ETag, saved.ETagSource, saved.ETagZ = "", "", false
 			}
 			saved.Name, saved.Sources, saved.ReadKey = sub.Name, sources, slices.Clone(sub.ReadKey)
 			saved.InviteSources = slices.Clone(sub.originalSources())

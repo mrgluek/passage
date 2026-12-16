@@ -57,6 +57,15 @@ type subscriptionFetchStats struct {
 	elapsed    time.Duration
 	busyStatus int
 	retryAfter time.Time
+	// skipZ tells the fetch not to ask for the compressed file (input). z says
+	// the answer came from it, zMissing that it is absent or unusable here.
+	skipZ, z, zMissing bool
+	// zStalled: the compressed request was cut after the source answered.
+	zStalled bool
+	// probeDue and probeTag (inputs) say whether and with which tag the
+	// first-format file is compared; probed and probeTagOut report the result.
+	probeDue, probed      bool
+	probeTag, probeTagOut string
 }
 
 func sourceStatsKey(source string) string {
