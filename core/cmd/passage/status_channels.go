@@ -41,9 +41,9 @@ func limitedLine(t tr, limited bool, line string) string {
 }
 
 // channelLines is the per-app route lines under the verdict: shown only
-// while Passage works.
-func channelLines(h tunnel.Health, lines string) string {
-	if h.State == "working" || h.State == "limited" {
+// while Passage works with a link and shows no error, as on Android.
+func channelLines(h tunnel.Health, lines string, hasLink bool, errText string) string {
+	if hasLink && errText == "" && (h.State == "working" || h.State == "limited") {
 		return lines
 	}
 	return ""

@@ -30,10 +30,13 @@ const (
 	// The limits below exist so that a typo cannot open a huge range or an
 	// unreviewed list. What is checked when the rules load: at most 1024
 	// rules; native IPv4 ranges no wider than /14 and IPv6 ranges no wider
-	// than /32 (IPv4-mapped IPv6 ranges are refused); ranges written in their
-	// masked form; no range that overlaps a special-use range; host rules that
-	// are valid names, with at least two labels for a suffix; ports other than
-	// 0 and 25. At dial time, every address must pass Public (global unicast,
+	// than /32 (IPv6 ranges that reach into the IPv4-mapped range are
+	// refused); ranges written in their masked form; no range that overlaps a
+	// special-use range; host rules that are valid names whose last label is
+	// not all digits, with at least two labels for a suffix; ports other than
+	// 0 and 25. A suffix rule is not checked against the public suffix list:
+	// ".co.uk" allows every name under it, so write suffixes of your own
+	// domains only. At dial time, every address must pass Public (global unicast,
 	// not private, loopback, link-local, CGNAT or special-use), and a name that
 	// is not listed or does not resolve into a listed range fails closed.
 	maxRules = 1024
@@ -41,11 +44,15 @@ const (
 	minBits6 = 32
 )
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnat  = netip.MustParsePrefix("100.64.0.0/10")
+	mapped = netip.MustParsePrefix("::ffff:0:0/96")
+)
 
 // special lists ranges that are global unicast to the standard library but
 // are not public destinations: this-network, reserved, benchmarking, protocol
-// assignments, documentation, NAT64, 6to4, IPv4-compatible and site-local.
+// assignments, documentation, 6to4 relay anycast, NAT64 (well-known and
+// local-use), discard-only, 6to4, IPv4-compatible and site-local.
 var special = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("240.0.0.0/4"),
@@ -54,7 +61,12 @@ var special = []netip.Prefix{
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
 	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("::/96"),
 	netip.MustParsePrefix("fec0::/10"),
@@ -90,6 +102,10 @@ func validHostRule(h string) error {
 	if suffix && len(labels) < 2 {
 		return errors.New("invalid destination host: suffix needs two labels")
 	}
+	// No top-level domain is all digits: such a rule would match addresses.
+	if last := labels[len(labels)-1]; strings.Trim(last, "0123456789") == "" {
+		return errors.New("invalid destination host: numeric last label")
+	}
 	for _, l := range labels {
 		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
 			return errors.New("invalid destination host")
@@ -109,7 +125,7 @@ func validRange(s string) (netip.Prefix, error) {
 	if err != nil {
 		return p, errors.New("invalid destination range")
 	}
-	if p.Addr().Is4In6() {
+	if p.Addr().Is6() && p.Overlaps(mapped) {
 		return p, errors.New("invalid destination range: IPv4-mapped IPv6 ranges are not allowed, write an IPv4 range")
 	}
 	if p.Addr().Is4() && p.Bits() < minBits4 || p.Addr().Is6() && p.Bits() < minBits6 {

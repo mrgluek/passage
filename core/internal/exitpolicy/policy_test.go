@@ -59,29 +59,29 @@ func addrs(s ...string) []netip.Addr {
 }
 
 var rangeRules = []Rule{
-	{CIDR: "57.144.0.0/24", Ports: []uint16{443}},
+	{CIDR: "61.40.0.0/24", Ports: []uint16{443}},
 	{Host: ".example.org", Ports: []uint16{443}},
 	{Host: "mail.example.net", Ports: []uint16{993}},
 }
 
 func TestNameInsideRangeIsDialedAtCheckedAddress(t *testing.T) {
 	f := newFixture(t, rangeRules)
-	f.answers["web.example.test"] = addrs("57.144.0.99", "57.144.0.41")
+	f.answers["web.example.test"] = addrs("61.40.0.99", "61.40.0.41")
 	c, st := f.p.dial("Web.Example.Test.", 443)
 	if c == nil || st != 0 {
 		t.Fatalf("refused: %d", st)
 	}
 	c.Close()
-	if len(f.dialed) != 1 || len(f.dialed[0]) != 2 || f.dialed[0][0].String() != "57.144.0.99" {
+	if len(f.dialed) != 1 || len(f.dialed[0]) != 2 || f.dialed[0][0].String() != "61.40.0.99" {
 		t.Fatalf("dialed %v", f.dialed)
 	}
 }
 
 func TestMixedOrEmptyAnswerRefused(t *testing.T) {
 	f := newFixture(t, rangeRules)
-	f.answers["mixed.example.test"] = addrs("57.144.0.99", "57.200.0.34")
+	f.answers["mixed.example.test"] = addrs("61.40.0.99", "61.200.0.34")
 	f.answers["empty.example.test"] = nil
-	f.answers["v6.example.test"] = addrs("57.144.0.99", "2001:db8::1")
+	f.answers["v6.example.test"] = addrs("61.40.0.99", "2001:db8::1")
 	for _, h := range []string{"mixed.example.test", "empty.example.test", "v6.example.test", "unknown.example.test"} {
 		if c, st := f.p.dial(h, 443); c != nil || st != 1 {
 			t.Fatalf("%s: status %d", h, st)
@@ -96,13 +96,13 @@ func TestMixedOrEmptyAnswerRefused(t *testing.T) {
 }
 
 func TestNameRuleOnAnotherPortUsesRangeCheck(t *testing.T) {
-	f := newFixture(t, []Rule{{Host: "mail.example.net", Ports: []uint16{993}}, {CIDR: "57.144.0.0/24", Ports: []uint16{443}}})
-	f.answers["mail.example.net"] = addrs("57.200.0.34")
+	f := newFixture(t, []Rule{{Host: "mail.example.net", Ports: []uint16{993}}, {CIDR: "61.40.0.0/24", Ports: []uint16{443}}})
+	f.answers["mail.example.net"] = addrs("61.200.0.34")
 	if c, st := f.p.dial("mail.example.net", 443); c != nil || st != 1 || f.lookups.Load() != 1 {
 		t.Fatalf("status %d, %d lookups", st, f.lookups.Load())
 	}
 	f.p.cache = map[string]entry{}
-	f.answers["mail.example.net"] = addrs("57.144.0.9")
+	f.answers["mail.example.net"] = addrs("61.40.0.9")
 	c, st := f.p.dial("mail.example.net", 443)
 	if c == nil || st != 0 {
 		t.Fatalf("status %d", st)
@@ -112,7 +112,7 @@ func TestNameRuleOnAnotherPortUsesRangeCheck(t *testing.T) {
 
 func TestRangeIsPerPort(t *testing.T) {
 	f := newFixture(t, rangeRules)
-	f.answers["web.example.test"] = addrs("57.144.0.99")
+	f.answers["web.example.test"] = addrs("61.40.0.99")
 	if c, st := f.p.dial("web.example.test", 80); c != nil || st != 1 {
 		t.Fatal("other port allowed")
 	}
@@ -123,7 +123,7 @@ func TestRangeIsPerPort(t *testing.T) {
 
 func TestNameRuleWinsWithoutRangeLookup(t *testing.T) {
 	f := newFixture(t, rangeRules)
-	f.answers["a.example.org"] = addrs("57.200.0.34")
+	f.answers["a.example.org"] = addrs("61.200.0.34")
 	c, st := f.p.dial("a.example.org", 443)
 	if c == nil || st != 0 {
 		t.Fatalf("status %d", st)
@@ -151,7 +151,7 @@ func TestCacheAvoidsSecondLookup(t *testing.T) {
 	f := newFixture(t, rangeRules)
 	now := time.Unix(1000, 0)
 	f.p.now = func() time.Time { return now }
-	f.answers["web.example.test"] = addrs("57.144.0.99")
+	f.answers["web.example.test"] = addrs("61.40.0.99")
 	for i := 0; i < 3; i++ {
 		c, st := f.p.dial("web.example.test", 443)
 		if c == nil || st != 0 {
@@ -163,7 +163,7 @@ func TestCacheAvoidsSecondLookup(t *testing.T) {
 		t.Fatalf("%d lookups", f.lookups.Load())
 	}
 	now = now.Add(cacheTTL + time.Second)
-	f.answers["web.example.test"] = addrs("57.200.0.34")
+	f.answers["web.example.test"] = addrs("61.200.0.34")
 	if c, st := f.p.dial("web.example.test", 443); c != nil || st != 1 {
 		t.Fatal("stale answer used")
 	}
@@ -174,7 +174,7 @@ func TestCacheAvoidsSecondLookup(t *testing.T) {
 
 func TestRefusedAnswerIsCachedBriefly(t *testing.T) {
 	f := newFixture(t, rangeRules)
-	f.answers["bad.example.test"] = addrs("57.200.0.34")
+	f.answers["bad.example.test"] = addrs("61.200.0.34")
 	for i := 0; i < 5; i++ {
 		f.p.dial("bad.example.test", 443)
 	}
@@ -204,7 +204,7 @@ func TestLookupTimeoutRefusedWithinBound(t *testing.T) {
 func TestLookAlikeNamesDoNotMatch(t *testing.T) {
 	f := newFixture(t, rangeRules)
 	for _, h := range []string{"example.org.evil.net", "notexample.org", "mail.example.net.evil", "xmail.example.net"} {
-		f.answers[h] = addrs("57.200.0.34")
+		f.answers[h] = addrs("61.200.0.34")
 		if c, st := f.p.dial(h, 443); c != nil || st != 1 {
 			t.Fatalf("%s allowed", h)
 		}
@@ -216,13 +216,13 @@ func TestLookAlikeNamesDoNotMatch(t *testing.T) {
 
 func TestLiteralsAsBefore(t *testing.T) {
 	f := newFixture(t, rangeRules)
-	f.answers["57.144.0.41"] = addrs("57.144.0.41")
-	c, st := f.p.dial("57.144.0.41", 443)
+	f.answers["61.40.0.41"] = addrs("61.40.0.41")
+	c, st := f.p.dial("61.40.0.41", 443)
 	if c == nil || st != 0 {
 		t.Fatalf("status %d", st)
 	}
 	c.Close()
-	for _, h := range []string{"127.0.0.1", "57.200.0.34", "::1"} {
+	for _, h := range []string{"127.0.0.1", "61.200.0.34", "::1"} {
 		if c, st := f.p.dial(h, 443); c != nil || st != 1 {
 			t.Fatalf("%s allowed", h)
 		}
@@ -250,7 +250,7 @@ func TestLookupSlotsBounded(t *testing.T) {
 }
 
 func TestValidation(t *testing.T) {
-	for _, rules := range [][]Rule{nil, {{CIDR: "0.0.0.0/0", Ports: []uint16{443}}}, {{Host: "mail.example.org", Ports: []uint16{25}}}, {{Host: "mail.example.org", CIDR: "57.144.0.0/24", Ports: []uint16{443}}}} {
+	for _, rules := range [][]Rule{nil, {{CIDR: "0.0.0.0/0", Ports: []uint16{443}}}, {{Host: "mail.example.org", Ports: []uint16{25}}}, {{Host: "mail.example.org", CIDR: "61.40.0.0/24", Ports: []uint16{443}}}} {
 		if _, err := New(rules); err == nil {
 			t.Fatal("invalid policy accepted")
 		}
@@ -269,7 +269,7 @@ func TestRuleCountAndRangeLimits(t *testing.T) {
 			if i%2 == 0 {
 				r[i] = Rule{Host: "h" + strconv.Itoa(i) + ".example.org", Ports: []uint16{443}}
 			} else {
-				r[i] = Rule{CIDR: "57.144.0.0/24", Ports: []uint16{443}}
+				r[i] = Rule{CIDR: "61.40.0.0/24", Ports: []uint16{443}}
 			}
 		}
 		return r
@@ -283,8 +283,8 @@ func TestRuleCountAndRangeLimits(t *testing.T) {
 		t.Fatal("1025 rules accepted")
 	}
 	for cidr, ok := range map[string]bool{
-		"57.144.0.0/14": true, "57.144.0.0/16": true, "56.0.0.0/13": false,
-		"2001:db8::/32": true, "2001:db8::/31": false, "0.0.0.0/0": false,
+		"61.40.0.0/14": true, "61.40.0.0/16": true, "60.0.0.0/13": false,
+		"2600::/32": true, "2600::/31": false, "0.0.0.0/0": false,
 	} {
 		_, err := New([]Rule{{CIDR: cidr, Ports: []uint16{443}}})
 		if (err == nil) != ok {
@@ -293,15 +293,15 @@ func TestRuleCountAndRangeLimits(t *testing.T) {
 	}
 }
 
-// A list shaped like the parity policy: 183 ranges and 120 names, port lists.
-func realShape() []Rule {
+// A large list: 183 ranges and 120 names, with port lists.
+func largeShape() []Rule {
 	var r []Rule
 	for i := 0; i < 183; i++ {
 		c := "58." + strconv.Itoa(i) + ".0.0/24"
 		if i == 0 {
-			c = "57.144.0.0/14"
+			c = "61.40.0.0/14"
 		}
-		r = append(r, Rule{CIDR: c, Ports: []uint16{80, 443, 5222}})
+		r = append(r, Rule{CIDR: c, Ports: []uint16{80, 443, 8443}})
 	}
 	for i := 0; i < 120; i++ {
 		h := "host" + strconv.Itoa(i) + ".example.org"
@@ -313,9 +313,9 @@ func realShape() []Rule {
 	return r
 }
 
-func TestRealShapePolicyLoads(t *testing.T) {
-	f := newFixture(t, realShape())
-	f.answers["host1.example.org"] = addrs("57.144.0.7")
+func TestLargeShapePolicyLoads(t *testing.T) {
+	f := newFixture(t, largeShape())
+	f.answers["host1.example.org"] = addrs("61.40.0.7")
 	if c, st := f.p.dial("host1.example.org", 443); st != 0 {
 		t.Fatalf("status %d", st)
 	} else {
@@ -325,7 +325,7 @@ func TestRealShapePolicyLoads(t *testing.T) {
 		t.Fatalf("unlisted status %d", st)
 	}
 	var cidrs, hosts int
-	for _, r := range realShape() {
+	for _, r := range largeShape() {
 		if r.CIDR != "" {
 			cidrs++
 		} else {
@@ -336,9 +336,9 @@ func TestRealShapePolicyLoads(t *testing.T) {
 		t.Fatalf("shape %d/%d", cidrs, hosts)
 	}
 	// Through the /14 rule (port from a list) and through a suffix rule.
-	for lit, ok := range map[string]bool{"57.147.255.255": true, "57.148.0.0": false, "57.143.255.255": false} {
+	for lit, ok := range map[string]bool{"61.43.255.255": true, "61.44.0.0": false, "61.39.255.255": false} {
 		f.answers[lit] = addrs(lit)
-		c, st := f.p.dial(lit, 5222)
+		c, st := f.p.dial(lit, 8443)
 		if (c != nil) != ok || (st == 0) != ok {
 			t.Fatalf("%s: status %d", lit, st)
 		}
@@ -346,10 +346,10 @@ func TestRealShapePolicyLoads(t *testing.T) {
 			c.Close()
 		}
 	}
-	if _, st := f.p.dial("57.147.255.255", 8080); st != 1 {
+	if _, st := f.p.dial("61.43.255.255", 8080); st != 1 {
 		t.Fatalf("port outside the list: status %d", st)
 	}
-	f.answers["x.sub0.example.net"] = addrs("57.200.0.9")
+	f.answers["x.sub0.example.net"] = addrs("61.200.0.9")
 	c, st := f.p.dial("x.sub0.example.net", 993)
 	if c == nil || st != 0 {
 		t.Fatalf("suffix rule: status %d", st)
@@ -366,7 +366,7 @@ func TestLargePolicyLookups(t *testing.T) {
 		rules[i] = Rule{Host: "h" + strconv.Itoa(i) + ".example.org", Ports: []uint16{443}}
 	}
 	f := newFixture(t, rules)
-	f.answers["h1023.example.org"] = addrs("57.144.0.7")
+	f.answers["h1023.example.org"] = addrs("61.40.0.7")
 	for i := 0; i < 500; i++ {
 		c, st := f.p.dial("h1023.example.org", 443)
 		if st != 0 {
@@ -384,18 +384,21 @@ func TestLargePolicyLookups(t *testing.T) {
 
 func TestRefusedRanges(t *testing.T) {
 	for _, cidr := range []string{
-		"::ffff:0.0.0.0/96", "::ffff:0:0/96", "::ffff:57.0.0.0/104", "::ffff:57.144.0.0/110",
+		"::ffff:0.0.0.0/96", "::ffff:0:0/96", "::ffff:61.0.0.0/104", "::ffff:61.40.0.0/110",
 		"0.0.0.0/8", "0.1.0.0/16", "240.0.0.0/4", "240.0.0.0/14", "198.18.0.0/15", "198.19.0.0/16",
 		"192.0.0.0/24", "192.0.0.0/22", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
 		"203.0.112.0/22", "64:ff9b::/96", "64:ff9b::/32", "2002::/16", "2002::/32", "::/32",
-		"fec0::/32", "fe80::/10",
+		"fec0::/32", "fe80::/10", "192.88.99.0/24", "192.88.96.0/22", "64:ff9b:1::/48", "64:ff9b:1:2::/64",
+		"100::/64", "100::/32", "2001:db8::/32", "2001:db8:1::/48", "3fff::/20", "3fff:100::/32",
+		// Wider IPv6 ranges that take in the IPv4-mapped range.
+		"::fffe:0:0/95", "::8000:0:0/81", "::ff00:0:0/88",
 	} {
 		_, err := New([]Rule{{CIDR: cidr, Ports: []uint16{443}}})
 		if err == nil {
 			t.Errorf("%s accepted", cidr)
 		}
 	}
-	for _, cidr := range []string{"192.0.3.0/24", "198.20.0.0/16", "198.17.0.0/16", "203.0.114.0/24", "2001:db8::/32", "2600::/32"} {
+	for _, cidr := range []string{"192.0.3.0/24", "198.20.0.0/16", "198.17.0.0/16", "203.0.114.0/24", "192.88.100.0/24", "2001:db9::/32", "2600::/32", "4000::/32"} {
 		if _, err := New([]Rule{{CIDR: cidr, Ports: []uint16{443}}}); err != nil {
 			t.Errorf("%s refused: %v", cidr, err)
 		}
@@ -410,14 +413,14 @@ func TestMappedRangeMessage(t *testing.T) {
 }
 
 func TestRangeMustBeMasked(t *testing.T) {
-	_, err := New([]Rule{{CIDR: "57.145.1.2/14", Ports: []uint16{443}}})
-	if err == nil || !strings.Contains(err.Error(), "57.144.0.0/14") {
+	_, err := New([]Rule{{CIDR: "61.41.1.2/14", Ports: []uint16{443}}})
+	if err == nil || !strings.Contains(err.Error(), "61.40.0.0/14") {
 		t.Fatalf("error %v", err)
 	}
 	if _, err := New([]Rule{{CIDR: "2600::1/32", Ports: []uint16{443}}}); err == nil {
 		t.Fatal("IPv6 range with host bits accepted")
 	}
-	if _, err := New([]Rule{{CIDR: "57.144.0.0/14", Ports: []uint16{443}}}); err != nil {
+	if _, err := New([]Rule{{CIDR: "61.40.0.0/14", Ports: []uint16{443}}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -426,12 +429,13 @@ func TestSpecialUseAddressesNotPublic(t *testing.T) {
 	for _, s := range []string{
 		"0.1.2.3", "240.0.0.1", "255.255.255.255", "198.18.0.1", "198.19.255.255", "192.0.0.8", "192.0.2.1",
 		"198.51.100.1", "203.0.113.1", "64:ff9b::a00:1", "2002:a00:1::1", "::10.0.0.1", "fec0::1", "::ffff:198.18.0.1",
+		"192.88.99.1", "64:ff9b:1::a9fe:a9fe", "100::1", "2001:db8::1", "3fff::1",
 	} {
 		if Public(netip.MustParseAddr(s)) {
 			t.Errorf("%s is public", s)
 		}
 	}
-	for _, s := range []string{"8.8.8.8", "57.144.0.1", "198.17.255.255", "198.20.0.1", "192.0.1.1", "2600::1", "2001:db8::1"} {
+	for _, s := range []string{"8.8.8.8", "61.40.0.1", "198.17.255.255", "198.20.0.1", "192.0.1.1", "2600::1", "2001:db9::1"} {
 		if !Public(netip.MustParseAddr(s)) {
 			t.Errorf("%s is not public", s)
 		}
@@ -440,7 +444,7 @@ func TestSpecialUseAddressesNotPublic(t *testing.T) {
 
 func TestHostRuleResolvingToSpecialUseFailsClosed(t *testing.T) {
 	f := newFixture(t, []Rule{{Host: "web.example.org", Ports: []uint16{443}}})
-	for _, a := range []string{"198.18.0.5", "240.1.1.1", "0.9.9.9", "64:ff9b::a00:1", "2002:a00:1::1"} {
+	for _, a := range []string{"198.18.0.5", "240.1.1.1", "0.9.9.9", "64:ff9b::a00:1", "2002:a00:1::1", "64:ff9b:1::a9fe:a9fe"} {
 		f.answers["web.example.org"] = addrs(a)
 		if c, st := f.p.dial("web.example.org", 443); c != nil || st != 1 {
 			t.Fatalf("%s dialed, status %d", a, st)
@@ -456,7 +460,8 @@ func TestHostRuleValidation(t *testing.T) {
 		"-a.example.org": false, "a-.example.org": false, "exa mple.org": false, "example.org/x": false,
 		"example.org:443": false, "*.example.org": false, "ex\x00ample.org": false, "пример.example.org": false,
 		"8.8.8.8": false, ".8.8.8.8": false, "::1": false, "[::1]": false, "2001:db8::1": false,
-		"57.144.0.1.": false, strings.Repeat("a", 64) + ".example.org": false,
+		"61.40.0.1.": false, strings.Repeat("a", 64) + ".example.org": false,
+		".4.4": false, ".8.4.4": false, "1.2.3": false, "host.123": false, ".example.123": false, "a.b2": true, "host.example.org1": true,
 		strings.Repeat("a.", 130) + "org": false,
 	} {
 		_, err := New([]Rule{{Host: h, Ports: []uint16{443}}})
@@ -480,7 +485,7 @@ func TestBoundaryRuleSets(t *testing.T) {
 		}
 	}
 	for cidr, ok := range map[string]bool{
-		"57.144.0.0/14": true, "57.144.0.0/13": false, "56.0.0.0/13": false, "56.0.0.0/14": true,
+		"61.40.0.0/14": true, "61.40.0.0/13": false, "60.0.0.0/13": false, "60.0.0.0/14": true,
 		"2600::/32": true, "2600::/31": false, "2600::/16": false,
 	} {
 		if _, err := New([]Rule{{CIDR: cidr, Ports: []uint16{443}}}); (err == nil) != ok {
@@ -516,10 +521,19 @@ func BenchmarkDial1024Rules(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	p.lookup = func(context.Context, string) ([]netip.Addr, error) { return addrs("57.144.0.7"), nil }
+	p.lookup = func(context.Context, string) ([]netip.Addr, error) { return addrs("61.40.0.7"), nil }
 	p.connect = func(context.Context, []netip.Addr, uint16) (net.Conn, error) { c, _ := net.Pipe(); return c, nil }
 	for i := 0; i < b.N; i++ {
 		c, _ := p.dial("h1023.example.org", 443)
 		c.Close()
+	}
+}
+
+// An IPv4-mapped literal reaches no IPv4 address through an IPv6 rule.
+func TestMappedLiteralThroughAnIPv6Rule(t *testing.T) {
+	f := newFixture(t, []Rule{{CIDR: "2600::/32", Ports: []uint16{443}}})
+	f.answers["::ffff:61.40.0.1"] = addrs("::ffff:61.40.0.1")
+	if c, st := f.p.dial("::ffff:61.40.0.1", 443); c != nil || st != 1 {
+		t.Fatalf("status %d", st)
 	}
 }

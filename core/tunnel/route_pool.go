@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -284,12 +285,20 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	host, _, _ := net.SplitHostPort(address)
 	anyRoute := ctx.Value(anyRouteKey{}) != nil
 	order := p.orderFor(net.ParseIP(host), anyRoute)
-	if background {
+	if background && len(order) > 0 {
 		order = slices.DeleteFunc(order, p.reserveRoute)
 		now := p.clock()
 		p.mu.Lock()
 		order = slices.DeleteFunc(order, func(i int) bool { return p.coldLazyLocked(i, now) })
 		p.mu.Unlock()
+		// Only reserve or cold routes could carry it: nothing was checked,
+		// which says nothing about the pool.
+		if len(order) == 0 {
+			if isIPv6Address(address) {
+				return nil, errNoProbeRouteIPv6
+			}
+			return nil, errNoProbeRoute
+		}
 	}
 	// No route can carry an IPv6 destination: not a failure of the pool.
 	if len(order) == 0 && isIPv6Address(address) && len(p.clients) > 0 {
@@ -529,6 +538,12 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	}
 	return nil, errors.New("all configured routes failed")
 }
+
+// errNoProbeRoute: a background check found no route it may use.
+var (
+	errNoProbeRoute     = errors.New("no route to check")
+	errNoProbeRouteIPv6 = fmt.Errorf("%w: %w", errIPv6Off, errNoProbeRoute)
+)
 
 func refusedKey(i int, address string) string { return strconv.Itoa(i) + "|" + address }
 

@@ -19,12 +19,32 @@ import (
 
 type subscriptionTestReply func(context.Context, *http.Request) *http.Response
 
+// subscriptionTestZ404 makes subscriptionTestDial answer the compressed file
+// with 404 on the same connection, before the reply handles the next request.
+var subscriptionTestZ404 bool
+
+// withMissingZ runs a test with the first-format file only, then again with
+// the compressed file asked for first and missing at every source.
+func withMissingZ(t *testing.T, run func(t *testing.T)) {
+	t.Run("first format", run)
+	t.Run("compressed missing", func(t *testing.T) {
+		subscriptionTestNoZ, subscriptionTestZ404 = false, true
+		t.Cleanup(func() { subscriptionTestNoZ, subscriptionTestZ404 = true, false })
+		run(t)
+	})
+}
+
 func subscriptionTestDial(reply subscriptionTestReply) SubscriptionDial {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {
 			defer server.Close()
-			req, err := http.ReadRequest(bufio.NewReader(server))
+			r := bufio.NewReader(server)
+			req, err := http.ReadRequest(r)
+			for err == nil && subscriptionTestZ404 && strings.HasSuffix(req.URL.Path, ".z.bin") {
+				subscriptionTestResponse(http.StatusNotFound, "").Write(server)
+				req, err = http.ReadRequest(r)
+			}
 			if err != nil {
 				return
 			}
@@ -93,167 +113,173 @@ func TestSubscriptionDirectStagger(t *testing.T) {
 		{name: "last winner first", remember: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cfg, raw, newer := subscriptionTestConfigNewer(t, "http://one.example.org", "http://two.example.org", "http://three.example.org")
-			sub := &cfg.Subscriptions[0]
-			if test.unchanged {
-				// Only the first source gets the saved tag; the others answer with a file.
-				sub.Revision, sub.ETag, sub.ETagSource, sub.Schema = 1, "saved", sub.Sources[0], subscriptionSchema
-			}
-			synctest.Test(t, func(t *testing.T) {
-				first := "one.example.org"
-				var ref SubscriptionRefresher
-				if test.remember {
-					first = "two.example.org"
-					ref.last = map[string]subscriptionPair{networkKey(cfg) + ":" + sub.ID: {sub.Sources[1], 0}}
+			withMissingZ(t, func(t *testing.T) {
+				cfg, raw, newer := subscriptionTestConfigNewer(t, "http://one.example.org", "http://two.example.org", "http://three.example.org")
+				sub := &cfg.Subscriptions[0]
+				if test.unchanged {
+					// Only the first source gets the saved tag; the others answer with a file.
+					sub.Revision, sub.ETag, sub.ETagSource, sub.Schema = 1, "saved", sub.Sources[0], subscriptionSchema
 				}
-				start := time.Now()
-				loserCanceled := make(chan struct{})
-				ref.directDial = func(ctx context.Context, network, address string) (net.Conn, error) {
-					if address == first+":80" {
-						if time.Since(start) != 0 {
-							t.Errorf("first direct dial at %v", time.Since(start))
-						}
-						if !test.unchanged && !test.remember {
-							<-ctx.Done()
-							close(loserCanceled)
-							return nil, ctx.Err()
-						}
-					} else if test.unchanged {
-						want := map[string]time.Duration{"two.example.org:80": 2 * time.Second, "three.example.org:80": 4 * time.Second}
-						if at, ok := want[address]; !ok || time.Since(start) != at || test.newer && address != "two.example.org:80" {
+				synctest.Test(t, func(t *testing.T) {
+					first := "one.example.org"
+					var ref SubscriptionRefresher
+					if test.remember {
+						first = "two.example.org"
+						ref.last = map[string]subscriptionPair{networkKey(cfg) + ":" + sub.ID: {sub.Sources[1], 0}}
+					}
+					start := time.Now()
+					loserCanceled := make(chan struct{})
+					ref.directDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+						if address == first+":80" {
+							if time.Since(start) != 0 {
+								t.Errorf("first direct dial at %v", time.Since(start))
+							}
+							if !test.unchanged && !test.remember {
+								<-ctx.Done()
+								close(loserCanceled)
+								return nil, ctx.Err()
+							}
+						} else if test.unchanged {
+							want := map[string]time.Duration{"two.example.org:80": 2 * time.Second, "three.example.org:80": 4 * time.Second}
+							if at, ok := want[address]; !ok || time.Since(start) != at || test.newer && address != "two.example.org:80" {
+								t.Errorf("unexpected direct dial %s at %v", address, time.Since(start))
+							}
+						} else if test.remember || address != "two.example.org:80" || time.Since(start) != 2*time.Second {
 							t.Errorf("unexpected direct dial %s at %v", address, time.Since(start))
 						}
-					} else if test.remember || address != "two.example.org:80" || time.Since(start) != 2*time.Second {
-						t.Errorf("unexpected direct dial %s at %v", address, time.Since(start))
-					}
-					dial := subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
-						if test.unchanged && strings.HasPrefix(req.Host, "one.example.org") {
-							if req.Header.Get("If-None-Match") != "saved" {
-								t.Error("missing conditional request")
+						dial := subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
+							if test.unchanged && strings.HasPrefix(req.Host, "one.example.org") {
+								if req.Header.Get("If-None-Match") != "saved" {
+									t.Error("missing conditional request")
+								}
+								return subscriptionTestResponse(http.StatusNotModified, "")
 							}
-							return subscriptionTestResponse(http.StatusNotModified, "")
-						}
-						if test.newer {
-							return subscriptionTestResponse(http.StatusOK, string(newer))
-						}
+							if test.newer {
+								return subscriptionTestResponse(http.StatusOK, string(newer))
+							}
+							return subscriptionTestResponse(http.StatusOK, string(raw))
+						})
+						return dial(ctx, network, address)
+					}
+					// Sources that answered directly are not asked through the tunnel.
+					tunnel := subscriptionTestDial(func(context.Context, *http.Request) *http.Response {
+						t.Error("unexpected tunnel dial: every source answered directly")
 						return subscriptionTestResponse(http.StatusOK, string(raw))
 					})
-					return dial(ctx, network, address)
-				}
-				// Sources that answered directly are not asked through the tunnel.
-				tunnel := subscriptionTestDial(func(context.Context, *http.Request) *http.Response {
-					t.Error("unexpected tunnel dial: every source answered directly")
-					return subscriptionTestResponse(http.StatusOK, string(raw))
+					out := ref.Refresh(context.Background(), cfg, []SubscriptionDial{tunnel})
+					got := out.Config.Subscriptions[0]
+					if test.unchanged && !test.newer {
+						if out.Changed || got.LastError != "unchanged" || time.Since(start) != 4*time.Second {
+							t.Fatalf("unchanged did not wait for the other sources: %q at %v", got.LastError, time.Since(start))
+						}
+					} else if test.newer {
+						first := got.SourceStats[sourceStatsKey(sub.Sources[0])]
+						if !out.Changed || got.ETagSource != sub.Sources[1] || time.Since(start) != 2*time.Second || first.Fail.HTTP != 0 || first.OK != 1 {
+							t.Fatalf("a newer file did not beat unchanged: changed %v at %v, first source %+v", out.Changed, time.Since(start), first)
+						}
+					} else if !out.Changed || got.ETagSource != sub.Sources[1] {
+						t.Fatal("second source did not win")
+					}
+					if !test.unchanged && !test.remember {
+						synctest.Wait()
+						select {
+						case <-loserCanceled:
+						default:
+							t.Fatal("losing direct dial continued")
+						}
+					}
 				})
-				out := ref.Refresh(context.Background(), cfg, []SubscriptionDial{tunnel})
-				got := out.Config.Subscriptions[0]
-				if test.unchanged && !test.newer {
-					if out.Changed || got.LastError != "unchanged" || time.Since(start) != 4*time.Second {
-						t.Fatalf("unchanged did not wait for the other sources: %q at %v", got.LastError, time.Since(start))
-					}
-				} else if test.newer {
-					first := got.SourceStats[sourceStatsKey(sub.Sources[0])]
-					if !out.Changed || got.ETagSource != sub.Sources[1] || time.Since(start) != 2*time.Second || first.Fail.HTTP != 0 || first.OK != 1 {
-						t.Fatalf("a newer file did not beat unchanged: changed %v at %v, first source %+v", out.Changed, time.Since(start), first)
-					}
-				} else if !out.Changed || got.ETagSource != sub.Sources[1] {
-					t.Fatal("second source did not win")
-				}
-				if !test.unchanged && !test.remember {
-					synctest.Wait()
-					select {
-					case <-loserCanceled:
-					default:
-						t.Fatal("losing direct dial continued")
-					}
-				}
 			})
 		})
 	}
 }
 
 func TestSubscriptionStaleDirectDoesNotCancelTunnel(t *testing.T) {
-	cfg, raw, newer := subscriptionTestConfigNewer(t, "http://stale.example.org", "http://fresh.example.org")
-	sub := &cfg.Subscriptions[0]
-	sub.Revision, sub.Schema = 1, subscriptionSchema
-	synctest.Test(t, func(t *testing.T) {
-		ref := SubscriptionRefresher{directDial: subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
-			if req.Host == "stale.example.org" {
+	withMissingZ(t, func(t *testing.T) {
+		cfg, raw, newer := subscriptionTestConfigNewer(t, "http://stale.example.org", "http://fresh.example.org")
+		sub := &cfg.Subscriptions[0]
+		sub.Revision, sub.Schema = 1, subscriptionSchema
+		synctest.Test(t, func(t *testing.T) {
+			ref := SubscriptionRefresher{directDial: subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
+				if req.Host == "stale.example.org" {
+					return subscriptionTestResponse(http.StatusOK, string(raw))
+				}
+				return subscriptionTestResponse(http.StatusNotFound, "")
+			})}
+			var tunnelCalls atomic.Int32
+			tunnel := subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
+				tunnelCalls.Add(1)
+				if req.Host == "stale.example.org" {
+					t.Error("a source that answered directly was dialled through the tunnel")
+				}
+				if req.Host == "fresh.example.org" {
+					return subscriptionTestResponse(http.StatusOK, string(newer))
+				}
 				return subscriptionTestResponse(http.StatusOK, string(raw))
+			})
+			out := ref.Refresh(context.Background(), cfg, []SubscriptionDial{tunnel})
+			got := out.Config.Subscriptions[0]
+			if !out.Changed || got.Revision != 2 || got.ETagSource != "http://fresh.example.org" || tunnelCalls.Load() == 0 {
+				t.Fatalf("newer file behind the tunnel was missed: changed %v revision %d error %q", out.Changed, got.Revision, got.LastError)
 			}
-			return subscriptionTestResponse(http.StatusNotFound, "")
-		})}
-		var tunnelCalls atomic.Int32
-		tunnel := subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
-			tunnelCalls.Add(1)
-			if req.Host == "stale.example.org" {
-				t.Error("a source that answered directly was dialled through the tunnel")
-			}
-			if req.Host == "fresh.example.org" {
-				return subscriptionTestResponse(http.StatusOK, string(newer))
-			}
-			return subscriptionTestResponse(http.StatusOK, string(raw))
 		})
-		out := ref.Refresh(context.Background(), cfg, []SubscriptionDial{tunnel})
-		got := out.Config.Subscriptions[0]
-		if !out.Changed || got.Revision != 2 || got.ETagSource != "http://fresh.example.org" || tunnelCalls.Load() == 0 {
-			t.Fatalf("newer file behind the tunnel was missed: changed %v revision %d error %q", out.Changed, got.Revision, got.LastError)
-		}
 	})
 }
 
 func TestSubscriptionTunnelDelay(t *testing.T) {
 	for _, withTunnel := range []bool{false, true} {
 		t.Run(strconv.FormatBool(withTunnel), func(t *testing.T) {
-			cfg, raw := subscriptionTestConfig(t, "http://example.org", "http://second.example.org")
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
-				ref := SubscriptionRefresher{directDial: subscriptionTestDial(func(ctx context.Context, req *http.Request) *http.Response {
-					if req.Host == "second.example.org" {
-						if time.Since(start) != 2*time.Second {
-							t.Errorf("second direct dial at %v", time.Since(start))
+			withMissingZ(t, func(t *testing.T) {
+				cfg, raw := subscriptionTestConfig(t, "http://example.org", "http://second.example.org")
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					ref := SubscriptionRefresher{directDial: subscriptionTestDial(func(ctx context.Context, req *http.Request) *http.Response {
+						if req.Host == "second.example.org" {
+							if time.Since(start) != 2*time.Second {
+								t.Errorf("second direct dial at %v", time.Since(start))
+							}
+							return subscriptionTestResponse(http.StatusNotFound, "")
 						}
-						return subscriptionTestResponse(http.StatusNotFound, "")
+						time.Sleep(21 * time.Second)
+						if ctx.Err() != nil {
+							t.Error("the direct attempt was canceled at the tunnel deadline")
+						}
+						return subscriptionTestResponse(http.StatusOK, string(raw))
+					})}
+					var dialers []SubscriptionDial
+					tunnelCalls := make(chan struct{}, 4)
+					if withTunnel {
+						dialers = []SubscriptionDial{
+							func(ctx context.Context, _, _ string) (net.Conn, error) {
+								if time.Since(start) != 20*time.Second {
+									t.Errorf("tunnel dial at %v", time.Since(start))
+								}
+								tunnelCalls <- struct{}{}
+								<-ctx.Done()
+								return nil, ctx.Err()
+							},
+							func(context.Context, string, string) (net.Conn, error) {
+								if time.Since(start) != 20*time.Second {
+									t.Errorf("tunnel dial at %v", time.Since(start))
+								}
+								tunnelCalls <- struct{}{}
+								return nil, errDestinationRefused
+							},
+						}
 					}
-					time.Sleep(21 * time.Second)
-					if ctx.Err() != nil {
-						t.Error("the direct attempt was canceled at the tunnel deadline")
+					out := ref.Refresh(context.Background(), cfg, dialers)
+					if !out.Changed || time.Since(start) != 21*time.Second {
+						t.Fatalf("direct did not win at 21s: %v, %v", out.Changed, time.Since(start))
 					}
-					return subscriptionTestResponse(http.StatusOK, string(raw))
-				})}
-				var dialers []SubscriptionDial
-				tunnelCalls := make(chan struct{}, 4)
-				if withTunnel {
-					dialers = []SubscriptionDial{
-						func(ctx context.Context, _, _ string) (net.Conn, error) {
-							if time.Since(start) != 20*time.Second {
-								t.Errorf("tunnel dial at %v", time.Since(start))
-							}
-							tunnelCalls <- struct{}{}
-							<-ctx.Done()
-							return nil, ctx.Err()
-						},
-						func(context.Context, string, string) (net.Conn, error) {
-							if time.Since(start) != 20*time.Second {
-								t.Errorf("tunnel dial at %v", time.Since(start))
-							}
-							tunnelCalls <- struct{}{}
-							return nil, errDestinationRefused
-						},
+					synctest.Wait()
+					stats := out.Config.Subscriptions[0].SourceStats[sourceStatsKey(cfg.Subscriptions[0].Sources[0])]
+					if withTunnel && (len(tunnelCalls) != 4 || stats.Tunnel.Tries != 2 || stats.Tunnel.Fail.Refused != 1 || stats.Tunnel.Fail.Net != 0) {
+						t.Fatalf("tunnel stats: %+v", stats.Tunnel)
 					}
-				}
-				out := ref.Refresh(context.Background(), cfg, dialers)
-				if !out.Changed || time.Since(start) != 21*time.Second {
-					t.Fatalf("direct did not win at 21s: %v, %v", out.Changed, time.Since(start))
-				}
-				synctest.Wait()
-				stats := out.Config.Subscriptions[0].SourceStats[sourceStatsKey(cfg.Subscriptions[0].Sources[0])]
-				if withTunnel && (len(tunnelCalls) != 4 || stats.Tunnel.Tries != 2 || stats.Tunnel.Fail.Refused != 1 || stats.Tunnel.Fail.Net != 0) {
-					t.Fatalf("tunnel stats: %+v", stats.Tunnel)
-				}
-				if !withTunnel && stats.Tunnel.Tries != 0 {
-					t.Fatalf("tunnel stats: %+v", stats.Tunnel)
-				}
+					if !withTunnel && stats.Tunnel.Tries != 0 {
+						t.Fatalf("tunnel stats: %+v", stats.Tunnel)
+					}
+				})
 			})
 		})
 	}

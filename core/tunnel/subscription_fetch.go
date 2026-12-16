@@ -100,6 +100,19 @@ type subscriptionFetchResult struct {
 	blob       []byte
 	etag, code string
 	z          bool // blob is a compressed file
+	// attempt and dial let the same source be asked again for the
+	// first-format file when a compressed one opens but cannot be applied.
+	attempt context.Context
+	dial    SubscriptionDial
+}
+
+// subscriptionZStallKey names a stalled compressed request on one path to a
+// source: a stall on one path says nothing about the other.
+func subscriptionZStallKey(zKey string, tunnel bool) string {
+	if tunnel {
+		return zKey + "|tunnel"
+	}
+	return zKey + "|direct"
 }
 
 // Refresh staggers direct requests before starting the tunnel race.
@@ -185,10 +198,11 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	launch := func(attempt context.Context, pair subscriptionPair, dial SubscriptionDial) {
 		pending++
 		zKey := subscriptionZKey(pair.source, fetching.ID)
-		skipZ := started.Before(r.zMissing[zKey])
+		tunnel := pair.dial < directIndex
+		skipZ := started.Before(r.zMissing[zKey]) || started.Before(r.zMissing[subscriptionZStallKey(zKey, tunnel)])
 		probe := r.legacyProbe[zKey]
 		go func() {
-			stats := subscriptionFetchStats{tunnel: pair.dial < directIndex, skipZ: skipZ, probeDue: !started.Before(probe.until), probeTag: probe.tag}
+			stats := subscriptionFetchStats{tunnel: tunnel, skipZ: skipZ, probeDue: !started.Before(probe.until), probeTag: probe.tag}
 			start := time.Now()
 			var blob []byte
 			var etag, code string
@@ -198,7 +212,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 				blob, etag, code = fetchSubscriptionLadder(attempt, fetching, pair.source, dial, steps, &stats)
 			}
 			stats.elapsed = time.Since(start)
-			results <- subscriptionFetchResult{stats, pair, blob, etag, code, stats.z}
+			results <- subscriptionFetchResult{stats, pair, blob, etag, code, stats.z, attempt, dial}
 		}()
 	}
 	// A source that gave a valid signed file directly is not asked again through the tunnel.
@@ -248,6 +262,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	// "Unchanged" is an answer, but another source may hold a newer file, so
 	// the first one is kept and accepted only if no source delivers one.
 	var held *subscriptionFetchResult
+	heldApplied := false
 	accept := func(result subscriptionFetchResult, code string) {
 		pair, stats := result.pair, result.stats
 		sub.LastError = code
@@ -257,6 +272,11 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 			r.last = make(map[string]subscriptionPair)
 		}
 		r.last[key] = pair
+		if result.z {
+			zKey := subscriptionZKey(pair.source, sub.ID)
+			delete(r.zMissing, zKey)
+			delete(r.zMissing, subscriptionZStallKey(zKey, stats.tunnel))
+		}
 		succeeded, tunnelWon = true, stats.tunnel
 		nextDirect, nextTunnel = nil, nil
 		cancelRace()
@@ -267,17 +287,11 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 		source := strings.TrimRight(pair.source, "/")
 		directKey := subscriptionNetworkSource{network, source}
 		sub.recordSourceFetch(pair.source, stats)
-		if stats.zMissing || stats.zStalled {
-			if r.zMissing == nil {
-				r.zMissing = make(map[string]time.Time)
-			}
-			hold := subscriptionZMissingFor
-			if !stats.zMissing {
-				hold = subscriptionZStalledFor
-			}
-			if until := time.Now().Add(hold); until.After(r.zMissing[subscriptionZKey(source, sub.ID)]) {
-				r.zMissing[subscriptionZKey(source, sub.ID)] = until
-			}
+		zKey := subscriptionZKey(source, sub.ID)
+		if stats.zMissing {
+			r.holdZ(zKey, subscriptionZMissingFor)
+		} else if stats.zStalled {
+			r.holdZ(subscriptionZStallKey(zKey, stats.tunnel), subscriptionZStalledFor)
 		}
 		if stats.probed {
 			if r.legacyProbe == nil {
@@ -316,6 +330,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 		if succeeded {
 			return
 		}
+		applied := false
 		if code == "" {
 			id, _ := hex.DecodeString(sub.ID)
 			open := links.OpenSubFile
@@ -331,6 +346,15 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 			candidate, err := ApplySubFileZ(out.Config, sub, opened.Bundle, result.z)
 			if errors.Is(err, links.ErrNotNewer) {
 				code = "unchanged"
+			} else if err != nil && result.z && result.attempt.Err() == nil {
+				// A compressed file that opens but cannot be applied here (it may
+				// carry more than this configuration takes): the same source is
+				// asked for the first-format file at once, and the compressed one
+				// is left alone there for a while.
+				r.holdZ(zKey, subscriptionZMissingFor)
+				sub.LastError = subscriptionError(err)
+				launch(result.attempt, pair, result.dial)
+				return
 			} else if err != nil {
 				sub.recordSourceFetch(pair.source, subscriptionFetchStats{failure: "bad", tunnel: stats.tunnel})
 				sub.LastError = subscriptionError(err)
@@ -350,6 +374,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 				if sameRevision {
 					// Not newer than what a source may still hold: keep asking the others.
 					code = "unchanged"
+					applied = true
 				}
 			}
 		}
@@ -364,9 +389,12 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 			delete(r.directFailed, directKey)
 		}
 		if code == "unchanged" {
-			if held == nil {
+			// The answer that applied the compressed file of the same revision
+			// is the one whose tag and source are kept.
+			if held == nil || applied || !held.z && result.z && !heldApplied {
 				result.code = code
 				held = &result
+				heldApplied = heldApplied || applied
 			}
 			// A stale answer from one source says nothing about the others: the
 			// tunnel tier and the deferred direct pass still run.
@@ -431,6 +459,17 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	out.Config.Subscriptions[index] = sub
 }
 
+// holdZ keeps the compressed file from being asked for under key until the
+// hold ends; a shorter hold never cuts a longer one.
+func (r *SubscriptionRefresher) holdZ(key string, hold time.Duration) {
+	if r.zMissing == nil {
+		r.zMissing = make(map[string]time.Time)
+	}
+	if until := time.Now().Add(hold); until.After(r.zMissing[key]) {
+		r.zMissing[key] = until
+	}
+}
+
 func subscriptionPairs(sources []string, first, end int, last subscriptionPair) []subscriptionPair {
 	var pairs []subscriptionPair
 	for di := first; di < end; di++ {
@@ -491,7 +530,11 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		return nil, "", "decrypt"
 	}
 	base := strings.TrimRight(source, "/") + "/" + sub.ID
-	attempt, cancel := context.WithTimeout(ctx, 40*time.Second)
+	window := 40 * time.Second
+	if !stats.skipZ {
+		window += zExtra()
+	}
+	attempt, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	var answered, connected atomic.Bool
 	defer func() { stats.answered = stats.answered || answered.Load() }()
@@ -539,7 +582,10 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 			}
 			return nil, file.etag, "unchanged"
 		case file.code == "http" && stats.busyStatus != 0:
-			// A busy source: the first-format file would meet the same.
+			// A busy source: the first-format file would meet the same. Without
+			// a time to come back, the busy answer may belong to the compressed
+			// name only, so the next refresh asks for the first-format file.
+			stats.zStalled = stats.retryAfter.IsZero()
 			return nil, "", "http"
 		case file.code == "network" && (attempt.Err() != nil || !outOfBudget && !answered.Load() && !connected.Load()):
 			// The whole attempt ended, or the dial failed outright: a second
@@ -558,11 +604,17 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		}
 		if attempt.Err() != nil {
 			stats.failure = "canceled"
+			stats.zMissing, stats.zStalled = false, false
 			return nil, "", "network"
 		}
 		stats.failure, stats.busyStatus, stats.retryAfter = "", 0, time.Time{}
 	}
 	file := fetchSubscriptionFile(attempt, client, sub, source, base+".bin", false, stats, &answered, "")
+	if file.code != "" && file.code != "unchanged" {
+		// Only a source that gave the first-format file shows that the
+		// compressed one is missing or slow there, not a path that fails.
+		stats.zMissing, stats.zStalled = false, false
+	}
 	return file.blob, file.etag, file.code
 }
 
@@ -604,9 +656,13 @@ func probeSubscriptionLegacy(attempt context.Context, client *http.Client, sub S
 	if !stats.probeDue || attempt.Err() != nil {
 		return nil, ""
 	}
-	stats.probed, stats.probeTagOut = true, ""
 	file := fetchSubscriptionFile(attempt, client, sub, source, address, false, stats, answered, stats.probeTag)
 	stats.failure, stats.busyStatus, stats.retryAfter = "", 0, time.Time{}
+	if file.code == "network" {
+		// No answer: the comparison is due again next time, with the old tag.
+		return nil, ""
+	}
+	stats.probed, stats.probeTagOut = true, ""
 	if file.code == "unchanged" {
 		stats.probeTagOut = file.etag
 		return nil, ""
