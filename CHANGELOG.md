@@ -6,8 +6,8 @@
 - Android: the update offer is shown above the status on the home screen, like on desktop.
 - A turn-v2 route can be marked as a normal route, so it sits in the usual priority order instead of after all other routes; a normal turn-v2 route is left out of start-up probes until it has carried a connection; older versions keep treating it as a backup route.
 - The home screen no longer calls a manually chosen route a backup route; the status text is split into separate lines.
-- The exit accepts a destination list of up to 1024 rules and ranges down to /14.
-- The exit refuses IPv4-mapped IPv6 ranges, special-use ranges and malformed host rules in its destination list.
+- The exit accepts a destination list of up to 1024 rules, IPv4 ranges down to /14 and IPv6 ranges down to /32.
+- The exit refuses ranges with host bits set (write `192.0.2.0/24`, not `192.0.2.1/24`), IPv6 ranges that reach into IPv4-mapped addresses, special-use ranges and malformed host rules in its destination list.
 
 ## 0.9.22
 
