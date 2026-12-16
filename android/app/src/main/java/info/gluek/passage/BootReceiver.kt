@@ -44,7 +44,7 @@ class BootReceiver : BroadcastReceiver() {
             Notification.Builder(context)
         }
         val open = PendingIntent.getActivity(
-            context, 3, Intent(context, MainActivity::class.java),
+            context, 3, Intent(context, MainActivity::class.java).addFlags(PassageTileService.OPEN_APP_FLAGS),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         nm.notify(NOTIFICATION_ID, b.setSmallIcon(R.drawable.ic_notification)
