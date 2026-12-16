@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -558,7 +559,7 @@ func open(ctx context.Context, dial Dial, address, byteRange string) (*http.Resp
 	if byteRange != "" {
 		req.Header.Set("Range", byteRange)
 	}
-	transport := &http.Transport{DialContext: dial, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: dial, DisableKeepAlives: true, TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}}}
 	resp, err := (&http.Client{Transport: transport}).Do(req)
 	if err != nil {
 		stop()

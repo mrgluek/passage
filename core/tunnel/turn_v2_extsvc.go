@@ -107,6 +107,11 @@ func newExtProvider(cfg map[string]string, dir ...string) (*extProvider, error) 
 	ws := *p.client
 	ws.Timeout = 0
 	ws.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if t, ok := ws.Transport.(*http.Transport); ok {
+		t = t.Clone()
+		announceHTTP1(t)
+		ws.Transport = t
+	}
 	p.wsClient = &ws
 	p.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
