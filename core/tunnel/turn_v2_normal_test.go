@@ -289,3 +289,24 @@ func TestNeverDialedLazyTURNV2MakesNoProviderCalls(t *testing.T) {
 		t.Fatalf("status lost the route: %+v", got)
 	}
 }
+
+// A pool whose only routes are a cold lazy one and a reserve one has nothing
+// to check in the background: that is no failure of the pool.
+func TestProbeWithNoRouteToCheckLeavesThePoolAlone(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var calls []string
+	p := lazyPool(&now, &calls, nil)
+	p.clients, p.uses, p.lazy, p.ids = p.clients[1:], p.uses[1:], p.lazy[1:], p.ids[1:]
+	p.ipv6 = []bool{true, true}
+	failures := 0
+	p.onFailure = func() { failures++ }
+	p.established.Store(true)
+	for _, address := range []string{"example.org:443", "[2001:db8::1]:443"} {
+		if _, err := p.probeDialContext(context.Background(), "tcp", address); !errors.Is(err, errNoProbeRoute) {
+			t.Fatalf("%s: %v", address, err)
+		}
+	}
+	if !p.established.Load() || failures != 0 || len(calls) != 0 {
+		t.Fatalf("established %v, failures %d, calls %v", p.established.Load(), failures, calls)
+	}
+}

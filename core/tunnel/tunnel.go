@@ -2442,6 +2442,7 @@ func (t *Tunnel) confirmViaTunnel(g *group, res probeResult) probeResult {
 		return res
 	}
 	var ok atomic.Bool
+	var unchecked atomic.Int32
 	var wg sync.WaitGroup
 	for _, hp := range hosts {
 		wg.Add(1)
@@ -2449,12 +2450,19 @@ func (t *Tunnel) confirmViaTunnel(g *group, res probeResult) probeResult {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(t.ctx, tunnelProbeTimeout)
 			defer cancel()
-			if t.probeHost(ctx, g, true, hp) == nil {
+			err := t.probeHost(ctx, g, true, hp)
+			if err == nil {
 				ok.Store(true)
+			} else if errors.Is(err, errNoProbeRoute) {
+				unchecked.Add(1)
 			}
 		}()
 	}
 	wg.Wait()
+	// No route was there to check: the tunnel is neither confirmed nor failed.
+	if int(unchecked.Load()) == len(hosts) {
+		return res
+	}
 	if ok.Load() || t.established() {
 		res.TunnelChecked, res.TunnelOK = true, ok.Load()
 	}
