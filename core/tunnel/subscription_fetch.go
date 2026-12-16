@@ -48,7 +48,7 @@ const (
 	// often per source and subscription (with a tag, so a repeat is a 304): a
 	// source that kept an old compressed file cannot hide a newer first-format
 	// one.
-	subscriptionLegacyProbeEvery = 6 * time.Hour
+	subscriptionLegacyProbeEvery = 24 * time.Hour
 )
 
 // Variables so that tests can shrink the windows.
@@ -493,7 +493,7 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 	base := strings.TrimRight(source, "/") + "/" + sub.ID
 	attempt, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	var answered atomic.Bool
+	var answered, connected atomic.Bool
 	defer func() { stats.answered = stats.answered || answered.Load() }()
 	// The transport detaches its dial context from request cancellation.
 	transport := &http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
@@ -501,6 +501,7 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		if err != nil {
 			return nil, err
 		}
+		connected.Store(true)
 		return &subscriptionResponseConn{Conn: conn, answered: &answered}, nil
 	}, DisableCompression: true}
 	defer transport.CloseIdleConnections()
@@ -512,6 +513,7 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		}
 		zctx, cancelZ := context.WithTimeout(attempt, budget)
 		file := fetchSubscriptionFile(zctx, client, sub, source, base+".z.bin", true, stats, &answered, "")
+		outOfBudget := zctx.Err() != nil
 		cancelZ()
 		var revision uint64
 		usable := false
@@ -539,12 +541,15 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		case file.code == "http" && stats.busyStatus != 0:
 			// A busy source: the first-format file would meet the same.
 			return nil, "", "http"
-		case file.code == "network" && !(attempt.Err() == nil && answered.Load()):
-			// Nothing answered, or the attempt ended: nothing to gain from a second request.
+		case file.code == "network" && (attempt.Err() != nil || !outOfBudget && !answered.Load() && !connected.Load()):
+			// The whole attempt ended, or the dial failed outright: a second
+			// request would meet the same.
 			return nil, "", "network"
 		case file.code == "network":
-			// The source answered and then failed: the other file may still
-			// come. The compressed request is not repeated for a few minutes.
+			// The compressed request ran out of its own budget or failed, answered
+			// or not: the first-format file still gets the whole original window
+			// and the failure is not held against the source. The compressed
+			// request is not repeated for a few minutes.
 			stats.zStalled = true
 		default:
 			// Missing, too large or unusable: take the first-format file and

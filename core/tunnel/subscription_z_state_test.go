@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -477,4 +478,89 @@ type netDialer struct{}
 
 func (netDialer) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
+// However the compressed request fails, the first-format file gets its whole
+// original window and the source is not marked failed for it.
+func TestCompressedFailureNeverShortensTheFirstFormatWindow(t *testing.T) {
+	oldZ, oldPlain := subscriptionZTimeout, subscriptionPlainTimeout
+	subscriptionZTimeout, subscriptionPlainTimeout = 300*time.Millisecond, 1500*time.Millisecond
+	t.Cleanup(func() { subscriptionZTimeout, subscriptionPlainTimeout = oldZ, oldPlain })
+	reset := func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	}
+	cases := []struct {
+		name string
+		z    http.HandlerFunc
+		dial time.Duration // delay before the first connection is made
+	}{
+		{"never answers", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, 0},
+		{"headers after the budget", func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(600 * time.Millisecond):
+				w.Write(make([]byte, 10))
+			case <-r.Context().Done():
+			}
+		}, 0},
+		{"headers then a stalled body", stall, 0},
+		{"reset after the handshake", reset, 0},
+		{"slow first byte (dial)", nil, 600 * time.Millisecond},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newZFiles(t)
+			srv := newZServer(t, f.s)
+			srv.mu.Lock()
+			if c.z != nil {
+				srv.handlers[f.s.ID+".z.bin"] = c.z
+			}
+			srv.mu.Unlock()
+			blob := f.legacy(1)
+			srv.mu.Lock()
+			srv.handlers[f.s.ID+".bin"] = func(w http.ResponseWriter, r *http.Request) {
+				// Slower than the compressed budget, inside the original window.
+				time.Sleep(900 * time.Millisecond)
+				w.Header().Set("Content-Length", strconv.Itoa(len(blob)))
+				w.Write(blob)
+			}
+			srv.mu.Unlock()
+			sub := withSources(f.s, srv.URL+"/base")
+			var first sync.Once
+			dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+				if c.dial > 0 {
+					first.Do(func() { time.Sleep(c.dial) })
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, address)
+			}
+			var stats subscriptionFetchStats
+			got, _, code := fetchSubscriptionLadder(context.Background(), sub, srv.URL+"/base", dial, nil, &stats)
+			if code != "" || len(got) == 0 || stats.failure != "" {
+				t.Fatalf("code %q, stats %+v", code, stats)
+			}
+			// Through the refresher: applied, and the source is not marked failed.
+			var ref SubscriptionRefresher
+			ref.directDial = dial
+			first = sync.Once{}
+			out := refresh(&ref, Config{Subscriptions: []Subscription{sub}})
+			if !out.Changed || out.Config.Subscriptions[0].Revision != 1 || len(ref.directFailed) != 0 {
+				t.Fatalf("%+v failed %v", out.Config.Subscriptions[0], ref.directFailed)
+			}
+		})
+	}
+}
+
+// A source without the compressed file costs no extra time.
+func TestMissingCompressedFileCostsNoDelay(t *testing.T) {
+	f := newZFiles(t)
+	srv := newZServer(t, f.s)
+	srv.serve(f.s.ID+".bin", "", f.legacy(1))
+	var ref SubscriptionRefresher
+	start := time.Now()
+	out := refresh(&ref, Config{Subscriptions: []Subscription{withSources(f.s, srv.URL+"/base")}})
+	if !out.Changed || time.Since(start) > time.Second {
+		t.Fatalf("%v %+v", time.Since(start), out.Config.Subscriptions[0])
+	}
 }
