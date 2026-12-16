@@ -16,8 +16,8 @@ android {
         applicationId = "info.gluek.passage"
         minSdk = 24
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.9.23"
+        versionCode = 49
+        versionName = "0.9.24"
     }
 
     // One APK per ABI plus a universal one with all of them.
