@@ -39,6 +39,7 @@ class MainActivity : ThemedActivity() {
     private lateinit var primary: Button
     private lateinit var secondary: Button
     private lateinit var manualBox: LinearLayout
+    private lateinit var channelsView: TextView
     private lateinit var subscriptionHint: TextView
     private lateinit var setup: LinearLayout
     private lateinit var batteryCard: LinearLayout
@@ -184,6 +185,8 @@ class MainActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@MainActivity, 12) }
         }
         col.addView(routesNoticeBox)
+        updates = UpdateSection(this, home = true)
+        col.addView(updates.view)
         val status = Ui.card(this).apply { setPadding(paddingLeft, paddingTop, paddingRight, Ui.dp(this@MainActivity, 12)) }
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         statusDot = Ui.dot(this, getColor(R.color.proxy_off_dot)).apply {
@@ -202,10 +205,10 @@ class MainActivity : ThemedActivity() {
         stateView = Ui.cardHeading(this, "")
         row.addView(stateView, LinearLayout.LayoutParams(0, -2, 1f))
         status.addView(row)
-        reasonView = Ui.hint(this, "").apply {
-            setPadding(0, Ui.dp(this@MainActivity, 10), 0, Ui.dp(this@MainActivity, 12))
-        }
+        reasonView = Ui.hint(this, "")
         status.addView(reasonView)
+        channelsView = Ui.hint(this, "")
+        status.addView(channelsView)
         status.setOnClickListener { details() }
         manualBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -231,8 +234,6 @@ class MainActivity : ThemedActivity() {
         status.addView(primary)
         status.addView(secondary)
         col.addView(status)
-        updates = UpdateSection(this, home = true)
-        col.addView(updates.view)
         setup = Ui.card(this)
         col.addView(setup)
         batteryCard = Ui.card(this).apply { visibility = View.GONE }
@@ -652,7 +653,14 @@ class MainActivity : ThemedActivity() {
         val plain = HomeSetup.plain(active, error, settings.hasLink, healthState, healthReason)
         stateView.text = getString(plain.title)
         val reason = getString(plain.reason(settings.appSeen))
-        reasonView.text = if (active) HomeSetup.withNetworkLimited(HomeSetup.showLimited(networkLimited, plain), getString(R.string.network_limited), plain.detail(reason, channelLine)) else reason
+        reasonView.text = if (active) HomeSetup.withNetworkLimited(HomeSetup.showLimited(networkLimited, plain), getString(R.string.network_limited), reason) else reason
+        val channels = if (active) HomeSetup.channelsLine(plain, channelLine) else ""
+        channelsView.text = channels
+        channelsView.visibility = if (channels.isEmpty()) View.GONE else View.VISIBLE
+        val gap = Ui.dp(this, 10)
+        val manual = settings.mode != "auto"
+        reasonView.setPadding(0, gap, 0, if (channels.isNotEmpty() || manual) gap else Ui.dp(this, 12))
+        channelsView.setPadding(0, 0, 0, if (manual) gap else Ui.dp(this, 12))
         renderDot(HomeSetup.dotFor(plain, SystemClock.elapsedRealtime() < trafficUntil))
     }
 

@@ -70,6 +70,7 @@ input[type=text]::placeholder, textarea::placeholder { color: var(--hint); opaci
 .hint { margin: 6px 0; }
 h2 { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 .hint { color: var(--muted); font-size: 13px; margin: 2px 0; white-space: pre-line; }
+#statusCard .hint:not(#sReason) { margin-top: 10px; }
 #updateStatus { margin: 8px 0 0; }
 #updateDetail { overflow-wrap: anywhere; user-select: text; }
 #homeUpdateProgress { width: 100%; margin-top: 8px; }
@@ -166,6 +167,7 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <div class="titleRow"><span class="dot" id="dot"></span><span class="ctitle" id="sTitle"></span></div>
     <p class="hint" id="sReason"></p>
     <p class="hint warn hidden" id="sError"></p>
+    <p class="hint hidden" id="sChannels"></p>
     <p class="hint hidden" id="sManual"></p>
     <p class="hint hidden" id="sSubHint"></p>
     <button class="wide hidden" id="sManualBack"></button>
@@ -588,10 +590,12 @@ function renderHome(v) {
   else if (!hasLink) second = [t("h_turn_on"), () => call("start").then(refresh, fail)];
   $("sTitle").textContent = v.title;
   document.title = v.caption;
-  const line = v.channels || reason;
-  const secondLine = v.limited && running && !v.error && hasLink ? t("net_limited") + (line ? " \u00b7 " + line : "") : line;
+  const secondLine = v.limited && running && !v.error && hasLink ? t("net_limited") + (reason ? " \u00b7 " + reason : "") : reason;
   $("sReason").textContent = secondLine;
   setHidden("sReason", !secondLine);
+  const channels = running && !v.error && hasLink ? v.channels || "" : "";
+  $("sChannels").textContent = channels;
+  setHidden("sChannels", !channels);
   $("sError").textContent = v.error || "";
   setHidden("sError", !v.error);
   $("sSubHint").textContent = v.subscription_hint || "";

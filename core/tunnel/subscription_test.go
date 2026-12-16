@@ -15,6 +15,10 @@ import (
 	links "github.com/mrgluek/passage-link/link"
 )
 
+// Most subscription tests serve one file; tests of the compressed file switch
+// this off. Set here, not in TestMain, so it holds on every platform.
+func init() { subscriptionTestNoZ = true }
+
 func subFixture(t *testing.T) (Subscription, ed25519.PrivateKey, links.Bundle) {
 	t.Helper()
 	pub, key, _ := ed25519.GenerateKey(nil)

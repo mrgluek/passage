@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -49,6 +50,10 @@ const (
 // destinations for ipv6OffFor, or until the network changes.
 const ipv6OffFor = 30 * time.Minute
 
+// lazyProbeWindow is how long a normal turn-v2 route stays in background
+// dials after it last carried a connection.
+const lazyProbeWindow = 15 * time.Minute
+
 type routePool struct {
 	log          *eventLog
 	onFailure    func()
@@ -56,6 +61,8 @@ type routePool struct {
 	ipv6         []bool
 	kinds        []string // route type per client, reported as the connection's via
 	uses         []string
+	lazy         []bool            // normal turn-v2 routes: left out of background dials until they carried a connection
+	lastWin      map[int]time.Time // route index -> last real connection it won
 	exits        []string
 	ids          []string
 	servers      []routeServer
@@ -92,6 +99,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 	for _, r := range routes {
 		var client soarClient
 		var server routeServer
+		lazy := false
 		switch r.Type {
 		case "my":
 			c, err := newMyClient(cfg.My)
@@ -130,9 +138,10 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				if err != nil {
 					continue
 				}
-				if r.Use == "" {
+				if r.Use == "" && !r.Normal {
 					r.Use = "reserve" // leans on a third party: tried only when nothing else is pending
 				}
+				lazy = r.Use == "" && r.Normal
 				client = c
 				server = routeServer{received: c.received} // no TLS server to probe: the network test has no stage for it
 				break
@@ -215,6 +224,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 		p.kinds = append(p.kinds, r.Type)
 		p.ids = append(p.ids, r.ID)
 		p.uses = append(p.uses, r.Use)
+		p.lazy = append(p.lazy, lazy)
 		p.exits = append(p.exits, r.Exit)
 		p.servers = append(p.servers, server)
 	}
@@ -275,8 +285,20 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	host, _, _ := net.SplitHostPort(address)
 	anyRoute := ctx.Value(anyRouteKey{}) != nil
 	order := p.orderFor(net.ParseIP(host), anyRoute)
-	if background {
+	if background && len(order) > 0 {
 		order = slices.DeleteFunc(order, p.reserveRoute)
+		now := p.clock()
+		p.mu.Lock()
+		order = slices.DeleteFunc(order, func(i int) bool { return p.coldLazyLocked(i, now) })
+		p.mu.Unlock()
+		// Only reserve or cold routes could carry it: nothing was checked,
+		// which says nothing about the pool.
+		if len(order) == 0 {
+			if isIPv6Address(address) {
+				return nil, errNoProbeRouteIPv6
+			}
+			return nil, errNoProbeRoute
+		}
 	}
 	// No route can carry an IPv6 destination: not a failure of the pool.
 	if len(order) == 0 && isIPv6Address(address) && len(p.clients) > 0 {
@@ -444,6 +466,12 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 				drain()
 				p.mark(r.i, false)
 				p.mu.Lock()
+				if !background && r.i < len(p.lazy) && p.lazy[r.i] {
+					if p.lastWin == nil {
+						p.lastWin = map[int]time.Time{}
+					}
+					p.lastWin[r.i] = p.clock()
+				}
 				delete(p.refused, refusedKey(r.i, address)) // it carries this address now
 				p.mu.Unlock()
 				p.established.Store(true)
@@ -510,6 +538,12 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	}
 	return nil, errors.New("all configured routes failed")
 }
+
+// errNoProbeRoute: a background check found no route it may use.
+var (
+	errNoProbeRoute     = errors.New("no route to check")
+	errNoProbeRouteIPv6 = fmt.Errorf("%w: %w", errIPv6Off, errNoProbeRoute)
+)
 
 func refusedKey(i int, address string) string { return strconv.Itoa(i) + "|" + address }
 
@@ -629,6 +663,17 @@ func (p *routePool) orderForLocked(ip net.IP, anyRoute bool) []int {
 		}
 	}
 	return append(append(append(append(ready, late...), reserve...), cooling...), stalled...)
+}
+
+// coldLazyLocked reports a lazy route that has not carried a connection
+// within lazyProbeWindow: background dials skip it, so it costs nothing until
+// real traffic reaches it. Callers hold p.mu.
+func (p *routePool) coldLazyLocked(i int, now time.Time) bool {
+	if i >= len(p.lazy) || !p.lazy[i] {
+		return false
+	}
+	won, ok := p.lastWin[i]
+	return !ok || now.Sub(won) > lazyProbeWindow
 }
 
 func (p *routePool) reserveRoute(i int) bool { return i < len(p.uses) && p.uses[i] == "reserve" }

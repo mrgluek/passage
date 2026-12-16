@@ -63,7 +63,13 @@ type Route struct {
 	// Direct lets an iroh route move from the relay to a direct UDP path
 	// when one works. It sits next to the wire, not in params: older apps
 	// ignore an unknown route key but reject an unknown parameter.
-	Direct bool           `json:"direct,omitempty" cbor:"direct,omitempty"`
+	Direct bool `json:"direct,omitempty" cbor:"direct,omitempty"`
+	// Normal puts a turn-v2 route in the usual priority order. Without it a
+	// turn-v2 route with no use value is a reserve route. It is a route key,
+	// not a use value or a param: older apps ignore an unknown route key and
+	// keep the route as a reserve route, while an unknown use value or
+	// parameter makes them skip the route.
+	Normal bool           `json:"normal,omitempty" cbor:"normal,omitempty"`
 	Params map[string]any `json:"params" cbor:"params"`
 }
 type Bundle struct {
@@ -698,7 +704,11 @@ func validZone(zone string) bool {
 	}
 	return true
 }
-func (b Bundle) Validate() ([]string, error) {
+func (b Bundle) Validate() ([]string, error) { return b.validate(MaxSiteGroups) }
+
+// validate checks a bundle with the given limit on site groups: the
+// subscription file of the first format keeps 16, the compressed one allows more.
+func (b Bundle) validate(maxSites int) ([]string, error) {
 	if len(b.Required) > 0 {
 		return nil, errors.New("unsupported required feature: update Passage")
 	}
@@ -729,7 +739,7 @@ func (b Bundle) Validate() ([]string, error) {
 	if err := ValidateReferences(b.References); err != nil {
 		return nil, err
 	}
-	if err := ValidateSites(b.Sites); err != nil {
+	if err := validateSites(b.Sites, maxSites); err != nil {
 		return nil, err
 	}
 	if err := ValidateApps(b.Apps); err != nil {
@@ -779,6 +789,9 @@ func Encode(b Bundle, key ed25519.PrivateKey) ([]byte, error) {
 
 // EncodeWithSigner keeps private-key storage outside the wire codec.
 func EncodeWithSigner(b Bundle, signer crypto.Signer) ([]byte, error) {
+	return encodeWithSigner(b, signer, MaxSiteGroups)
+}
+func encodeWithSigner(b Bundle, signer crypto.Signer, maxSites int) ([]byte, error) {
 	b.Signer = nil
 	if signer != nil {
 		public, ok := signer.Public().(ed25519.PublicKey)
@@ -787,7 +800,7 @@ func EncodeWithSigner(b Bundle, signer crypto.Signer) ([]byte, error) {
 		}
 		b.Signer = append([]byte(nil), public...)
 	}
-	if _, err := b.Validate(); err != nil {
+	if _, err := b.validate(maxSites); err != nil {
 		return nil, err
 	}
 	body, err := enc.Marshal(b)
@@ -817,13 +830,16 @@ func signBody(body, public []byte, signer crypto.Signer) ([]byte, error) {
 	return raw, err
 }
 func Decode(raw []byte, trusted []ed25519.PublicKey) (Decoded, error) {
+	return decodeBundle(raw, trusted, MaxSiteGroups)
+}
+func decodeBundle(raw []byte, trusted []ed25519.PublicKey, maxSites int) (Decoded, error) {
 	var b Bundle
 	result, err := decodeEnvelope(raw, trusted, &b)
 	if err != nil {
 		return Decoded{}, err
 	}
 	result.Bundle = b
-	result.Unsupported, err = b.Validate()
+	result.Unsupported, err = b.validate(maxSites)
 	if err != nil {
 		return Decoded{}, err
 	}

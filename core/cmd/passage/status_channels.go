@@ -40,6 +40,15 @@ func limitedLine(t tr, limited bool, line string) string {
 	return t.F("net_limited") + " · " + line
 }
 
+// channelLines is the per-app route lines under the verdict: shown only
+// while Passage works with a link and shows no error, as on Android.
+func channelLines(h tunnel.Health, lines string, hasLink bool, errText string) string {
+	if hasLink && errText == "" && (h.State == "working" || h.State == "limited") {
+		return lines
+	}
+	return ""
+}
+
 // statusDetail is the line under the status title: the channels while
 // Passage works, nothing otherwise, so the state's own reason shows.
 func statusDetail(t tr, h tunnel.Health, lines string) string {

@@ -310,3 +310,15 @@ func TestSameAppliedIgnoresNilVersusEmpty(t *testing.T) {
 		t.Fatal("a real edit is ignored")
 	}
 }
+
+// 0.9.22 stored schema 6 and did not read the normal key of turn-v2 routes:
+// its copy is applied again from the first-format file of the same revision.
+func TestCopyStoredBy0922IsAppliedAgain(t *testing.T) {
+	sub, _, bundle := subFixture(t)
+	cfg := appliedByOlderRelease(t, sub, bundle)
+	cfg.Subscriptions[0].Schema = 6
+	next, err := ApplySubFileZ(cfg, cfg.Subscriptions[0], bundle, false)
+	if err != nil || next.Subscriptions[0].Schema != subscriptionSchema {
+		t.Fatal(err)
+	}
+}

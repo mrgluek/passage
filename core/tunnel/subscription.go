@@ -20,6 +20,9 @@ import (
 // Only package tests enable HTTP fixtures.
 var subscriptionTestHTTP bool
 
+// subscriptionTestNoZ keeps a test on the first-format file only.
+var subscriptionTestNoZ bool
+
 // Subscription holds private subscription state; only SubscriptionStatus is public.
 type Subscription struct {
 	SourceStats   map[string]SubscriptionSourceStats `json:"source_stats,omitempty"`
@@ -47,10 +50,17 @@ type Subscription struct {
 	// Schema is the state format that applied this copy. A lower value means an
 	// older app stored it, so the next refresh applies the same revision again
 	// and picks up fields that app did not know.
-	Schema     int      `json:"schema,omitempty"`
-	ETag       string   `json:"etag,omitempty"`
-	ETagSource string   `json:"etag_source,omitempty"`
-	RouteIDs   []string `json:"route_ids,omitempty"`
+	Schema     int    `json:"schema,omitempty"`
+	ETag       string `json:"etag,omitempty"`
+	ETagSource string `json:"etag_source,omitempty"`
+	// ETagZ says the tag belongs to the compressed file, not the first-format one.
+	ETagZ bool `json:"etag_z,omitempty"`
+	// AppliedZ says the stored revision was applied from the compressed file,
+	// which is never less than the first-format file of the same revision. A
+	// copy applied from the first-format file (or by an older app, which does
+	// not write this field) takes the compressed file of the same revision once.
+	AppliedZ bool     `json:"applied_z,omitempty"`
+	RouteIDs []string `json:"route_ids,omitempty"`
 	// Collided holds routes of the last applied file that another owner held,
 	// so they can be taken when that owner goes away.
 	Collided  []links.Route `json:"collided_routes,omitempty"`
@@ -154,6 +164,12 @@ func (s Subscription) validate() error {
 
 // ApplySubFile applies an already opened bundle, preserving other owners and local edits.
 func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, error) {
+	return ApplySubFileZ(cfg, sub, bundle, false)
+}
+
+// ApplySubFileZ is ApplySubFile for a bundle that came from the compressed
+// file when z is set.
+func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (Config, error) {
 	id, err := hex.DecodeString(sub.ID)
 	if err != nil || !bytes.Equal(bundle.Sub, id) || !bytes.Equal(bundle.Signer, sub.Signer) {
 		return cfg, errors.New("signature")
@@ -166,9 +182,18 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 		return cfg, errors.New("signature")
 	}
 	if err := links.CheckRevision(cfg.Subscriptions[index].Revision, bundle.Revision); err != nil {
-		// The same signed revision is applied once more after an upgrade.
-		// A closing file is never taken that way.
-		if !errors.Is(err, links.ErrNotNewer) || cfg.Subscriptions[index].Schema >= subscriptionSchema || bundle.Closed {
+		// The same signed revision is applied once more after an upgrade, and
+		// the compressed file of a revision once after the first-format file
+		// of it (the compressed one lists everything, the first-format one may
+		// be cut). Never the other way round, and never a closing file.
+		stored := cfg.Subscriptions[index]
+		again := stored.Schema < subscriptionSchema
+		if z {
+			again = again || !stored.AppliedZ
+		} else {
+			again = again && !stored.AppliedZ
+		}
+		if !errors.Is(err, links.ErrNotNewer) || !again || bundle.Closed {
 			return cfg, err
 		}
 	}
@@ -178,7 +203,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	if bundle.Mode != "replace" {
 		return cfg, errors.New("signature")
 	}
-	if _, err := bundle.Validate(); err != nil {
+	if _, err := bundle.ValidateSubFile(); err != nil {
 		return cfg, err
 	}
 	if bundle.Closed {
@@ -267,6 +292,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 	}
 	sub.Revision = bundle.Revision
 	sub.Schema = subscriptionSchema
+	sub.AppliedZ = z
 	// The signed file carries the current name, so the owner can rename a
 	// subscription after it was installed.
 	if bundle.Name != "" && utf8.ValidString(bundle.Name) {
@@ -281,7 +307,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 		sub.BundleSources = slices.Clone(bundle.Sources)
 		sources := mergeSubscriptionSources(sub.BundleSources, sub.InviteSources)
 		if !slices.Equal(sources, sub.Sources) {
-			sub.ETag, sub.ETagSource = "", ""
+			sub.ETag, sub.ETagSource, sub.ETagZ = "", "", false
 		}
 		sub.Sources = sources
 		sub.SourceStats = sub.retainedSourceStats()
@@ -315,7 +341,7 @@ func ApplySubFile(cfg Config, sub Subscription, bundle links.Bundle) (Config, er
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 6
+const subscriptionSchema = 7
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -345,7 +371,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 			// A confirmed signer change retains ownership, but resets revision trust.
 			sub.RouteIDs = slices.Clone(old.RouteIDs)
 		} else {
-			sub.Revision, sub.RouteIDs, sub.Schema = old.Revision, slices.Clone(old.RouteIDs), old.Schema
+			sub.Revision, sub.RouteIDs, sub.Schema, sub.AppliedZ = old.Revision, slices.Clone(old.RouteIDs), old.Schema, old.AppliedZ
 			sub.Collided = slices.Clone(old.Collided)
 			sub.LastOK, sub.LastTry, sub.LastError = old.LastOK, old.LastTry, old.LastError
 			sub.SourceStats = old.SourceStats
@@ -362,7 +388,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 				sub.Sources = mergeSubscriptionSources(sub.BundleSources, sub.InviteSources)
 			}
 			if slices.Equal(sub.Sources, old.Sources) && bytes.Equal(sub.ReadKey, old.ReadKey) {
-				sub.ETag, sub.ETagSource = old.ETag, old.ETagSource
+				sub.ETag, sub.ETagSource, sub.ETagZ = old.ETag, old.ETagSource, old.ETagZ
 			}
 		}
 		sub.SourceStats = sub.retainedSourceStats()
@@ -387,7 +413,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 		}
 		// A seed that moved the revision makes the saved tag describe an older file.
 		if j := slices.IndexFunc(cfg.Subscriptions, func(s Subscription) bool { return s.ID == sub.ID }); j >= 0 && cfg.Subscriptions[j].Revision != before {
-			cfg.Subscriptions[j].ETag, cfg.Subscriptions[j].ETagSource = "", ""
+			cfg.Subscriptions[j].ETag, cfg.Subscriptions[j].ETagSource, cfg.Subscriptions[j].ETagZ = "", "", false
 		}
 	}
 	out.Config, err = cfg.Normalize()

@@ -10,6 +10,9 @@ const (
 	// decoder limit that all app versions share.
 	MaxSiteGroups = 16
 	MaxSiteHosts  = 120
+	// MaxSiteGroupsZ is the group limit of the compressed subscription file.
+	// It stays under the 128-element decoder limit.
+	MaxSiteGroupsZ = 64
 )
 
 // SiteGroup is a list of host names and the kind of route that may carry them.
@@ -40,8 +43,9 @@ func knownSiteVia(via string) bool {
 // version knows (smart, tunnel, tunnel-only, ru). A group of an unknown kind is ignored as
 // a whole, hosts included, so a later format can never make this version
 // reject a subscription. Publishers use ValidateSitesStrict.
-func ValidateSites(groups []SiteGroup) error {
-	if len(groups) > MaxSiteGroups {
+func ValidateSites(groups []SiteGroup) error { return validateSites(groups, MaxSiteGroups) }
+func validateSites(groups []SiteGroup, max int) error {
+	if len(groups) > max {
 		return errors.New("too many site groups")
 	}
 	for _, g := range groups {
@@ -61,13 +65,15 @@ func ValidateSites(groups []SiteGroup) error {
 }
 
 // ValidateSitesStrict is ValidateSites plus a check that every kind is known.
+// It allows the group count of the compressed subscription file; the first
+// format keeps MaxSiteGroups, so a publisher cuts its file to that.
 func ValidateSitesStrict(groups []SiteGroup) error {
 	for _, g := range groups {
 		if !knownSiteVia(g.Via) {
 			return errors.New("unknown site group kind")
 		}
 	}
-	return ValidateSites(groups)
+	return validateSites(groups, MaxSiteGroupsZ)
 }
 
 // ValidateSiteHost accepts a lower-case DNS name with at least two labels. A

@@ -195,3 +195,18 @@ func TestOnlyTypeKnowsMyRoute(t *testing.T) {
 		t.Fatalf("onlyType=%q", got)
 	}
 }
+
+func TestChannelLinesOnlyWhileWorking(t *testing.T) {
+	for state, want := range map[string]string{"working": "Mail: a", "limited": "Mail: a", "problem": "", "starting": ""} {
+		if got := channelLines(tunnel.Health{State: state}, "Mail: a", true, ""); got != want {
+			t.Errorf("%s: got %q, want %q", state, got, want)
+		}
+	}
+	// No link, or an error on the home screen: no route lines under it.
+	if got := channelLines(tunnel.Health{State: "working"}, "Mail: a", false, ""); got != "" {
+		t.Errorf("without a link: %q", got)
+	}
+	if got := channelLines(tunnel.Health{State: "working"}, "Mail: a", true, "store busy"); got != "" {
+		t.Errorf("with an error: %q", got)
+	}
+}
