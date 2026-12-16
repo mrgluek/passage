@@ -33,14 +33,28 @@ const (
 	subscriptionDirectBackoff = 30 * time.Minute
 	subscriptionMaxRetryAfter = time.Hour
 	// The plain direct try gets this much of the direct window; each later step at most subscriptionStepTimeout.
-	subscriptionPlainTimeout = 20 * time.Second
-	subscriptionStepTimeout  = 10 * time.Second
+	subscriptionStepTimeout = 10 * time.Second
 	// The compressed file is asked for first; it may take at most this much of
-	// an attempt (and at most half of what is left), so the first-format file
-	// still has time. A source where it is missing or unusable is not asked
-	// for it again for subscriptionZMissingFor.
-	subscriptionZTimeout    = 8 * time.Second
+	// an attempt (and at most half of what is left). The windows above grow by
+	// the same amount whenever it is asked for, so the first-format file keeps
+	// its whole window. A source where the file is missing or unusable is not
+	// asked for it again for subscriptionZMissingFor; one that answered and
+	// then stalled for the shorter subscriptionZStalledFor, so a slow link does
+	// not pay the compressed request on every refresh of a retry series.
 	subscriptionZMissingFor = 30 * time.Minute
+	subscriptionZStalledFor = 5 * time.Minute
+	// When the compressed file of a source is not newer than what is stored,
+	// the first-format file of that source is asked for as well, at most this
+	// often per source and subscription (with a tag, so a repeat is a 304): a
+	// source that kept an old compressed file cannot hide a newer first-format
+	// one.
+	subscriptionLegacyProbeEvery = 6 * time.Hour
+)
+
+// Variables so that tests can shrink the windows.
+var (
+	subscriptionPlainTimeout = 20 * time.Second
+	subscriptionZTimeout     = 5 * time.Second
 )
 
 type subscriptionNetworkSource struct {
@@ -54,8 +68,10 @@ type SubscriptionRefresher struct {
 	last         map[string]subscriptionPair
 	directFailed map[subscriptionNetworkSource]time.Time
 	retryAfter   map[string]time.Time
-	// zMissing remembers sources without a usable compressed file.
-	zMissing map[string]time.Time
+	// zMissing remembers (source, subscription) pairs without a usable
+	// compressed file; legacyProbe when the first-format file was last compared.
+	zMissing    map[string]time.Time
+	legacyProbe map[string]subscriptionProbe
 
 	directTimeout time.Duration
 	directDial    SubscriptionDial
@@ -63,6 +79,15 @@ type SubscriptionRefresher struct {
 	// answer; set per refresh, read under mu.
 	directSteps func() []SubscriptionDial
 }
+
+type subscriptionProbe struct {
+	until time.Time
+	tag   string
+}
+
+// subscriptionZKey names one subscription at one source: the compressed file
+// is published per subscription, so a miss for one says nothing about another.
+func subscriptionZKey(source, id string) string { return strings.TrimRight(source, "/") + "|" + id }
 
 type SubscriptionRefreshResult struct {
 	Config  Config `json:"config"`
@@ -86,6 +111,9 @@ func (r *SubscriptionRefresher) Refresh(ctx context.Context, cfg Config, dialers
 	maps.DeleteFunc(r.directFailed, func(_ subscriptionNetworkSource, until time.Time) bool { return !now.Before(until) })
 	maps.DeleteFunc(r.retryAfter, func(_ string, until time.Time) bool { return !now.Before(until) })
 	maps.DeleteFunc(r.zMissing, func(_ string, until time.Time) bool { return !now.Before(until) })
+	maps.DeleteFunc(r.legacyProbe, func(_ string, p subscriptionProbe) bool {
+		return !now.Before(p.until.Add(4 * subscriptionLegacyProbeEvery))
+	})
 	cfg.Subscriptions = slices.Clone(cfg.Subscriptions)
 	out := SubscriptionRefreshResult{Config: cfg}
 	busy := make(map[string]bool)
@@ -144,7 +172,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	defer cancelRace()
 	directTimeout := r.directTimeout
 	if directTimeout <= 0 {
-		directTimeout = 40 * time.Second
+		directTimeout = 40*time.Second + time.Duration(1+len(steps))*zExtra()
 	}
 	directCtx, cancelDirect := context.WithTimeout(race, directTimeout)
 	defer cancelDirect()
@@ -156,9 +184,11 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	pending := 0
 	launch := func(attempt context.Context, pair subscriptionPair, dial SubscriptionDial) {
 		pending++
-		skipZ := started.Before(r.zMissing[strings.TrimRight(pair.source, "/")])
+		zKey := subscriptionZKey(pair.source, fetching.ID)
+		skipZ := started.Before(r.zMissing[zKey])
+		probe := r.legacyProbe[zKey]
 		go func() {
-			stats := subscriptionFetchStats{tunnel: pair.dial < directIndex, skipZ: skipZ}
+			stats := subscriptionFetchStats{tunnel: pair.dial < directIndex, skipZ: skipZ, probeDue: !started.Before(probe.until), probeTag: probe.tag}
 			start := time.Now()
 			var blob []byte
 			var etag, code string
@@ -178,7 +208,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 	startTunnel := func() {
 		nextTunnel, nextDirect = nil, nil
 		var attempt context.Context
-		attempt, cancelTunnel = context.WithTimeout(race, subscriptionTunnelTimeout)
+		attempt, cancelTunnel = context.WithTimeout(race, subscriptionTunnelTimeout+zExtra())
 		for _, pair := range tunnelPairs {
 			if !answered[strings.TrimRight(pair.source, "/")] {
 				launch(attempt, pair, dialers[pair.dial])
@@ -237,11 +267,23 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 		source := strings.TrimRight(pair.source, "/")
 		directKey := subscriptionNetworkSource{network, source}
 		sub.recordSourceFetch(pair.source, stats)
-		if stats.zMissing {
+		if stats.zMissing || stats.zStalled {
 			if r.zMissing == nil {
 				r.zMissing = make(map[string]time.Time)
 			}
-			r.zMissing[source] = time.Now().Add(subscriptionZMissingFor)
+			hold := subscriptionZMissingFor
+			if !stats.zMissing {
+				hold = subscriptionZStalledFor
+			}
+			if until := time.Now().Add(hold); until.After(r.zMissing[subscriptionZKey(source, sub.ID)]) {
+				r.zMissing[subscriptionZKey(source, sub.ID)] = until
+			}
+		}
+		if stats.probed {
+			if r.legacyProbe == nil {
+				r.legacyProbe = make(map[string]subscriptionProbe)
+			}
+			r.legacyProbe[subscriptionZKey(source, sub.ID)] = subscriptionProbe{until: time.Now().Add(subscriptionLegacyProbeEvery), tag: stats.probeTagOut}
 		}
 		// A direct attempt that got no answer for a few seconds and was cut off
 		// when the tunnel won counts as failed too, so the wait is not repeated.
@@ -286,7 +328,7 @@ func (r *SubscriptionRefresher) refreshSubscription(ctx context.Context, out *Su
 				sub.LastError = subscriptionError(err)
 				return
 			}
-			candidate, err := ApplySubFile(out.Config, sub, opened.Bundle)
+			candidate, err := ApplySubFileZ(out.Config, sub, opened.Bundle, result.z)
 			if errors.Is(err, links.ErrNotNewer) {
 				code = "unchanged"
 			} else if err != nil {
@@ -419,8 +461,11 @@ func fetchSubscriptionLadder(ctx context.Context, sub Subscription, source strin
 		if i == 0 {
 			limit = subscriptionPlainTimeout
 		}
+		if !stats.skipZ {
+			limit += zExtra()
+		}
 		step, cancel := context.WithTimeout(ctx, limit)
-		*stats = subscriptionFetchStats{skipZ: stats.skipZ}
+		*stats = subscriptionFetchStats{skipZ: stats.skipZ, probeDue: stats.probeDue, probeTag: stats.probeTag}
 		blob, etag, code = fetchSubscriptionWithStats(step, sub, source, dial, stats)
 		cancel()
 		if code != "network" || stats.answered || ctx.Err() != nil {
@@ -466,14 +511,30 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 			budget = min(budget, time.Until(deadline)/2)
 		}
 		zctx, cancelZ := context.WithTimeout(attempt, budget)
-		file := fetchSubscriptionFile(zctx, client, sub, source, base+".z.bin", true, stats, &answered)
+		file := fetchSubscriptionFile(zctx, client, sub, source, base+".z.bin", true, stats, &answered, "")
 		cancelZ()
+		var revision uint64
+		usable := false
+		if file.code == "" {
+			revision, usable = file.usable(sub)
+		}
 		switch {
-		case file.code == "" && file.usable(sub):
+		case usable && (revision > sub.Revision || sub.Schema < subscriptionSchema || !sub.AppliedZ):
+			// New content, or the same revision that was applied from the
+			// first-format file (or by an older app) and is applied from this one.
 			stats.z = true
 			return file.blob, file.etag, ""
-		case file.code == "unchanged":
+		case usable || file.code == "unchanged":
+			// Nothing new in the compressed file. A source that kept an old
+			// one may hold a newer first-format file: compare, now and then.
 			stats.z = true
+			if blob, etag := probeSubscriptionLegacy(attempt, client, sub, source, base+".bin", stats, &answered); blob != nil {
+				stats.z = false
+				return blob, etag, ""
+			}
+			if usable {
+				return file.blob, file.etag, ""
+			}
 			return nil, file.etag, "unchanged"
 		case file.code == "http" && stats.busyStatus != 0:
 			// A busy source: the first-format file would meet the same.
@@ -482,7 +543,9 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 			// Nothing answered, or the attempt ended: nothing to gain from a second request.
 			return nil, "", "network"
 		case file.code == "network":
-			// The source answered and then failed: the other file may still come.
+			// The source answered and then failed: the other file may still
+			// come. The compressed request is not repeated for a few minutes.
+			stats.zStalled = true
 		default:
 			// Missing, too large or unusable: take the first-format file and
 			// leave the compressed one alone at this source for a while.
@@ -494,7 +557,7 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		}
 		stats.failure, stats.busyStatus, stats.retryAfter = "", 0, time.Time{}
 	}
-	file := fetchSubscriptionFile(attempt, client, sub, source, base+".bin", false, stats, &answered)
+	file := fetchSubscriptionFile(attempt, client, sub, source, base+".bin", false, stats, &answered, "")
 	return file.blob, file.etag, file.code
 }
 
@@ -506,28 +569,77 @@ type subscriptionFile struct {
 
 // usable reports whether a compressed file opens and is not older than the
 // stored revision; a file that is not usable is left for the first-format one.
-func (f subscriptionFile) usable(sub Subscription) bool {
+func (f subscriptionFile) usable(sub Subscription) (uint64, bool) {
 	id, err := hex.DecodeString(sub.ID)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	opened, err := links.OpenSubFileZ(f.blob, id, sub.ReadKey, ed25519.PublicKey(sub.Signer))
-	return err == nil && !errors.Is(links.CheckRevision(sub.Revision, opened.Bundle.Revision), links.ErrRollback)
+	if err != nil || errors.Is(links.CheckRevision(sub.Revision, opened.Bundle.Revision), links.ErrRollback) {
+		return 0, false
+	}
+	return opened.Bundle.Revision, true
+}
+
+// zExtra is how much longer an attempt may last when the compressed file is
+// asked for first.
+func zExtra() time.Duration {
+	if subscriptionTestNoZ {
+		return 0
+	}
+	return subscriptionZTimeout
+}
+
+// probeSubscriptionLegacy asks for the first-format file next to a compressed
+// file that has nothing new, when the last comparison at this source is old
+// enough. It returns the file only if it is a newer revision than the stored
+// one; any other outcome (not there, same revision, failure) is not an error:
+// the compressed file stands.
+func probeSubscriptionLegacy(attempt context.Context, client *http.Client, sub Subscription, source, address string, stats *subscriptionFetchStats, answered *atomic.Bool) ([]byte, string) {
+	if !stats.probeDue || attempt.Err() != nil {
+		return nil, ""
+	}
+	stats.probed, stats.probeTagOut = true, ""
+	file := fetchSubscriptionFile(attempt, client, sub, source, address, false, stats, answered, stats.probeTag)
+	stats.failure, stats.busyStatus, stats.retryAfter = "", 0, time.Time{}
+	if file.code == "unchanged" {
+		stats.probeTagOut = file.etag
+		return nil, ""
+	}
+	if file.code != "" {
+		return nil, ""
+	}
+	id, err := hex.DecodeString(sub.ID)
+	if err != nil {
+		return nil, ""
+	}
+	opened, err := links.OpenSubFile(file.blob, id, sub.ReadKey, ed25519.PublicKey(sub.Signer))
+	if err != nil {
+		return nil, ""
+	}
+	if opened.Bundle.Revision > sub.Revision {
+		return file.blob, file.etag
+	}
+	stats.probeTagOut = file.etag
+	return nil, ""
 }
 
 // fetchSubscriptionFile makes one request. It answers with the body (at most
 // the cap of its format) or a code; the tag is used for a conditional request
 // only when it belongs to the same file.
-func fetchSubscriptionFile(attempt context.Context, client *http.Client, sub Subscription, source, address string, z bool, stats *subscriptionFetchStats, answered *atomic.Bool) subscriptionFile {
+func fetchSubscriptionFile(attempt context.Context, client *http.Client, sub Subscription, source, address string, z bool, stats *subscriptionFetchStats, answered *atomic.Bool, tag string) subscriptionFile {
 	fail := func(code string) subscriptionFile { return subscriptionFile{code: code} }
 	req, err := http.NewRequestWithContext(attempt, http.MethodGet, address, nil)
 	if err != nil {
 		stats.failure = "http"
 		return fail("http")
 	}
-	conditional := sub.ETag != "" && sub.ETagSource == source && sub.ETagZ == z && sub.Schema >= subscriptionSchema
+	if tag == "" && sub.ETag != "" && sub.ETagSource == source && sub.ETagZ == z && sub.Schema >= subscriptionSchema && (!z || sub.AppliedZ) {
+		tag = sub.ETag
+	}
+	conditional := tag != ""
 	if conditional {
-		req.Header.Set("If-None-Match", sub.ETag)
+		req.Header.Set("If-None-Match", tag)
 	}
 	stats.started = true
 	resp, err := client.Do(req)
@@ -551,7 +663,7 @@ func fetchSubscriptionFile(attempt context.Context, client *http.Client, sub Sub
 			return subscriptionFile{code: "http", status: resp.StatusCode}
 		}
 		if etag == "" {
-			etag = sub.ETag
+			etag = tag
 		}
 		return subscriptionFile{etag: etag, code: "unchanged", status: resp.StatusCode}
 	}
