@@ -294,17 +294,38 @@ func FuzzOpenSubFileZ(f *testing.F) {
 	pub := key.Public().(ed25519.PublicKey)
 	blob, _ := SealSubFileZ(b, id, read, key)
 	raw, _ := EncodeWithSigner(b, key)
+	big := b
+	big.Sites = zSites(MaxSiteGroupsZ, 3)
+	bigRaw, _ := encodeWithSigner(big, key, MaxSiteGroupsZ)
 	f.Add(blob, []byte(nil))
 	f.Add(blob[:100], []byte{1})
 	f.Add([]byte("PSUB2"), raw)
 	f.Add(make([]byte, 1024+SubFileOverhead), flateBomb())
+	f.Add(blob, bigRaw)
 	f.Fuzz(func(t *testing.T, blob, payload []byte) {
+		check := func(d Decoded, err error) {
+			// Whatever opens was signed by the author's key.
+			if err == nil && (d.Signature != "trusted_author" || !bytes.Equal(d.Bundle.Signer, pub) || !bytes.Equal(d.Bundle.Sub, id)) {
+				t.Fatalf("opened with signature %q", d.Signature)
+			}
+		}
 		// Neither a hostile file nor hostile content under a valid seal may panic.
-		OpenSubFileZ(blob, id, read, pub)
+		check(OpenSubFileZ(blob, id, read, pub))
 		if len(payload) <= 8000 {
+			// The payload as the deflate stream itself.
 			sealed, err := sealPlainZ(payload, id, read, rand.Reader)
 			if err == nil {
-				OpenSubFileZ(sealed, id, read, pub)
+				check(OpenSubFileZ(sealed, id, read, pub))
+			}
+		}
+		if len(payload) <= MaxBytes {
+			// The payload as the signed bytes behind a real deflate stream, so
+			// mutated content reaches the bundle decoder.
+			packed, err := deflateBytes(payload)
+			if err == nil {
+				if sealed, err := sealPlainZ(packed, id, read, rand.Reader); err == nil {
+					check(OpenSubFileZ(sealed, id, read, pub))
+				}
 			}
 		}
 		inflateBounded(payload)
