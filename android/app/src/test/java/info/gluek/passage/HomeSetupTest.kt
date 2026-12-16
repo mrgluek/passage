@@ -109,4 +109,14 @@ class HomeSetupTest {
         assertEquals("Mail: a", HomeSetup.channelsLine(HomeSetup.Plain.LIMITED, "Mail: a"))
         assertEquals("", HomeSetup.channelsLine(HomeSetup.Plain.SLOW, "Mail: a"))
     }
+
+    @Test
+    fun plainReasonIsHiddenOnlyWhileWorkingWithChannels() {
+        assertEquals("", HomeSetup.reasonLine(HomeSetup.Plain.WORKING, "Apps connect.", "Mail: a"))
+        assertEquals("Apps connect.", HomeSetup.reasonLine(HomeSetup.Plain.WORKING, "Apps connect.", ""))
+        assertEquals("Slow.", HomeSetup.reasonLine(HomeSetup.Plain.LIMITED, "Slow.", "Mail: a"))
+        assertEquals("Slow.", HomeSetup.reasonLine(HomeSetup.Plain.SLOW, "Slow.", "Mail: a"))
+        assertEquals("No link.", HomeSetup.reasonLine(HomeSetup.Plain.NOT_SET_UP, "No link.", ""))
+        assertEquals("Failed.", HomeSetup.reasonLine(HomeSetup.Plain.START_FAILED, "Failed.", ""))
+    }
 }

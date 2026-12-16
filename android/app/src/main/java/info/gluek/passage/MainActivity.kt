@@ -652,15 +652,17 @@ class MainActivity : ThemedActivity() {
         val error = PassageService.lastError != null
         val plain = HomeSetup.plain(active, error, settings.hasLink, healthState, healthReason)
         stateView.text = getString(plain.title)
-        val reason = getString(plain.reason(settings.appSeen))
-        reasonView.text = if (active) HomeSetup.withNetworkLimited(HomeSetup.showLimited(networkLimited, plain), getString(R.string.network_limited), reason) else reason
         val channels = if (active) HomeSetup.channelsLine(plain, channelLine) else ""
+        val reason = HomeSetup.reasonLine(plain, getString(plain.reason(settings.appSeen)), channels)
+        val line = if (active) HomeSetup.withNetworkLimited(HomeSetup.showLimited(networkLimited, plain), getString(R.string.network_limited), reason) else reason
+        reasonView.text = line
+        reasonView.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
         channelsView.text = channels
         channelsView.visibility = if (channels.isEmpty()) View.GONE else View.VISIBLE
         val gap = Ui.dp(this, 10)
         val manual = settings.mode != "auto"
         reasonView.setPadding(0, gap, 0, if (channels.isNotEmpty() || manual) gap else Ui.dp(this, 12))
-        channelsView.setPadding(0, 0, 0, if (manual) gap else Ui.dp(this, 12))
+        channelsView.setPadding(0, if (line.isEmpty()) gap else 0, 0, if (manual) gap else Ui.dp(this, 12))
         renderDot(HomeSetup.dotFor(plain, SystemClock.elapsedRealtime() < trafficUntil))
     }
 

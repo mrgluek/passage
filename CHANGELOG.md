@@ -2,6 +2,7 @@
 
 ## 0.9.24
 
+- Home screen: while everything works, only the channel line is shown under the status, without the extra sentence.
 - HTTP route: the session token is sent in a generic header; the exit accepts both names.
 - Custom transports announce HTTP/1.1.
 - HTTP route: downloads are read through a larger buffer.

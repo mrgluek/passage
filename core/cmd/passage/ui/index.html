@@ -590,10 +590,11 @@ function renderHome(v) {
   else if (!hasLink) second = [t("h_turn_on"), () => call("start").then(refresh, fail)];
   $("sTitle").textContent = v.title;
   document.title = v.caption;
+  const channels = running && !v.error && hasLink ? v.channels || "" : "";
+  if (hs === "working" && channels) reason = "";
   const secondLine = v.limited && running && !v.error && hasLink ? t("net_limited") + (reason ? " \u00b7 " + reason : "") : reason;
   $("sReason").textContent = secondLine;
   setHidden("sReason", !secondLine);
-  const channels = running && !v.error && hasLink ? v.channels || "" : "";
   $("sChannels").textContent = channels;
   setHidden("sChannels", !channels);
   $("sError").textContent = v.error || "";
