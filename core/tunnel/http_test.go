@@ -22,6 +22,11 @@ import (
 )
 
 func httpFixture(t *testing.T) (*WSSClient, *HTTPExit, *httptest.Server) {
+	return httpFixtureWith(t, nil)
+}
+
+// httpFixtureWith changes each request before the exit sees it.
+func httpFixtureWith(t *testing.T, rewrite func(*http.Request)) (*WSSClient, *HTTPExit, *httptest.Server) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -55,6 +60,9 @@ func httpFixture(t *testing.T) (*WSSClient, *HTTPExit, *httptest.Server) {
 			t.Error("request exceeds CDN limits")
 			http.Error(w, "refused", 413)
 			return
+		}
+		if rewrite != nil {
+			rewrite(r)
 		}
 		exit.ServeHTTP(w, r)
 	}))
@@ -486,5 +494,90 @@ func TestHTTPReceivedCountsWireBytes(t *testing.T) {
 				t.Fatal("HTTP wire reads were not counted")
 			}
 		})
+	}
+}
+
+func TestHTTPSessionHeaderNames(t *testing.T) {
+	if httpSessionHeader == httpLegacySessionHeader {
+		t.Fatal("the client still sends the old header name")
+	}
+	if httpLegacySessionHeader != "X-Passage-Session" {
+		t.Fatal("the exit must keep accepting the old header name")
+	}
+	var seen []http.Header
+	var mu sync.Mutex
+	// New client, new exit: only the new name is on the wire.
+	client, _, _ := httpFixtureWith(t, func(r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+	})
+	conn, err := client.DialContext(context.Background(), "tcp", "mail.example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Write([]byte("ping"))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo %q, %v", buf, err)
+	}
+	conn.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 {
+		t.Fatal("no requests")
+	}
+	for _, h := range seen {
+		if h.Get(httpSessionHeader) == "" || h.Get(httpLegacySessionHeader) != "" {
+			t.Fatalf("headers %v", h)
+		}
+	}
+}
+
+func TestHTTPExitAcceptsLegacyHeader(t *testing.T) {
+	// Old client, new exit: the client's header is renamed to the old name.
+	client, _, _ := httpFixtureWith(t, func(r *http.Request) {
+		r.Header.Set(httpLegacySessionHeader, r.Header.Get(httpSessionHeader))
+		r.Header.Del(httpSessionHeader)
+	})
+	conn, err := client.DialContext(context.Background(), "tcp", "mail.example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.Write([]byte("old"))
+	buf := make([]byte, 3)
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "old" {
+		t.Fatalf("echo %q, %v", buf, err)
+	}
+}
+
+type readSizes struct {
+	r     io.Reader
+	sizes []int
+}
+
+func (s *readSizes) Read(p []byte) (int, error) {
+	s.sizes = append(s.sizes, len(p))
+	return s.r.Read(p)
+}
+
+func TestHTTPDownloadReadsLargeBlocks(t *testing.T) {
+	var packet bytes.Buffer
+	for i := 0; i < 400; i++ { // about 1.2 MB in 3072-byte chunks
+		binary.Write(&packet, binary.BigEndian, uint16(httpChunk))
+		packet.Write(make([]byte, httpChunk))
+	}
+	total := packet.Len()
+	src := &readSizes{r: &packet}
+	var out bytes.Buffer
+	if err := httpDownload(src, &out, func() {}); err != io.EOF {
+		t.Fatal(err)
+	}
+	if out.Len() != 400*httpChunk {
+		t.Fatalf("copied %d", out.Len())
+	}
+	if want := total/httpReadBuffer + 2; len(src.sizes) > want {
+		t.Fatalf("%d reads of the body for %d bytes, want at most %d", len(src.sizes), total, want)
 	}
 }

@@ -43,7 +43,7 @@ var builtinDoH = []dohServer{
 // dohClient makes the HTTPS client for a server; tests replace it.
 var dohClient = func(ips []string) *http.Client {
 	d := &net.Dialer{Timeout: 2 * time.Second}
-	tr := &http.Transport{DisableKeepAlives: true}
+	tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}}}
 	if len(ips) > 0 {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			_, port, _ := net.SplitHostPort(addr)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.24
+
+- HTTP route: the session token is sent in a generic header; the exit accepts both names.
+- Custom transports announce HTTP/1.1.
+- HTTP route: downloads are read through a larger buffer.
+
 ## 0.9.23
 
 - Subscriptions can be fetched as a compressed file that holds more routes and sites; older versions keep using the previous file. A copy that came from the previous file takes the compressed file of the same revision once.

@@ -117,6 +117,7 @@ func NewWSSClient(params links.WSSParams) (*WSSClient, error) {
 		transport.DialContext = pin.DialContext
 	}
 	transport.DialContext = countingDial(transport.DialContext)
+	announceHTTP1(transport)
 	return &WSSClient{pin: pin, params: params, httpClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, life: life, cancel: cancel}, nil
 }
 
@@ -930,4 +931,42 @@ func (st *wssStream) SetWriteDeadline(t time.Time) error {
 	st.wakeLocked()
 	st.mu.Unlock()
 	return nil
+}
+
+// announceHTTP1 makes the transport announce ALPN http/1.1. The standard
+// transport sends no ALPN for a WebSocket upgrade, so the handshake is done here.
+func announceHTTP1(tr *http.Transport) {
+	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dial := tr.DialContext
+		if dial == nil {
+			dial = (&net.Dialer{}).DialContext
+		}
+		raw, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		cfg := &tls.Config{}
+		if tr.TLSClientConfig != nil {
+			cfg = tr.TLSClientConfig.Clone()
+		}
+		if cfg.ServerName == "" {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				host = addr
+			}
+			cfg.ServerName = host
+		}
+		cfg.NextProtos = []string{"http/1.1"}
+		conn := tls.Client(raw, cfg)
+		if d := tr.TLSHandshakeTimeout; d > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, d)
+			defer cancel()
+		}
+		if err := conn.HandshakeContext(ctx); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
 }

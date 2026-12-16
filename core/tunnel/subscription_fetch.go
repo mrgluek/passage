@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -546,7 +547,7 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 		}
 		connected.Store(true)
 		return &subscriptionResponseConn{Conn: conn, answered: &answered}, nil
-	}, DisableCompression: true}
+	}, DisableCompression: true, TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if !stats.skipZ && !subscriptionTestNoZ {
