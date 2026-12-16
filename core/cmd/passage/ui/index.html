@@ -593,8 +593,9 @@ function renderHome(v) {
   const secondLine = v.limited && running && !v.error && hasLink ? t("net_limited") + (reason ? " \u00b7 " + reason : "") : reason;
   $("sReason").textContent = secondLine;
   setHidden("sReason", !secondLine);
-  $("sChannels").textContent = v.channels || "";
-  setHidden("sChannels", !v.channels);
+  const channels = running && !v.error && hasLink ? v.channels || "" : "";
+  $("sChannels").textContent = channels;
+  setHidden("sChannels", !channels);
   $("sError").textContent = v.error || "";
   setHidden("sError", !v.error);
   $("sSubHint").textContent = v.subscription_hint || "";

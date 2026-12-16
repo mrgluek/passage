@@ -648,7 +648,7 @@ func (a *App) viewLocked() (view, bool) {
 			st.Events = st.Events[len(st.Events)-30:]
 		}
 		v.Line = statustext.OneLine(a.t, st)
-		v.Channels = channelLines(st.Health, a.channels.sample(a.t, st, time.Now()))
+		v.Channels = channelLines(st.Health, a.channels.sample(a.t, st, time.Now()), v.HasLink, v.Error)
 		v.Limited = st.NetworkLimited
 		v.Health = st.Health
 		v.Forwards = st.Forwards
