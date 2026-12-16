@@ -27,14 +27,103 @@ const (
 	refusedTTL        = 5 * time.Second
 	cacheSize         = 1024
 	maxLookups        = 32
+	// The limits below exist so that a typo cannot open a huge range or an
+	// unreviewed list. What is checked when the rules load: at most 1024
+	// rules; native IPv4 ranges no wider than /14 and IPv6 ranges no wider
+	// than /32 (IPv4-mapped IPv6 ranges are refused); ranges written in their
+	// masked form; no range that overlaps a special-use range; host rules that
+	// are valid names, with at least two labels for a suffix; ports other than
+	// 0 and 25. At dial time, every address must pass Public (global unicast,
+	// not private, loopback, link-local, CGNAT or special-use), and a name that
+	// is not listed or does not resolve into a listed range fails closed.
+	maxRules = 1024
+	minBits4 = 14
+	minBits6 = 32
 )
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
-// Public reports whether ip is a global unicast address outside private ranges.
+// special lists ranges that are global unicast to the standard library but
+// are not public destinations: this-network, reserved, benchmarking, protocol
+// assignments, documentation, NAT64, 6to4, IPv4-compatible and site-local.
+var special = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// Public reports whether ip is a global unicast address outside private and
+// special-use ranges.
 func Public(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() && !cgnat.Contains(ip)
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || cgnat.Contains(ip) {
+		return false
+	}
+	for _, s := range special {
+		if s.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// validHostRule checks a host rule: a name, or a ".suffix" with at least two labels.
+func validHostRule(h string) error {
+	name := strings.TrimSuffix(strings.ToLower(h), ".")
+	suffix := strings.HasPrefix(name, ".")
+	name = strings.TrimPrefix(name, ".")
+	if _, err := netip.ParseAddr(name); err == nil {
+		return errors.New("invalid destination host: IP address")
+	}
+	if name == "" || len(name) > 253 {
+		return errors.New("invalid destination host")
+	}
+	labels := strings.Split(name, ".")
+	if suffix && len(labels) < 2 {
+		return errors.New("invalid destination host: suffix needs two labels")
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return errors.New("invalid destination host")
+		}
+		for _, c := range []byte(l) {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return errors.New("invalid destination host")
+			}
+		}
+	}
+	return nil
+}
+
+// validRange checks a CIDR rule.
+func validRange(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return p, errors.New("invalid destination range")
+	}
+	if p.Addr().Is4In6() {
+		return p, errors.New("invalid destination range: IPv4-mapped IPv6 ranges are not allowed, write an IPv4 range")
+	}
+	if p.Addr().Is4() && p.Bits() < minBits4 || p.Addr().Is6() && p.Bits() < minBits6 {
+		return p, errors.New("invalid destination range: too wide")
+	}
+	if m := p.Masked(); p != m {
+		return p, errors.New("invalid destination range: host bits set, masked form is " + m.String())
+	}
+	for _, s := range special {
+		if p.Overlaps(s) {
+			return p, errors.New("invalid destination range: overlaps special-use range " + s.String())
+		}
+	}
+	return p, nil
 }
 
 type entry struct {
@@ -68,7 +157,7 @@ func New(rules []Rule) (func(string, uint16) (net.Conn, byte), error) {
 }
 
 func newPolicy(rules []Rule) (*policy, error) {
-	if len(rules) == 0 || len(rules) > 256 {
+	if len(rules) == 0 || len(rules) > maxRules {
 		return nil, errors.New("configure allowed destinations")
 	}
 	prefixes := make([]netip.Prefix, len(rules))
@@ -77,11 +166,13 @@ func newPolicy(rules []Rule) (*policy, error) {
 			return nil, errors.New("invalid destination rule")
 		}
 		if r.CIDR != "" {
-			p, err := netip.ParsePrefix(r.CIDR)
-			if err != nil || p.Bits() < 16 || p.Addr().Is6() && p.Bits() < 32 {
-				return nil, errors.New("invalid destination range")
+			p, err := validRange(r.CIDR)
+			if err != nil {
+				return nil, errors.New(err.Error() + ": " + r.CIDR)
 			}
 			prefixes[i] = p
+		} else if err := validHostRule(r.Host); err != nil {
+			return nil, errors.New(err.Error() + ": " + r.Host)
 		}
 		for _, p := range r.Ports {
 			if p == 0 || p == 25 {
