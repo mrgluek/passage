@@ -167,16 +167,13 @@ jobs:
           test -n "$KEYSTORE_B64" || { echo "signing secrets missing" >&2; exit 1; }
           export PASSAGE_KEYSTORE="$RUNNER_TEMP/release.p12"
           echo "$KEYSTORE_B64" | base64 -d > "$PASSAGE_KEYSTORE"
-          # Each run replaces the other's APKs, so copy them out. The x86_64
-          # APK is its own run: the universal one has no x86_64 code.
-          mkdir -p "$RUNNER_TEMP/apks"
           ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-*-release.apk "$RUNNER_TEMP/apks/"
-          ./gradlew --no-daemon assembleRelease -PpassageAbi=x86_64
-          cp app/build/outputs/apk/release/app-x86_64-release.apk "$RUNNER_TEMP/apks/"
-          if unzip -l "$RUNNER_TEMP/apks/app-universal-release.apk" | grep -q lib/x86_64/; then
-            echo "x86_64 code in the universal APK" >&2; exit 1
-          fi
+          # The universal APK holds all three ABIs, each split only its own.
+          apk=app/build/outputs/apk/release
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$apk/app-universal-release.apk" | grep -q "lib/$abi/libpassage_iroh.so" || { echo "universal APK misses $abi" >&2; exit 1; }
+            unzip -l "$apk/app-$abi-release.apk" | grep -q "lib/$abi/libpassage.so" || { echo "$abi APK misses its library" >&2; exit 1; }
+          done
           rm -f "$PASSAGE_KEYSTORE"
 
       - name: Download passage-cli
@@ -194,7 +191,7 @@ jobs:
           PASSAGE_RELEASE_SSH_KEY: ${{ secrets.PASSAGE_RELEASE_SSH_KEY }}
           PASSAGE_SIGN_REQUIRED: ${{ vars.PASSAGE_SIGN_REQUIRED }}
         run: |
-          out="$RUNNER_TEMP/apks"
+          out=android/app/build/outputs/apk/release
           cp "$out/app-arm64-v8a-release.apk" "dist/passage-${TAG#v}-arm64.apk"
           cp "$out/app-armeabi-v7a-release.apk" "dist/passage-${TAG#v}-armv7.apk"
           cp "$out/app-universal-release.apk" "dist/passage-${TAG#v}-universal.apk"

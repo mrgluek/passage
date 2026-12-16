@@ -6,7 +6,7 @@
 - HTTP route: the session token is sent in a generic header; the exit accepts both names.
 - Custom transports announce HTTP/1.1.
 - HTTP route: downloads are read through a larger buffer.
-- Android: a separate x86_64 APK for Android on PCs, for example Waydroid.
+- Android: an x86_64 APK for Android on PCs, for example Waydroid; the universal APK includes x86_64.
 
 ## 0.9.23
 

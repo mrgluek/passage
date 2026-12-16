@@ -48,8 +48,8 @@ go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/pa
 go test -race ./...
 ```
 
-Shared libraries for `arm64-v8a` and `armeabi-v7a`, into
-`android/app/src/main/nativeLibs/`, and for `x86_64`, into `nativeLibsX86/`:
+Shared libraries for `arm64-v8a`, `armeabi-v7a` and `x86_64`, into
+`android/app/src/main/nativeLibs/`:
 
 ```bash
 scripts/build-native.sh
@@ -94,11 +94,9 @@ Android app (from `android/`):
 ./gradlew --no-daemon assembleRelease
 ```
 
-This builds one APK per arm ABI plus a universal one (arm only);
-`versionCode` becomes `versionCode * 10 + ABI digit` (universal 0,
-armeabi-v7a 1, arm64-v8a 2, x86_64 3). The x86_64 APK is a second run,
-`./gradlew --no-daemon assembleRelease -PpassageAbi=x86_64`, which packs only
-`nativeLibsX86/`, so the universal APK has no x86_64 code.
+This builds one APK per ABI plus a universal one; `versionCode` becomes
+`versionCode * 10 + ABI digit` (universal 0, armeabi-v7a 1, arm64-v8a 2,
+x86_64 3).
 Without signing variables the release APKs are unsigned, so they can't be
 installed by mistake: a debug-signed build could not be updated by real
 releases.
