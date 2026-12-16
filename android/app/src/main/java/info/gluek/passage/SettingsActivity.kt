@@ -670,7 +670,7 @@ class SettingsActivity : ThemedActivity() {
     /** Validates the saved link and says which zone it names; a bad one unfolds the fields. */
     private fun describeLink() {
         val link = settings.link
-        if (link.isEmpty() && settings.savedRoutes.isEmpty() && settings.subscriptions.isEmpty()) {
+        if (link.isEmpty() && settings.savedRoutes.isEmpty() && settings.subscriptionCount == 0) {
             linkInfo.text = getString(R.string.link_empty)
             linkInfo.visibility = View.VISIBLE
             setLinkOpen(true)

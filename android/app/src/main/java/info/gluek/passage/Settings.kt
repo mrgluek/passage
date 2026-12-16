@@ -58,6 +58,8 @@ class Settings(context: Context) {
 
     val subscriptions: List<JSONObject>
         get() = RoutesCache.of(routesConfig).subscriptions
+    val subscriptionCount: Int
+        get() = RoutesCache.of(routesConfig).subscriptionCount
 
     /** Compare and save together so an older refresh cannot overwrite a route edit. */
     fun saveCandidate(previous: String, config: JSONObject): Boolean = synchronized(configLock) {
@@ -164,7 +166,7 @@ class Settings(context: Context) {
         set(v) = prefs.edit().putBoolean("start_on_boot", v).apply()
 
     val hasLink: Boolean
-        get() = link.isNotEmpty() || RoutesCache.of(routesConfig).let { it.subscriptions.isNotEmpty() || it.hasSavedRoutes }
+        get() = link.isNotEmpty() || RoutesCache.of(routesConfig).let { it.hasSubscriptions || it.hasSavedRoutes }
 
     var appSeen: Boolean
         get() = prefs.getBoolean("app_seen", false)

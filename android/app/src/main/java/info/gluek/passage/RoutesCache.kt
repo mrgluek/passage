@@ -9,7 +9,7 @@ import org.json.JSONObject
  */
 object RoutesCache {
     class Parsed internal constructor(
-        val subscriptions: List<JSONObject>,
+        private val subscriptionRows: List<JSONObject>,
         private val installedRoutes: List<Settings.Route>,
         /** The config is empty: a stored link alone stands for the legacy route. */
         private val legacyForLink: Boolean,
@@ -17,6 +17,11 @@ object RoutesCache {
     ) {
         fun installed(hasLink: Boolean): List<Settings.Route> =
             if (legacyForLink && hasLink) LEGACY else installedRoutes
+
+        /** Fresh copies, so a caller cannot change the cached rows. */
+        val subscriptions: List<JSONObject> get() = subscriptionRows.map { JSONObject(it.toString()) }
+        val subscriptionCount: Int get() = subscriptionRows.size
+        val hasSubscriptions: Boolean get() = subscriptionRows.isNotEmpty()
 
         /** Fresh copies: callers edit them. */
         fun savedRoutes(): List<Settings.SavedRoute> = saved.map { it.copy() }

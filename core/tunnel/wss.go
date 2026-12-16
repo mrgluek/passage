@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -958,13 +959,18 @@ func announceHTTP1(tr *http.Transport) {
 		}
 		cfg.NextProtos = []string{"http/1.1"}
 		conn := tls.Client(raw, cfg)
+		hctx := ctx
 		if d := tr.TLSHandshakeTimeout; d > 0 {
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
+			hctx, cancel = context.WithTimeout(ctx, d)
 			defer cancel()
 		}
-		if err := conn.HandshakeContext(ctx); err != nil {
+		if err := conn.HandshakeContext(hctx); err != nil {
 			raw.Close()
+			if ctx.Err() == nil && hctx.Err() != nil {
+				// Only the handshake timer fired: keep the transport's wording.
+				return nil, fmt.Errorf("net/http: TLS handshake timeout: %w", err)
+			}
 			return nil, err
 		}
 		return conn, nil

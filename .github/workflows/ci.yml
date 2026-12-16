@@ -238,4 +238,6 @@ jobs:
       # Unsigned: only tagged releases get the signing key.
       - name: Build APK
         working-directory: ./android
-        run: ./gradlew --no-daemon assembleRelease lintRelease
+        run: |
+          ./gradlew --no-daemon assembleRelease lintRelease
+          ../scripts/check-apks.sh
