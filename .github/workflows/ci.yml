@@ -238,4 +238,8 @@ jobs:
       # Unsigned: only tagged releases get the signing key.
       - name: Build APK
         working-directory: ./android
-        run: ./gradlew --no-daemon assembleRelease lintRelease
+        run: |
+          ./gradlew --no-daemon assembleRelease lintRelease
+          ! unzip -l app/build/outputs/apk/release/app-universal-release-unsigned.apk | grep -q lib/x86_64/
+          ./gradlew --no-daemon assembleRelease -PpassageAbi=x86_64
+          unzip -l app/build/outputs/apk/release/app-x86_64-release-unsigned.apk | grep -q lib/x86_64/libpassage_iroh.so

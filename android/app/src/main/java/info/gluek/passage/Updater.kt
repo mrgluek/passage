@@ -158,7 +158,7 @@ object Updater {
 
     /** The release file for this phone: the first ABI that has one. */
     private fun target(): String = Build.SUPPORTED_ABIS
-        .firstNotNullOfOrNull { mapOf("arm64-v8a" to "arm64", "armeabi-v7a" to "armv7")[it] } ?: "arm64"
+        .firstNotNullOfOrNull { mapOf("arm64-v8a" to "arm64", "armeabi-v7a" to "armv7", "x86_64" to "x86_64")[it] } ?: "arm64"
 
     fun version(context: Context): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""

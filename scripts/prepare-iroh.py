@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned iroh helper with explicit relay selection.
 
-No arguments: both Android ABIs, 16-KB aligned, into the Android project.
+No arguments: the Android ABIs, 16-KB aligned, into the Android project (x86_64 apart from the arm ones).
 `desktop <rust-target> <out-file>`: one Linux or macOS binary for passage-cli.
 """
 import hashlib
@@ -25,7 +25,9 @@ IROH = "0.35.0"
 # apps read it and compare it with their own copy of this file.
 LABEL = (ROOT / "core/tunnel/iroh-helper.txt").read_text().strip()
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
-           "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi")}
+           "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi"),
+           "x86_64": ("x86_64-linux-android", "x86_64-linux-android")}
+LIBS = ROOT / "android/app/src/main"
 
 def aligned(path):
     if not path.exists(): return False
@@ -153,8 +155,8 @@ fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
     return source
 
 def android():
-    outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
-    stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
+    outputs = {abi: LIBS / ("nativeLibsX86" if abi == "x86_64" else "nativeLibs") / abi / "libpassage_iroh.so" for abi in TARGETS}
+    stamp = LIBS / "nativeLibs/.iroh-build"
     expected = REV + " relay-only-v8 16384 " + LABEL
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return

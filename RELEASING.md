@@ -54,6 +54,21 @@ key verifies in every build.
    signing tool accepts either key), then in a later commit make it
    `PASSAGE_UPDATE_PUBLIC_KEY` and make a fresh key the new next one.
 
+## Android APKs
+
+A release has `arm64`, `armv7`, `universal` (arm only) and `x86_64` APKs.
+The x86_64 one is a second Gradle run (`-PpassageAbi=x86_64`) with its own
+library directory, so check both before publishing:
+
+```
+unzip -l passage-<version>-universal.apk | grep lib/      # arm64-v8a, armeabi-v7a only
+unzip -l passage-<version>-x86_64.apk | grep lib/         # lib/x86_64 only
+```
+
+`update.json` lists `x86_64` next to the other APK targets; older apps ignore
+the key. Mirrors that copy the files named in `update.json` pick it up without
+a change.
+
 ## Antivirus warnings
 
 The release notes are the version's CHANGELOG section. When a detection of

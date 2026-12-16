@@ -8,6 +8,8 @@ plugins {
 // by real releases, which use another key.
 val releaseKeystore: String? = System.getenv("PASSAGE_KEYSTORE")
 
+val x86Only = project.findProperty("passageAbi") == "x86_64"
+
 android {
     namespace = "info.gluek.passage"
     compileSdk = 36
@@ -20,13 +22,20 @@ android {
         versionName = "0.9.23"
     }
 
-    // One APK per ABI plus a universal one.
+    // Default run: one APK per ABI plus a universal one, all arm. With
+    // -PpassageAbi=x86_64: only the x86_64 APK, from its own library
+    // directory, so the universal APK never carries x86_64 code.
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = true
+            if (x86Only) {
+                include("x86_64")
+                isUniversalApk = false
+            } else {
+                include("arm64-v8a", "armeabi-v7a")
+                isUniversalApk = true
+            }
         }
     }
 
@@ -58,12 +67,12 @@ android {
     packaging { jniLibs.useLegacyPackaging = true }
 
     // libpassage.so, built from core/cmd/libpassage.
-    sourceSets.getByName("main").jniLibs.srcDir("src/main/nativeLibs")
+    sourceSets.getByName("main").jniLibs.srcDir(if (x86Only) "src/main/nativeLibsX86" else "src/main/nativeLibs")
 }
 
 // versionCode * 10 + ABI digit, so a phone always gets the APK for its ABI
-// as the newer one: universal 0, armeabi-v7a 1, arm64-v8a 2.
-val abiDigit = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2)
+// as the newer one: universal 0, armeabi-v7a 1, arm64-v8a 2, x86_64 3.
+val abiDigit = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86_64" to 3)
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
