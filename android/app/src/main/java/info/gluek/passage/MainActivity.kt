@@ -184,6 +184,8 @@ class MainActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@MainActivity, 12) }
         }
         col.addView(routesNoticeBox)
+        updates = UpdateSection(this, home = true)
+        col.addView(updates.view)
         val status = Ui.card(this).apply { setPadding(paddingLeft, paddingTop, paddingRight, Ui.dp(this@MainActivity, 12)) }
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         statusDot = Ui.dot(this, getColor(R.color.proxy_off_dot)).apply {
@@ -231,8 +233,6 @@ class MainActivity : ThemedActivity() {
         status.addView(primary)
         status.addView(secondary)
         col.addView(status)
-        updates = UpdateSection(this, home = true)
-        col.addView(updates.view)
         setup = Ui.card(this)
         col.addView(setup)
         batteryCard = Ui.card(this).apply { visibility = View.GONE }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.23
+
+- Android: the update offer is shown above the status on the home screen, like on desktop.
+
 ## 0.9.22
 
 - Idle multipath connections use fewer resources.
