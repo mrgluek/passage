@@ -412,3 +412,16 @@ func TestClosedSub(t *testing.T) {
 		t.Fatal("closed merge accepted")
 	}
 }
+
+func TestSubFileKeepsDirect(t *testing.T) {
+	b, id, read, key := subFixture()
+	b.Routes[0].Direct = true
+	blob, err := SealSubFile(b, id, read, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := OpenSubFile(blob, id, read, key.Public().(ed25519.PublicKey))
+	if err != nil || len(got.Bundle.Routes) != 1 || !got.Bundle.Routes[0].Direct {
+		t.Fatal("direct lost through the sealed subscription file", err)
+	}
+}

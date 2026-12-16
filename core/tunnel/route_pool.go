@@ -130,7 +130,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				if err != nil {
 					continue
 				}
-				if r.Use == "" {
+				if r.Use == "" && !r.Normal {
 					r.Use = "reserve" // leans on a third party: tried only when nothing else is pending
 				}
 				client = c
