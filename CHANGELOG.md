@@ -4,6 +4,7 @@
 
 - Android: the update offer is shown above the status on the home screen, like on desktop.
 - The exit accepts a destination list of up to 1024 rules and ranges down to /14.
+- The exit refuses IPv4-mapped IPv6 ranges, special-use ranges and malformed host rules in its destination list.
 
 ## 0.9.22
 
