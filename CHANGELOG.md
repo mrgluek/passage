@@ -3,6 +3,7 @@
 ## 0.9.23
 
 - Android: the update offer is shown above the status on the home screen, like on desktop.
+- The home screen no longer calls a manually chosen route a backup route; the status text is split into separate lines.
 
 ## 0.9.22
 

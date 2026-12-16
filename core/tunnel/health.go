@@ -94,7 +94,7 @@ func health(s Status, now time.Time) Health {
 	switch {
 	case s.State == "offline" && s.LastResult.CanaryChecked:
 		return Health{State: "problem", Reason: "no_internet"}
-	case evidence && okConns > 0 && reserveOnly == okConns:
+	case evidence && okConns > 0 && reserveOnly == okConns && !routeMode(s.Mode):
 		return Health{State: "limited", Reason: "reserve"}
 	case evidence:
 		return Health{State: "working"}
