@@ -14,8 +14,8 @@ Website: <https://passage.gluek.info>
 
 1. Install the APK for your phone from
    [Releases](https://github.com/mrgluek/passage/releases) (`arm64` for most
-   phones, `armv7` for older 32-bit ones, `universal` if unsure) and check it
-   against `SHA256SUMS`.
+   phones, `armv7` for older 32-bit ones, `universal` if unsure, `x86_64` for
+   Android on PCs, for example Waydroid) and check it against `SHA256SUMS`.
 2. Tap the start button. Allow notifications and running in the background.
    If you received a link (`https://passage.gluek.info/link#…` or
    `passage://…`), open it or paste it in Settings: it adds a tunnel for
@@ -137,8 +137,8 @@ the GitHub releases and keeps it up to date:
 1. In Obtainium, tap **Add app** and enter
    `https://github.com/mrgluek/passage`, or open
    `obtainium://add/https://github.com/mrgluek/passage` on the phone.
-2. Under **Filter APKs by regular expression**, enter `arm64` (or `armv7`
-   for a 32-bit phone), so it always picks the APK for your phone.
+2. Under **Filter APKs by regular expression**, enter `arm64` (`armv7`
+   for a 32-bit phone, `x86_64` for Android on a PC), so it always picks the APK for your phone.
 3. Tap **Add**, then **Install**.
 
 Android only installs an update signed with the same key as the installed

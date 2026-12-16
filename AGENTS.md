@@ -48,7 +48,7 @@ go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/pa
 go test -race ./...
 ```
 
-Shared libraries for `arm64-v8a` and `armeabi-v7a`, into
+Shared libraries for `arm64-v8a`, `armeabi-v7a` and `x86_64`, into
 `android/app/src/main/nativeLibs/`:
 
 ```bash
@@ -95,7 +95,8 @@ Android app (from `android/`):
 ```
 
 This builds one APK per ABI plus a universal one; `versionCode` becomes
-`versionCode * 10 + ABI digit` (universal 0, armeabi-v7a 1, arm64-v8a 2).
+`versionCode * 10 + ABI digit` (universal 0, armeabi-v7a 1, arm64-v8a 2,
+x86_64 3).
 Without signing variables the release APKs are unsigned, so they can't be
 installed by mistake: a debug-signed build could not be updated by real
 releases.

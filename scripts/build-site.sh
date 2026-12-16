@@ -22,7 +22,7 @@ trap 'rm -rf "$work"' EXIT
 # Only this release: the universal APK is left out, since F-Droid clients
 # pick the APK for the phone's ABI.
 mkdir -p "$work/repo" "$work/metadata/$app"
-cp "$apks/passage-$version-arm64.apk" "$apks/passage-$version-armv7.apk" "$work/repo/"
+cp "$apks/passage-$version-arm64.apk" "$apks/passage-$version-armv7.apk" "$apks/passage-$version-x86_64.apk" "$work/repo/"
 cp "$root/fdroid/metadata/$app.yml" "$work/metadata/"
 cp -R "$root/fastlane/metadata/android/." "$work/metadata/$app/"
 cp "$root/fastlane/metadata/android/en-US/images/icon.png" "$work/icon.png"
