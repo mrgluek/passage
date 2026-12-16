@@ -50,6 +50,10 @@ object HomeSetup {
     fun channelsLine(plain: Plain, channels: String): String =
         if (plain == Plain.WORKING || plain == Plain.LIMITED) channels else ""
 
+    /** The plain reason is dropped while Passage works and the channel line says more. */
+    fun reasonLine(plain: Plain, reason: String, channels: String): String =
+        if (plain == Plain.WORKING && channels.isNotEmpty()) "" else reason
+
     /** The prefix belongs only to a running proxy with a link and no start error. */
     fun showLimited(limited: Boolean, plain: Plain): Boolean =
         limited && plain != Plain.NOT_SET_UP && plain != Plain.START_FAILED && plain != Plain.OFF
