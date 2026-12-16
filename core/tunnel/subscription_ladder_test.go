@@ -14,39 +14,41 @@ import (
 // A source whose name the system resolver cannot answer is reached through the
 // own resolver; failure classes stay as they were.
 func TestSubscriptionDirectLadderUsesOwnResolver(t *testing.T) {
-	cfg, raw := subscriptionTestConfig(t, "http://example.org")
-	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		var plain, direct []string
-		reply := subscriptionTestDial(func(context.Context, *http.Request) *http.Response {
-			return subscriptionTestResponse(http.StatusOK, string(raw))
-		})
-		tt := &Tunnel{mode: ModeAuto}
-		tt.siteDNS = fakeSiteDNS(nil, nil)
-		tt.ways[RouteDirect] = way{dial: func(ctx context.Context, n, a string) (net.Conn, error) {
-			mu.Lock()
-			direct = append(direct, a)
-			mu.Unlock()
-			if a == "192.0.2.1:80" {
-				return reply(ctx, n, a)
+	withMissingZ(t, func(t *testing.T) {
+		cfg, raw := subscriptionTestConfig(t, "http://example.org")
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			var plain, direct []string
+			reply := subscriptionTestDial(func(context.Context, *http.Request) *http.Response {
+				return subscriptionTestResponse(http.StatusOK, string(raw))
+			})
+			tt := &Tunnel{mode: ModeAuto}
+			tt.siteDNS = fakeSiteDNS(nil, nil)
+			tt.ways[RouteDirect] = way{dial: func(ctx context.Context, n, a string) (net.Conn, error) {
+				mu.Lock()
+				direct = append(direct, a)
+				mu.Unlock()
+				if a == "192.0.2.1:80" {
+					return reply(ctx, n, a)
+				}
+				return nil, errors.New("system dns failed")
+			}}
+			ref := SubscriptionRefresher{directSteps: tt.subscriptionDirectSteps, directDial: func(_ context.Context, _, a string) (net.Conn, error) {
+				plain = append(plain, a)
+				return nil, errors.New("system dns failed")
+			}}
+			start := time.Now()
+			out := ref.Refresh(context.Background(), cfg, nil)
+			if !out.Changed || out.Config.Subscriptions[0].LastError != "" {
+				t.Fatalf("changed %v, error %q", out.Changed, out.Config.Subscriptions[0].LastError)
 			}
-			return nil, errors.New("system dns failed")
-		}}
-		ref := SubscriptionRefresher{directSteps: tt.subscriptionDirectSteps, directDial: func(_ context.Context, _, a string) (net.Conn, error) {
-			plain = append(plain, a)
-			return nil, errors.New("system dns failed")
-		}}
-		start := time.Now()
-		out := ref.Refresh(context.Background(), cfg, nil)
-		if !out.Changed || out.Config.Subscriptions[0].LastError != "" {
-			t.Fatalf("changed %v, error %q", out.Changed, out.Config.Subscriptions[0].LastError)
-		}
-		if len(plain) != 1 || len(direct) != 1 || direct[0] != "192.0.2.1:80" {
-			t.Fatalf("plain %v, resolved %v", plain, direct)
-		}
-		if time.Since(start) > 40*time.Second {
-			t.Fatalf("took %v", time.Since(start))
-		}
+			if len(plain) != 1 || len(direct) != 1 || direct[0] != "192.0.2.1:80" {
+				t.Fatalf("plain %v, resolved %v", plain, direct)
+			}
+			if time.Since(start) > 40*time.Second {
+				t.Fatalf("took %v", time.Since(start))
+			}
+		})
 	})
 }
 

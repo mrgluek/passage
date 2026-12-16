@@ -137,13 +137,14 @@ func TestUpgradedCopyTakesTheCompressedFileOnce(t *testing.T) {
 		t.Fatal(string(raw), err)
 	}
 	var stored Subscription
-	if err := json.Unmarshal(raw, &stored); err != nil || stored.Schema != 6 {
+	if err := json.Unmarshal(raw, &stored); err != nil || stored.Schema != subscriptionSchema {
 		t.Fatal(err)
 	}
+	stored.Schema = 6
 	cfg.Subscriptions[0] = stored
 	var ref SubscriptionRefresher
 	out := refresh(&ref, cfg)
-	if got := out.Config.Subscriptions[0]; !out.Changed || siteHosts(got) != 40 || !got.AppliedZ || got.Schema != 6 {
+	if got := out.Config.Subscriptions[0]; !out.Changed || siteHosts(got) != 40 || !got.AppliedZ || got.Schema != subscriptionSchema {
 		t.Fatalf("hosts %d, %+v", siteHosts(got), got)
 	}
 	// With the same content in both files nothing visible changes: no restart.
@@ -280,7 +281,7 @@ func TestStateRoundTripThroughAnOlderApp(t *testing.T) {
 	raw, _ := json.Marshal(cfg.Subscriptions[0])
 	var generic map[string]any
 	json.Unmarshal(raw, &generic)
-	if generic["applied_z"] != true || generic["schema"].(float64) != 6 {
+	if generic["applied_z"] != true || generic["schema"].(float64) != subscriptionSchema {
 		t.Fatal(string(raw))
 	}
 	// What an app that does not know the field writes back.
@@ -427,7 +428,7 @@ func TestStalledCompressedRequestIsRememberedBriefly(t *testing.T) {
 	if reqs := srv.asked(); len(reqs) != 2 {
 		t.Fatalf("requests %v", reqs)
 	}
-	until := ref.zMissing[subscriptionZKey(f.s.Sources[0], f.s.ID)]
+	until := ref.zMissing[subscriptionZStallKey(subscriptionZKey(f.s.Sources[0], f.s.ID), false)]
 	if left := time.Until(until); left < subscriptionZStalledFor-10*time.Second || left > subscriptionZStalledFor {
 		t.Fatalf("remembered for %v", left)
 	}
@@ -484,7 +485,7 @@ func (netDialer) dial(ctx context.Context, network, address string) (net.Conn, e
 // original window and the source is not marked failed for it.
 func TestCompressedFailureNeverShortensTheFirstFormatWindow(t *testing.T) {
 	oldZ, oldPlain := subscriptionZTimeout, subscriptionPlainTimeout
-	subscriptionZTimeout, subscriptionPlainTimeout = 300*time.Millisecond, 1500*time.Millisecond
+	subscriptionZTimeout, subscriptionPlainTimeout = 500*time.Millisecond, 1500*time.Millisecond
 	t.Cleanup(func() { subscriptionZTimeout, subscriptionPlainTimeout = oldZ, oldPlain })
 	reset := func(w http.ResponseWriter, r *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
@@ -496,18 +497,21 @@ func TestCompressedFailureNeverShortensTheFirstFormatWindow(t *testing.T) {
 		name string
 		z    http.HandlerFunc
 		dial time.Duration // delay before the first connection is made
+		// How long the first-format answer takes: more than the original
+		// window minus what the compressed request used, less than the window.
+		bin time.Duration
 	}{
-		{"never answers", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, 0},
+		{"never answers", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, 0, 1300 * time.Millisecond},
 		{"headers after the budget", func(w http.ResponseWriter, r *http.Request) {
 			select {
-			case <-time.After(600 * time.Millisecond):
+			case <-time.After(800 * time.Millisecond):
 				w.Write(make([]byte, 10))
 			case <-r.Context().Done():
 			}
-		}, 0},
-		{"headers then a stalled body", stall, 0},
-		{"reset after the handshake", reset, 0},
-		{"slow first byte (dial)", nil, 600 * time.Millisecond},
+		}, 0, 1300 * time.Millisecond},
+		{"headers then a stalled body", stall, 0, 1300 * time.Millisecond},
+		{"reset after the handshake", reset, 0, 1300 * time.Millisecond},
+		{"slow first byte (dial)", nil, 600 * time.Millisecond, 1100 * time.Millisecond},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -521,8 +525,7 @@ func TestCompressedFailureNeverShortensTheFirstFormatWindow(t *testing.T) {
 			blob := f.legacy(1)
 			srv.mu.Lock()
 			srv.handlers[f.s.ID+".bin"] = func(w http.ResponseWriter, r *http.Request) {
-				// Slower than the compressed budget, inside the original window.
-				time.Sleep(900 * time.Millisecond)
+				time.Sleep(c.bin)
 				w.Header().Set("Content-Length", strconv.Itoa(len(blob)))
 				w.Write(blob)
 			}
@@ -562,5 +565,165 @@ func TestMissingCompressedFileCostsNoDelay(t *testing.T) {
 	out := refresh(&ref, Config{Subscriptions: []Subscription{withSources(f.s, srv.URL+"/base")}})
 	if !out.Changed || time.Since(start) > time.Second {
 		t.Fatalf("%v %+v", time.Since(start), out.Config.Subscriptions[0])
+	}
+}
+
+// A compressed file that opens but cannot be applied here (it carries more
+// routes than the configuration takes) leaves the source to the first-format
+// file of the same refresh, and is not asked for again for a while.
+func TestCompressedFileThatCannotApplyFallsBack(t *testing.T) {
+	f := newZFiles(t)
+	srv := newZServer(t, f.s)
+	bigger := f.b
+	bigger.Revision = 2
+	bigger.Routes = []links.Route{subRoute("one"), subRoute("two")}
+	z, err := links.SealSubFileZ(bigger, bigger.Sub, f.s.ReadKey, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.serve(f.s.ID+".z.bin", "", z)
+	srv.serve(f.s.ID+".bin", `"b2"`, f.legacy(2))
+	f.s.Sources = []string{srv.URL + "/base"}
+	cfg := Config{Subscriptions: []Subscription{f.s}}
+	for i := range 31 {
+		cfg.Routes = append(cfg.Routes, subRoute(fmt.Sprintf("own%d", i)))
+	}
+	var ref SubscriptionRefresher
+	out := refresh(&ref, cfg)
+	got := out.Config.Subscriptions[0]
+	if !out.Changed || got.Revision != 2 || got.AppliedZ || got.ETag != `"b2"` || len(out.Config.Routes) != 32 {
+		t.Fatalf("revision %d, error %q, routes %d", got.Revision, got.LastError, len(out.Config.Routes))
+	}
+	if reqs := srv.asked(); len(reqs) != 2 || reqs[0] != f.s.ID+".z.bin" || reqs[1] != f.s.ID+".bin" {
+		t.Fatalf("requests %v", reqs)
+	}
+	refresh(&ref, out.Config)
+	if reqs := srv.asked(); len(reqs) != 1 || reqs[0] != f.s.ID+".bin" {
+		t.Fatalf("requests %v", reqs)
+	}
+}
+
+// A busy answer on the compressed name without a time to come back sends the
+// next refresh to the first-format file; one with a time keeps the source off.
+func TestBusyCompressedFileIsSkippedNextTime(t *testing.T) {
+	f := newZFiles(t)
+	srv := newZServer(t, f.s)
+	srv.status(f.s.ID+".z.bin", http.StatusBadGateway)
+	srv.serve(f.s.ID+".bin", "", f.legacy(1))
+	f.s.Sources = []string{srv.URL + "/base"}
+	var ref SubscriptionRefresher
+	out := refresh(&ref, Config{Subscriptions: []Subscription{f.s}})
+	if out.Changed || len(srv.asked()) != 1 {
+		t.Fatalf("%+v", out.Config.Subscriptions[0])
+	}
+	out = refresh(&ref, out.Config)
+	if reqs := srv.asked(); !out.Changed || len(reqs) != 1 || reqs[0] != f.s.ID+".bin" {
+		t.Fatalf("requests %v, %+v", reqs, out.Config.Subscriptions[0])
+	}
+	srv.mu.Lock()
+	srv.handlers[f.s.ID+".z.bin"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}
+	srv.mu.Unlock()
+	ref = SubscriptionRefresher{}
+	refresh(&ref, Config{Subscriptions: []Subscription{f.s}})
+	if len(ref.zMissing) != 0 || ref.retryAfter[srv.URL+"/base"].IsZero() {
+		t.Fatalf("held %v, retry %v", ref.zMissing, ref.retryAfter)
+	}
+}
+
+// Only a source that gave the first-format file shows that the compressed
+// one is missing there: a failing source is not remembered as without it.
+func TestZMissingNeedsAFirstFormatAnswer(t *testing.T) {
+	f := newZFiles(t)
+	srv := newZServer(t, f.s)
+	srv.mu.Lock()
+	srv.handlers[f.s.ID+".bin"] = func(w http.ResponseWriter, r *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}
+	srv.mu.Unlock()
+	f.s.Sources = []string{srv.URL + "/base"}
+	var ref SubscriptionRefresher
+	refresh(&ref, Config{Subscriptions: []Subscription{f.s}})
+	if len(ref.zMissing) != 0 {
+		t.Fatalf("held %v", ref.zMissing)
+	}
+}
+
+// A stall on the direct path does not keep the tunnel from the compressed file.
+func TestZStallIsKeptPerPath(t *testing.T) {
+	f := newZFiles(t)
+	srv := newZServer(t, f.s)
+	srv.serve(f.s.ID+".z.bin", "", f.z(1))
+	srv.serve(f.s.ID+".bin", "", f.legacy(1))
+	f.s.Sources = []string{srv.URL + "/base"}
+	ref := SubscriptionRefresher{directDial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, fmt.Errorf("unreachable")
+	}}
+	key := subscriptionZKey(f.s.Sources[0], f.s.ID)
+	ref.holdZ(subscriptionZStallKey(key, false), time.Minute)
+	out := ref.Refresh(context.Background(), Config{Subscriptions: []Subscription{f.s}}, []SubscriptionDial{(&net.Dialer{}).DialContext})
+	if got := out.Config.Subscriptions[0]; !out.Changed || !got.AppliedZ {
+		t.Fatalf("%+v", got)
+	}
+	if reqs := srv.asked(); len(reqs) != 1 || reqs[0] != f.s.ID+".z.bin" {
+		t.Fatalf("requests %v", reqs)
+	}
+}
+
+// The source whose compressed file upgraded a copy of the same revision keeps
+// the tag and the first slot, even when a first-format source answered first.
+func TestSameRevisionUpgradeKeepsItsSource(t *testing.T) {
+	p := newZPair(t, 40)
+	legacyOnly := newZServer(t, p.s)
+	legacyOnly.serve(p.s.ID+".bin", `"b1"`, p.trimmed(1))
+	both := newZServer(t, p.s)
+	both.serve(p.s.ID+".z.bin", `"z1"`, p.full(1))
+	both.serve(p.s.ID+".bin", `"b1"`, p.trimmed(1))
+	cfg := p.applyLegacy(t, legacyOnly.URL+"/base", 1)
+	cfg.Subscriptions[0].Sources = []string{legacyOnly.URL + "/base", both.URL + "/base"}
+	var ref SubscriptionRefresher
+	out := refresh(&ref, cfg)
+	got := out.Config.Subscriptions[0]
+	if !out.Changed || !got.AppliedZ || siteHosts(got) != 40 || got.ETagSource != both.URL+"/base" || !got.ETagZ || got.ETag != `"z1"` {
+		t.Fatalf("%+v", got)
+	}
+	for _, last := range ref.last {
+		if last.source != both.URL+"/base" {
+			t.Fatalf("last %v", last)
+		}
+	}
+}
+
+// A comparison of the first-format file that got no answer is due again next time.
+func TestLegacyProbeWithoutAnswerIsNotRecorded(t *testing.T) {
+	p := newZPair(t, 40)
+	srv := newZServer(t, p.s)
+	srv.serve(p.s.ID+".z.bin", "", p.full(5))
+	srv.mu.Lock()
+	srv.handlers[p.s.ID+".bin"] = func(w http.ResponseWriter, r *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}
+	srv.mu.Unlock()
+	cfg := p.applyLegacy(t, srv.URL+"/base", 5)
+	z5, _ := links.OpenSubFileZ(p.full(5), p.b.Sub, p.s.ReadKey, p.s.Signer)
+	cfg, err := ApplySubFileZ(cfg, cfg.Subscriptions[0], z5.Bundle, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref SubscriptionRefresher
+	refresh(&ref, cfg)
+	if reqs := srv.asked(); len(reqs) < 2 || len(ref.legacyProbe) != 0 {
+		t.Fatalf("requests %v, probes %v", reqs, ref.legacyProbe)
+	}
+	srv.status(p.s.ID+".bin", 404)
+	refresh(&ref, cfg)
+	if len(ref.legacyProbe) != 1 {
+		t.Fatalf("probes %v", ref.legacyProbe)
 	}
 }

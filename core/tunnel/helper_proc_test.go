@@ -19,8 +19,6 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		return
 	}
-	// Most subscription tests serve one file; tests of the compressed file switch this off.
-	subscriptionTestNoZ = true
 	os.Exit(m.Run())
 }
 
