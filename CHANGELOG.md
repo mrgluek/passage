@@ -3,6 +3,7 @@
 ## 0.9.23
 
 - Android: the update offer is shown above the status on the home screen, like on desktop.
+- A turn-v2 route can be marked as a normal route, so it sits in the usual priority order instead of after all other routes; a normal turn-v2 route is left out of start-up probes until it has carried a connection; older versions keep treating it as a backup route.
 - The home screen no longer calls a manually chosen route a backup route; the status text is split into separate lines.
 
 ## 0.9.22

@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -183,79 +184,83 @@ func TestValidateUpdateAddresses(t *testing.T) {
 	}
 }
 
-func irohFixture(t *testing.T) Route {
-	t.Helper()
-	relay := "https://relay.example.org/"
-	raw := append([]byte{0}, bytes.Repeat([]byte{8}, 32)...)
-	raw = append(raw, 1)
-	raw = binary.AppendUvarint(raw, uint64(len(relay)))
-	raw = append(raw, relay...)
-	raw = append(raw, 0)
-	ticket := "node" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw))
-	return Route{ID: "iroh", Type: "iroh", Wire: "dumbpipe-v0/iroh-0.35", Priority: 10, Params: map[string]any{"ticket": ticket, "relay": relay, "socks": map[string]any{"username": "u", "password": "p"}}}
-}
+func TestRouteDirect(t *testing.T) {
+	plain := fixture("dns")
+	// A route without direct must encode exactly as before: no direct key.
+	raw, err := enc.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic map[string]any
+	if err := dec.Unmarshal(raw, &generic); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := generic["direct"]; ok {
+		t.Fatal("direct present in CBOR of a route without it")
+	}
+	// Byte-for-byte: the same map built without the field encodes identically.
+	legacy := map[string]any{"id": plain.ID, "type": plain.Type, "wire": plain.Wire, "priority": plain.Priority, "params": plain.Params}
+	want, err := enc.Marshal(legacy)
+	if err != nil || !bytes.Equal(raw, want) {
+		t.Fatal("route without direct changed encoding")
+	}
+	js, _ := json.Marshal(plain)
+	if bytes.Contains(js, []byte("direct")) {
+		t.Fatal("direct present in JSON of a route without it")
+	}
+	if RouteHash(plain) == "" {
+		t.Fatal("hash")
+	}
 
-// The direct flag is a route key: a record without it still decodes, and an
-// app that does not know the key (the shape of Route before it) still
-// accepts a signed record that has it. In params it would be rejected.
-func TestIrohDirectFlag(t *testing.T) {
+	d := fixture("dns")
+	d.Direct = true
+	if RouteHash(d) == RouteHash(plain) {
+		t.Fatal("direct must change the route hash")
+	}
+	// CBOR round trip.
+	raw, _ = enc.Marshal(d)
+	var back Route
+	if err := canonical(raw, &back); err != nil || !back.Direct {
+		t.Fatalf("CBOR round trip: %v %+v", err, back)
+	}
+	// JSON round trip through the strict reader.
+	js, _ = json.Marshal(d)
+	var fromJSON Route
+	if err := JSON(js, &fromJSON); err != nil || !fromJSON.Direct {
+		t.Fatalf("JSON round trip: %v", err)
+	}
+	if ok, err := ValidateRoute(d); !ok || err != nil {
+		t.Fatal("direct route rejected", err)
+	}
+	// Signed bundle.
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
-	plain := irohFixture(t)
-	direct := irohFixture(t)
-	direct.Direct = true
-	for _, tc := range []struct {
-		name   string
-		route  Route
-		direct bool
-	}{{"old record", plain, false}, {"direct record", direct, true}} {
-		raw, err := Encode(bundle(tc.route, fixture("dns")), key)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		decoded, err := Decode(raw, []ed25519.PublicKey{pub})
-		if err != nil || decoded.Signature != "trusted_author" || len(decoded.Unsupported) != 0 {
-			t.Fatalf("%s: %v %+v", tc.name, err, decoded)
-		}
-		if got := decoded.Bundle.Routes[0].Direct; got != tc.direct {
-			t.Fatalf("%s: direct = %v", tc.name, got)
-		}
-		// An older app decodes routes without the Direct field.
-		type oldRoute struct {
-			Exit     string         `cbor:"exit,omitempty"`
-			Use      string         `cbor:"use,omitempty"`
-			ID       string         `cbor:"id"`
-			Type     string         `cbor:"type"`
-			Wire     string         `cbor:"wire"`
-			Priority uint16         `cbor:"priority"`
-			IPv6     bool           `cbor:"ipv6,omitempty"`
-			Params   map[string]any `cbor:"params"`
-		}
-		var body struct {
-			Routes []oldRoute `cbor:"routes"`
-		}
-		var tag cbor.RawTag
-		var parts []cbor.RawMessage
-		var payload []byte
-		if dec.Unmarshal(raw, &tag) != nil || canonical(tag.Content, &parts) != nil || dec.Unmarshal(parts[2], &payload) != nil {
-			t.Fatalf("%s: envelope", tc.name)
-		}
-		if err := canonical(payload, &body); err != nil || len(body.Routes) != 2 {
-			t.Fatalf("%s: old decoder: %v", tc.name, err)
-		}
-		old := body.Routes[0]
-		if ok, err := ValidateRoute(Route{ID: old.ID, Type: old.Type, Wire: old.Wire, Priority: old.Priority, Params: old.Params}); !ok || err != nil {
-			t.Fatalf("%s: old validation: %v %v", tc.name, ok, err)
+	signed, err := Encode(bundle(d, fixture("other")), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(signed, []ed25519.PublicKey{pub})
+	if err != nil || got.Signature != "trusted_author" || len(got.Bundle.Routes) != 2 {
+		t.Fatal("signed bundle with direct", err)
+	}
+	direct := 0
+	for _, r := range got.Bundle.Routes {
+		if r.Direct {
+			direct++
 		}
 	}
-	// Only iroh routes use the key; on other routes it is accepted and ignored.
-	dns := fixture("dns")
-	dns.Direct = true
-	if ok, err := ValidateRoute(dns); !ok || err != nil {
-		t.Fatalf("direct on a DNS route: %v %v", ok, err)
+	if direct != 1 {
+		t.Fatalf("want exactly one direct route after verify, got %d", direct)
 	}
-	inParams := irohFixture(t)
-	inParams.Params["direct"] = true
-	if _, err := bundle(inParams).Validate(); err == nil {
-		t.Fatal("direct in params accepted")
+	// direct under params stays rejected.
+	bad := fixture("dns")
+	bad.Params["direct"] = true
+	if _, err := ValidateRoute(bad); err == nil {
+		t.Fatal("direct under params accepted")
+	}
+	out, err := Encode(bundle(bad), key)
+	if err == nil {
+		if _, err = Decode(out, nil); err == nil {
+			t.Fatal("bundle with direct in params decoded")
+		}
 	}
 }

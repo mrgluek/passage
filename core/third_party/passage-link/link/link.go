@@ -63,7 +63,13 @@ type Route struct {
 	// Direct lets an iroh route move from the relay to a direct UDP path
 	// when one works. It sits next to the wire, not in params: older apps
 	// ignore an unknown route key but reject an unknown parameter.
-	Direct bool           `json:"direct,omitempty" cbor:"direct,omitempty"`
+	Direct bool `json:"direct,omitempty" cbor:"direct,omitempty"`
+	// Normal puts a turn-v2 route in the usual priority order. Without it a
+	// turn-v2 route with no use value is a reserve route. It is a route key,
+	// not a use value or a param: older apps ignore an unknown route key and
+	// keep the route as a reserve route, while an unknown use value or
+	// parameter makes them skip the route.
+	Normal bool           `json:"normal,omitempty" cbor:"normal,omitempty"`
 	Params map[string]any `json:"params" cbor:"params"`
 }
 type Bundle struct {

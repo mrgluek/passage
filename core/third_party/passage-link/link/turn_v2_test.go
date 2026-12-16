@@ -191,3 +191,32 @@ func TestTURNV2FutureRouteIsSkippedNotFatal(t *testing.T) {
 		t.Fatalf("usable %+v", u.Providers)
 	}
 }
+
+func TestTURNV2NormalMarker(t *testing.T) {
+	plain := turnV2Route(secretEntry(nil))
+	plain.Use = ""
+	normal := plain
+	normal.Normal = true
+	if RouteHash(plain) == RouteHash(normal) {
+		t.Fatal("the marker must change the route hash")
+	}
+	raw, err := Encode(bundle(normal, fixture("wss")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw, nil)
+	if err != nil || len(decoded.Unsupported) != 0 || !decoded.Bundle.Routes[0].Normal || decoded.Bundle.Routes[0].Use != "" {
+		t.Fatalf("round trip: %v %+v", err, decoded)
+	}
+	raw, err = Encode(bundle(plain, fixture("wss")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err = Decode(raw, nil); err != nil || decoded.Bundle.Routes[0].Normal {
+		t.Fatalf("a route without the marker gained it: %v", err)
+	}
+	var back Route
+	if err := JSON([]byte(`{"id":"relay2","type":"turn","wire":"turn-v2","normal":true,"params":{}}`), &back); err != nil || !back.Normal {
+		t.Fatalf("JSON: %v %+v", err, back)
+	}
+}
