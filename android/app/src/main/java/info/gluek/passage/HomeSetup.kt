@@ -46,6 +46,10 @@ object HomeSetup {
         }
     }
 
+    /** The per-app route lines under the verdict, shown only while Passage works. */
+    fun channelsLine(plain: Plain, channels: String): String =
+        if (plain == Plain.WORKING || plain == Plain.LIMITED) channels else ""
+
     /** The prefix belongs only to a running proxy with a link and no start error. */
     fun showLimited(limited: Boolean, plain: Plain): Boolean =
         limited && plain != Plain.NOT_SET_UP && plain != Plain.START_FAILED && plain != Plain.OFF

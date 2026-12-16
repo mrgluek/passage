@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,5 +106,186 @@ func TestNormalTURNV2FailureCoolsDownAndDoesNotBlockOthers(t *testing.T) {
 	conn.Close()
 	if len(calls) == 0 || calls[0] != "v2" {
 		t.Fatalf("the route is not tried again after the cooldown: %v", calls)
+	}
+}
+
+type fetchCounter struct{ n int }
+
+func (c *fetchCounter) Kind() string { return "count" }
+func (c *fetchCounter) Fetch(context.Context) (Credentials, error) {
+	c.n++
+	return Credentials{}, errors.New("no credentials")
+}
+
+// lazyPool is a pool of a sleeping iroh-like route, a normal turn-v2-like
+// route (lazy) and a reserve route, with a fake clock.
+func lazyPool(now *time.Time, calls *[]string, first dialFunc) *routePool {
+	var mu sync.Mutex
+	rec := func(name string, f dialFunc) *poolFixture {
+		return &poolFixture{dial: func(c context.Context, n, a string) (net.Conn, error) {
+			mu.Lock()
+			*calls = append(*calls, name)
+			mu.Unlock()
+			return f(c, n, a)
+		}}
+	}
+	// A sleeping helper answers a probe at once, then fails the wake-up try.
+	n := 0
+	sleeping := func(context.Context, string, string) (net.Conn, error) {
+		n++
+		if n%2 == 1 {
+			return nil, errIrohSleeping
+		}
+		return nil, errors.New("helper not running")
+	}
+	if first == nil {
+		first = sleeping
+	}
+	return &routePool{
+		clients: []soarClient{rec("iroh", first), rec("ring", poolSuccess), rec("res", poolSuccess)},
+		ipv6:    make([]bool, 3),
+		uses:    []string{"", "", "reserve"},
+		lazy:    []bool{false, true, false},
+		ids:     []string{"iroh", "ring", "res"},
+		now:     func() time.Time { return *now },
+	}
+}
+
+func TestLazyNormalRouteIsLeftOutOfProbes(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var calls []string
+	p := lazyPool(&now, &calls, nil)
+	if _, err := p.probeDialContext(context.Background(), "tcp", "example.org:443"); err == nil {
+		t.Fatal("probe should fail with only a sleeping route")
+	}
+	if slices.Contains(calls, "ring") || slices.Contains(calls, "res") {
+		t.Fatalf("probe dialed %v", calls)
+	}
+}
+
+func TestLazyNormalRouteJoinsProbesForAWindowAfterAWin(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var calls []string
+	p := lazyPool(&now, &calls, func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("down") })
+	conn, err := p.DialContext(context.Background(), "tcp", "example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if !slices.Contains(calls, "ring") {
+		t.Fatalf("real traffic did not reach ring: %v", calls)
+	}
+	now = now.Add(lazyProbeWindow - time.Minute)
+	calls = nil
+	p.probeDialContext(context.Background(), "tcp", "example.org:443")
+	if !slices.Contains(calls, "ring") {
+		t.Fatalf("ring left out of probes inside the window: %v", calls)
+	}
+	now = now.Add(2 * time.Minute)
+	calls = nil
+	p.probeDialContext(context.Background(), "tcp", "example.org:443")
+	if slices.Contains(calls, "ring") {
+		t.Fatalf("ring still probed after the window: %v", calls)
+	}
+}
+
+func TestLazyNormalRouteStartsAtTheStaggerForTraffic(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var calls []string
+	release := make(chan struct{})
+	slow := func(c context.Context, _, _ string) (net.Conn, error) {
+		select {
+		case <-release:
+		case <-c.Done():
+		}
+		return nil, errors.New("slow")
+	}
+	p := lazyPool(&now, &calls, slow)
+	conn, err := p.DialContext(context.Background(), "tcp", "example.org:443")
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if !slices.Contains(calls, "ring") {
+		t.Fatalf("ring did not start behind a slow first route: %v", calls)
+	}
+}
+
+func TestLazyNormalRouteReachedAfterFailure(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var calls []string
+	p := lazyPool(&now, &calls, func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("down") })
+	conn, err := p.DialContext(context.Background(), "tcp", "example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if !slices.Equal(calls, []string{"iroh", "ring"}) {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestNonLazyRoutesAreProbedAsBefore(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var calls []string
+	p := lazyPool(&now, &calls, func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("down") })
+	p.lazy = []bool{false, false, false} // a normal non-turn-v2 route
+	conn, err := p.probeDialContext(context.Background(), "tcp", "example.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if !slices.Equal(calls, []string{"iroh", "ring"}) {
+		t.Fatalf("normal route not probed: %v", calls)
+	}
+	// A reserve route stays out of probes, lazy or not.
+	calls = nil
+	p.clients[1] = &poolFixture{dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("down") }}
+	p.probeDialContext(context.Background(), "tcp", "example.org:443")
+	if slices.Contains(calls, "res") {
+		t.Fatalf("reserve route probed: %v", calls)
+	}
+}
+
+func TestNeverDialedLazyTURNV2MakesNoProviderCalls(t *testing.T) {
+	routes := []links.Route{normalV2Route("ring", true, "")}
+	client, err := newRoutePool(Config{PrivateDir: t.TempDir(), Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	p := client.(*routePool)
+	if !p.lazy[0] {
+		t.Fatal("a normal turn-v2 route must be lazy")
+	}
+	counter := &fetchCounter{}
+	p.clients[0].(*WSSClient).turnV2.entries[0].creds.p = counter
+	now := time.Unix(1000, 0)
+	p.now = func() time.Time { return now }
+	k := 0
+	sleeping := &poolFixture{dial: func(context.Context, string, string) (net.Conn, error) {
+		k++
+		if k%2 == 1 {
+			return nil, errIrohSleeping
+		}
+		return nil, errors.New("helper not running")
+	}}
+	p.clients = append([]soarClient{sleeping}, p.clients...)
+	p.ipv6 = make([]bool, 2)
+	p.uses = []string{"", ""}
+	p.lazy = []bool{false, true}
+	p.ids = []string{"iroh", "ring"}
+	p.kinds = []string{"iroh", "turn"}
+	p.exits = []string{"", ""}
+	p.servers = make([]routeServer, 2)
+	for end := now.Add(2 * time.Hour); now.Before(end); now = now.Add(30 * time.Second) {
+		p.probeDialContext(context.Background(), "tcp", "example.org:443")
+	}
+	if counter.n != 0 {
+		t.Fatalf("%d provider fetches without traffic", counter.n)
+	}
+	if got := p.states(); len(got) != 2 || got[1].ID != "ring" {
+		t.Fatalf("status lost the route: %+v", got)
 	}
 }
