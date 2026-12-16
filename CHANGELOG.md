@@ -6,7 +6,11 @@
 - HTTP route: the session token is sent in a generic header; the exit accepts both names.
 - Custom transports announce HTTP/1.1.
 - HTTP route: downloads are read through a larger buffer.
+<<<<<<< HEAD
 - Android: an x86_64 APK for Android on PCs, for example Waydroid; the universal APK includes x86_64.
+=======
+- Android: the status screen refreshes with less work and keeps a single window when opened from a notification; the report shows heap and window counts.
+>>>>>>> origin/Gluek/0.9.24
 
 ## 0.9.23
 

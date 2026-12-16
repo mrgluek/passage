@@ -16,6 +16,8 @@ object RoutesGuard {
 
     interface Store {
         fun all(): Map<String, String>
+        /** One value without copying the whole store. */
+        fun get(key: String): String? = all()[key]
         fun put(key: String, value: String)
         fun remove(key: String)
     }
@@ -42,14 +44,27 @@ object RoutesGuard {
         }
     }
 
+    private var checked: String? = null
+    private var checkedValid = false
+
+    /** [valid] for the same text is computed once. */
+    @Synchronized
+    private fun validCached(raw: String): Boolean {
+        if (checked === raw || checked == raw) return checkedValid
+        val ok = valid(raw)
+        checked = raw
+        checkedValid = ok
+        return ok
+    }
+
     /**
      * The stored config, or "" if it is damaged. A damaged value is copied to a
      * backup key once (the same text is not copied again) and left in place
      * until a save replaces it.
      */
     fun read(store: Store, now: Long): String {
-        val raw = store.all()[KEY] ?: ""
-        if (valid(raw)) return raw
+        val raw = store.get(KEY) ?: ""
+        if (validCached(raw)) return raw
         val backups = store.all().filterKeys { it.startsWith(PREFIX) }
         if (backups.values.none { it == raw }) {
             var key = PREFIX + stamp(now)

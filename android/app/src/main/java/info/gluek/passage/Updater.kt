@@ -307,7 +307,7 @@ object Updater {
             Notification.Builder(context)
         }
         val open = PendingIntent.getActivity(
-            context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_SHOW),
+            context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_SHOW).addFlags(PassageTileService.OPEN_APP_FLAGS),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         nm.notify(NOTIFICATION_ID, b.setSmallIcon(R.drawable.ic_notification)
