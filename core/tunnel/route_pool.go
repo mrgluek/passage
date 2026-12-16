@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -293,6 +294,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 		// Only reserve or cold routes could carry it: nothing was checked,
 		// which says nothing about the pool.
 		if len(order) == 0 {
+			if isIPv6Address(address) {
+				return nil, errNoProbeRouteIPv6
+			}
 			return nil, errNoProbeRoute
 		}
 	}
@@ -536,7 +540,10 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 }
 
 // errNoProbeRoute: a background check found no route it may use.
-var errNoProbeRoute = errors.New("no route to check")
+var (
+	errNoProbeRoute     = errors.New("no route to check")
+	errNoProbeRouteIPv6 = fmt.Errorf("%w: %w", errIPv6Off, errNoProbeRoute)
+)
 
 func refusedKey(i int, address string) string { return strconv.Itoa(i) + "|" + address }
 
