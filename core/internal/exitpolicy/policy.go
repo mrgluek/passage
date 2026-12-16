@@ -27,6 +27,15 @@ const (
 	refusedTTL        = 5 * time.Second
 	cacheSize         = 1024
 	maxLookups        = 32
+	// The limits below exist so that a typo cannot open a huge range or an
+	// unreviewed list. What still protects: no IPv4 range wider than /14 (about
+	// 262k addresses) and no IPv6 range wider than /32; private, loopback,
+	// link-local and CGNAT addresses stay refused whatever the rules say
+	// (Public); a name that is not listed or does not resolve into a listed
+	// range fails closed; port 25 and port 0 are refused.
+	maxRules = 1024
+	minBits4 = 14
+	minBits6 = 32
 )
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
@@ -68,7 +77,7 @@ func New(rules []Rule) (func(string, uint16) (net.Conn, byte), error) {
 }
 
 func newPolicy(rules []Rule) (*policy, error) {
-	if len(rules) == 0 || len(rules) > 256 {
+	if len(rules) == 0 || len(rules) > maxRules {
 		return nil, errors.New("configure allowed destinations")
 	}
 	prefixes := make([]netip.Prefix, len(rules))
@@ -78,7 +87,7 @@ func newPolicy(rules []Rule) (*policy, error) {
 		}
 		if r.CIDR != "" {
 			p, err := netip.ParsePrefix(r.CIDR)
-			if err != nil || p.Bits() < 16 || p.Addr().Is6() && p.Bits() < 32 {
+			if err != nil || p.Addr().Is4() && p.Bits() < minBits4 || p.Addr().Is6() && p.Bits() < minBits6 {
 				return nil, errors.New("invalid destination range")
 			}
 			prefixes[i] = p

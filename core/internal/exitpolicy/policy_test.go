@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -257,5 +258,101 @@ func TestValidation(t *testing.T) {
 		if Public(netip.MustParseAddr(s)) {
 			t.Fatalf("%s is public", s)
 		}
+	}
+}
+
+func TestRuleCountAndRangeLimits(t *testing.T) {
+	many := func(n int) []Rule {
+		r := make([]Rule, n)
+		for i := range r {
+			if i%2 == 0 {
+				r[i] = Rule{Host: "h" + strconv.Itoa(i) + ".example.org", Ports: []uint16{443}}
+			} else {
+				r[i] = Rule{CIDR: "198.51.100.0/24", Ports: []uint16{443}}
+			}
+		}
+		return r
+	}
+	for _, n := range []int{303, 1024} {
+		if _, err := New(many(n)); err != nil {
+			t.Fatalf("%d rules refused: %v", n, err)
+		}
+	}
+	if _, err := New(many(1025)); err == nil {
+		t.Fatal("1025 rules accepted")
+	}
+	for cidr, ok := range map[string]bool{
+		"57.144.0.0/14": true, "57.144.0.0/16": true, "56.0.0.0/13": false,
+		"2001:db8::/32": true, "2001:db8::/31": false, "0.0.0.0/0": false,
+	} {
+		_, err := New([]Rule{{CIDR: cidr, Ports: []uint16{443}}})
+		if (err == nil) != ok {
+			t.Fatalf("%s: accepted=%v, want %v", cidr, err == nil, ok)
+		}
+	}
+}
+
+// A list shaped like the parity policy: 183 ranges and 120 names, port lists.
+func realShape() []Rule {
+	var r []Rule
+	for i := 0; i < 183; i++ {
+		c := "203.0." + strconv.Itoa(i) + ".0/24"
+		if i == 0 {
+			c = "57.144.0.0/14"
+		}
+		r = append(r, Rule{CIDR: c, Ports: []uint16{80, 443, 5222}})
+	}
+	for i := 0; i < 120; i++ {
+		h := "host" + strconv.Itoa(i) + ".example.org"
+		if i%3 == 0 {
+			h = ".sub" + strconv.Itoa(i) + ".example.net"
+		}
+		r = append(r, Rule{Host: h, Ports: []uint16{443, 993}})
+	}
+	return r
+}
+
+func TestRealShapePolicyLoads(t *testing.T) {
+	f := newFixture(t, realShape())
+	f.answers["host1.example.org"] = addrs("198.51.100.7")
+	if c, st := f.p.dial("host1.example.org", 443); st != 0 {
+		t.Fatalf("status %d", st)
+	} else {
+		c.Close()
+	}
+	if _, st := f.p.dial("unlisted.example.com", 443); st != 1 {
+		t.Fatalf("unlisted status %d", st)
+	}
+}
+
+func TestLargePolicyLookups(t *testing.T) {
+	rules := make([]Rule, 1024)
+	for i := range rules {
+		rules[i] = Rule{Host: "h" + strconv.Itoa(i) + ".example.org", Ports: []uint16{443}}
+	}
+	f := newFixture(t, rules)
+	f.answers["h1023.example.org"] = addrs("198.51.100.7")
+	start := time.Now()
+	for i := 0; i < 500; i++ {
+		c, st := f.p.dial("h1023.example.org", 443)
+		if st != 0 {
+			t.Fatalf("status %d", st)
+		}
+		c.Close()
+	}
+	t.Logf("500 lookups over 1024 rules: %v", time.Since(start))
+}
+
+func BenchmarkDial1024Rules(b *testing.B) {
+	rules := make([]Rule, 1024)
+	for i := range rules {
+		rules[i] = Rule{Host: "h" + strconv.Itoa(i) + ".example.org", Ports: []uint16{443}}
+	}
+	p, _ := newPolicy(rules)
+	p.lookup = func(context.Context, string) ([]netip.Addr, error) { return addrs("198.51.100.7"), nil }
+	p.connect = func(context.Context, []netip.Addr, uint16) (net.Conn, error) { c, _ := net.Pipe(); return c, nil }
+	for i := 0; i < b.N; i++ {
+		c, _ := p.dial("h1023.example.org", 443)
+		c.Close()
 	}
 }
