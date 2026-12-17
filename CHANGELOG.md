@@ -2,6 +2,8 @@
 
 ## 0.9.25 (Unreleased)
 
+- Relay credentials: registration attempts that get no reply are retried after 5 to 30 minutes and start over when the tunnel restarts on another network; refusals and server errors keep the longer wait.
+- The report says why the relay provider is paused (registration or hourly limit) and when it is tried next.
 - Android: the shared report keeps up to 200 recent events instead of 40.
 - Report: connections closed after a later quiet period are counted as `later` and no longer in `fails`; `fails` counts failed dials and first-reply stalls.
 - Report: the line for such a close shows the size of the last write and its delay after the last reply, and each route counts `later_reopen`, new connections to the same destination within 10 seconds of such a close.
