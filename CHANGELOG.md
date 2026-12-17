@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.25 (Unreleased)
+## 0.9.25
 
 - Relay credentials: registration attempts that get no reply are retried after 5 to 30 minutes and start over when the tunnel restarts on another network; refusals and server errors keep the longer wait.
 - The report says why the relay provider is paused (registration or hourly limit) and when it is tried next.
