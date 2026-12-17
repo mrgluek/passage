@@ -32,7 +32,9 @@ type routeEventWindow struct {
 	lateBurstWould int
 }
 
-// RouteRecentStats counts recent foreground events for one tunnel route.
+// RouteRecentStats counts recent foreground events for one tunnel route: the
+// last routeEventLimit, except LaterReopen and LateBurstWouldDemote, which
+// count since the tunnel started.
 type RouteRecentStats struct {
 	Won       int             `json:"won"`
 	Lost      int             `json:"lost"`
@@ -40,9 +42,10 @@ type RouteRecentStats struct {
 	Later     int             `json:"later"`   // closed waiting for a later reply
 	Stopped   int             `json:"stopped"` // closed waiting for the first reply
 	// LaterReopen counts new connections to the same destination within 10 s
-	// of a late close.
+	// of a late close, since the tunnel started; it may exceed Later.
 	LaterReopen int `json:"later_reopen,omitempty"`
-	// LateBurstWouldDemote counts late bursts that would demote the route; nothing changes.
+	// LateBurstWouldDemote counts late bursts that would demote the route since
+	// the tunnel started; nothing changes.
 	LateBurstWouldDemote int `json:"late_burst_would_demote,omitempty"`
 }
 

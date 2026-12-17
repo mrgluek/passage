@@ -112,11 +112,12 @@ type guestProvider struct {
 	loaded   bool
 	lastAt   time.Time
 	flows    []time.Time
-	regAt    time.Time // last registration attempt, whatever its outcome
+	regAt    time.Time // last registration attempt the service answered
 	regFails int       // failed attempts in a row where the service answered
-	// regNetFails counts failed attempts in a row that got no reply; a change
-	// of network clears it.
+	// regNetFails counts failed attempts in a row that got no reply, the last
+	// at regNetAt; a change of network clears it.
 	regNetFails int
+	regNetAt    time.Time
 	network     string // short key of the network the state belongs to
 }
 
@@ -316,19 +317,18 @@ func (g *guestProvider) registerPaced(now time.Time) bool {
 }
 
 // registerNext is the earliest time of the next registration attempt: the
-// later of the service floor and the network floor.
+// later of the service floor and the network floor, each from its own attempt.
 func (g *guestProvider) registerNext() time.Time {
-	var wait time.Duration
+	var next time.Time
 	if g.regFails > 0 {
-		wait = min(guestRegisterFloor<<min(g.regFails-1, 4), guestReregisterFloor)
+		next = g.regAt.Add(min(guestRegisterFloor<<min(g.regFails-1, 4), guestReregisterFloor))
 	}
 	if g.regNetFails > 0 {
-		wait = max(wait, min(guestNetFloor<<min(g.regNetFails-1, 4), guestNetCeil))
+		if n := g.regNetAt.Add(min(guestNetFloor<<min(g.regNetFails-1, 4), guestNetCeil)); n.After(next) {
+			next = n
+		}
 	}
-	if wait == 0 {
-		return time.Time{}
-	}
-	return g.regAt.Add(wait)
+	return next
 }
 
 // paced says what keeps the provider from asking now, and until when. It
@@ -369,8 +369,6 @@ func (g *guestProvider) register(ctx context.Context) error {
 	if g.registerPaced(now) {
 		return &providerError{step: "reg", class: classPaced}
 	}
-	prevAt := g.regAt
-	g.regAt = now
 	device, err := newUUID()
 	if err != nil {
 		return &providerError{class: classConfig}
@@ -380,17 +378,18 @@ func (g *guestProvider) register(ctx context.Context) error {
 		var pe *providerError
 		switch {
 		case errors.As(err, &pe) && pe.cancelled:
-			g.regAt = prevAt // stopped by the caller: not an attempt
+			// stopped by the caller: not an attempt
 		case errors.As(err, &pe) && pe.transport:
-			g.regNetFails = min(g.regNetFails+1, 16)
+			g.regNetAt, g.regNetFails = now, min(g.regNetFails+1, 16)
 		default:
+			g.regAt = now
 			g.regFails++
 			g.regNetFails = 0 // the service answered, so the network works
 		}
 		g.saveState()
 		return err
 	}
-	g.regFails, g.regNetFails = 0, 0
+	g.regAt, g.regFails, g.regNetFails = now, 0, 0
 	rec := &guestRecord{Device: device, Registered: g.now().Unix(), Vars: map[string]string{}}
 	for k, v := range run.vars {
 		if k != "device" {
@@ -844,6 +843,7 @@ type guestState struct {
 	// RegNetFails and Net: attempts that got no reply, and the network they
 	// were made on (a short hash).
 	RegNetFails int    `json:"reg_net_fails,omitempty"`
+	RegNetAt    int64  `json:"reg_net_at,omitempty"`
 	Net         string `json:"net,omitempty"`
 }
 
@@ -874,7 +874,12 @@ func (g *guestProvider) loadState(now time.Time) {
 	}
 	if at := time.Unix(st.RegAt, 0); st.RegAt > 0 && !at.After(now) {
 		g.regAt, g.regFails = at, max(0, min(st.RegFails, 16))
-		g.regNetFails = max(0, min(st.RegNetFails, 16))
+	}
+	if st.RegNetAt == 0 {
+		st.RegNetAt = st.RegAt // a file from before reg_net_at
+	}
+	if at := time.Unix(st.RegNetAt, 0); st.RegNetAt > 0 && !at.After(now) {
+		g.regNetAt, g.regNetFails = at, max(0, min(st.RegNetFails, 16))
 		if g.network != "" && st.Net != "" && st.Net != g.network {
 			g.regNetFails = 0 // another network: the old no-reply count says nothing
 		}
@@ -892,6 +897,9 @@ func (g *guestProvider) saveState() {
 	}
 	if !g.regAt.IsZero() {
 		st.RegAt = g.regAt.Unix()
+	}
+	if g.regNetFails > 0 {
+		st.RegNetAt = g.regNetAt.Unix()
 	}
 	if raw, err := json.Marshal(st); err == nil {
 		writePrivateFile(g.dir, p, raw)

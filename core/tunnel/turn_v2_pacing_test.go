@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -49,7 +50,14 @@ func pacingGuest(t *testing.T, dir, network string) (*guestProvider, *fakeClock,
 	return g, clock, &mode, &enrol
 }
 
-func regWait(g *guestProvider) time.Duration { return g.registerNext().Sub(g.regAt) }
+// regWait is the wait after the latest failed attempt.
+func regWait(g *guestProvider) time.Duration {
+	at := g.regAt
+	if g.regNetFails > 0 && g.regNetAt.After(at) {
+		at = g.regNetAt
+	}
+	return g.registerNext().Sub(at)
+}
 
 func TestGuestRegisterTransportFailShortBackoff(t *testing.T) {
 	g, clock, mode, _ := pacingGuest(t, "", "")
@@ -139,18 +147,25 @@ func TestGuestStateLoadsOldFile(t *testing.T) {
 }
 
 func TestGuestFlowCapStillApplies(t *testing.T) {
-	g, clock, mode, enrol := pacingGuest(t, "", "")
-	mode.Store(modeNoReply)
-	for range 40 {
-		g.Fetch(context.Background())
-		clock.Advance(6 * time.Minute) // the network floor passes each time at the cap of 30 min
+	// A new network each time clears the no-reply floor, so only the hourly
+	// flow cap is left to stop the attempts.
+	dir := t.TempDir()
+	clock := newFakeClock()
+	total := 0
+	var last error
+	for i := range guestFlowsPerHour + 3 {
+		g, _, mode, enrol := pacingGuest(t, dir, fmt.Sprintf("net%05d", i))
+		g.now = clock.Now
+		mode.Store(modeNoReply)
+		_, last = g.Fetch(context.Background())
+		total += int(enrol.Load())
+		clock.Advance(time.Minute)
 	}
-	// 40 attempts in 4 hours: at most the flows cap per hour, and the floors.
-	if n := enrol.Load(); n > 4*guestFlowsPerHour {
-		t.Fatalf("%d attempts in 4 hours", n)
+	if total != guestFlowsPerHour {
+		t.Fatalf("%d attempts in an hour", total)
 	}
-	for range 10 {
-		g.Fetch(context.Background())
+	if class, _ := providerClassOf(last); class != classPaced {
+		t.Fatalf("last: %v", last)
 	}
 }
 
@@ -229,5 +244,71 @@ func TestTURNSnapshotPacedNext(t *testing.T) {
 	raw, _ := json.Marshal(p)
 	if !strings.Contains(string(raw), `"paced":"registration"`) || !strings.Contains(string(raw), `"next_s"`) {
 		t.Fatal(string(raw))
+	}
+}
+
+// A no-reply attempt after a service failure's wait has passed waits only the
+// network floor, also on another network.
+func TestGuestNoReplyAfterServiceWait(t *testing.T) {
+	dir := t.TempDir()
+	g, clock, mode, _ := pacingGuest(t, dir, "aaaaaaaa")
+	mode.Store(mode503)
+	for _, wait := range []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour, 6 * time.Hour} {
+		g.Fetch(context.Background())
+		clock.Advance(wait + time.Minute)
+	}
+	if g.regFails != 5 || g.registerPaced(clock.Now()) {
+		t.Fatalf("fails %d, paced %v", g.regFails, g.registerPaced(clock.Now()))
+	}
+	mode.Store(modeNoReply)
+	g.Fetch(context.Background())
+	if next := g.registerNext().Sub(clock.Now()); next > guestNetFloor {
+		t.Fatalf("next try in %v", next)
+	}
+	other, _, _, _ := pacingGuest(t, dir, "bbbbbbbb")
+	other.loadState(clock.Now())
+	if other.regFails != 5 || other.regNetFails != 0 || other.registerPaced(clock.Now()) {
+		t.Fatalf("other network: fails %d/%d, paced %v", other.regFails, other.regNetFails, other.registerPaced(clock.Now()))
+	}
+	same, _, _, _ := pacingGuest(t, dir, "aaaaaaaa")
+	same.loadState(clock.Now())
+	if next := same.registerNext().Sub(clock.Now()); next <= 0 || next > guestNetFloor {
+		t.Fatalf("same network: next try in %v", next)
+	}
+}
+
+// The logged pause names the later of the provider's own pacing and the
+// manager's backoff, as the report does.
+func TestCredManagerPacedLineUsesBackoff(t *testing.T) {
+	g, clock, mode, _ := pacingGuest(t, "", "")
+	mode.Store(modeNoReply)
+	var lines []string
+	m := newCredManager(g, func(s string) { lines = append(lines, s) })
+	m.now = clock.Now
+	m.Get(context.Background()) // no reply: registration waits 5 min
+	clock.Advance(4 * time.Minute)
+	m.mu.Lock()
+	m.until, m.failures = time.Time{}, 4
+	m.mu.Unlock()
+	lines = nil
+	m.Get(context.Background()) // paced; the manager now waits 4 to 5 min
+	what, next := m.Paced()
+	want := "relay provider paced (" + pacedText(what, next) + ")"
+	if len(lines) != 1 || lines[0] != want {
+		t.Fatalf("lines %q, want %q", lines, want)
+	}
+}
+
+func TestGuestStateLoadsOldNoReplyFile(t *testing.T) {
+	dir := t.TempDir()
+	g, clock, _, _ := pacingGuest(t, dir, "aaaaaaaa")
+	at := clock.Now().Add(-time.Minute)
+	old, _ := json.Marshal(map[string]any{"reg_at": at.Unix(), "reg_net_fails": 2, "net": "aaaaaaaa"})
+	if err := os.WriteFile(g.statePath(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.loadState(clock.Now())
+	if g.regNetFails != 2 || !g.registerNext().Equal(time.Unix(at.Unix(), 0).Add(2*guestNetFloor)) {
+		t.Fatalf("fails %d, next %v", g.regNetFails, g.registerNext().Sub(clock.Now()))
 	}
 }
