@@ -50,10 +50,14 @@ import (
 var version = "dev"
 
 func main() {
-	link := flag.String("link", "", "Passage link (none: no tunnel)")
+	var linkArgs []string
+	flag.Func("link", "Passage link (repeatable); links are added to the saved subscriptions, one run imports all the ones given (none: no tunnel)", func(value string) error {
+		linkArgs = append(linkArgs, value)
+		return nil
+	})
 	references := flag.String("references", "", "comma-separated host:port reference targets, replacing the subscription's (the next trusted refresh replaces it again)")
 	canaries := flag.String("canaries", "", "comma-separated host:port canaries, replacing the link's or the subscription's (the next trusted refresh replaces it again)")
-	linkFile := flag.String("link-file", "", "read the Passage link from this file")
+	linkFile := flag.String("link-file", "", "read Passage links from this file, one per line (blank lines and lines starting with # are ignored); links are added to the saved subscriptions, one run imports all of them")
 	systemDNS := flag.Bool("system-dns", true, "add this machine's DNS servers (resolv.conf) as first resolver paths")
 	operator := flag.String("operator", "", "SIM operator MCC+MNC (e.g. 00101) to add its known resolvers")
 	mode := flag.String("mode", tunnel.ModeAuto, "auto, always, off, route:<id>, or a route type (my, http, wss, turn, iroh, soar)")
@@ -120,13 +124,23 @@ func main() {
 		return
 	}
 
+	var fileText string
 	if *linkFile != "" {
+		if hasLinkArg(linkArgs) {
+			fmt.Fprintln(os.Stderr, "passage-cli: -link and -link-file cannot be used together")
+			os.Exit(2)
+		}
 		b, err := os.ReadFile(*linkFile)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "passage-cli:", err)
 			os.Exit(2)
 		}
-		*link = strings.TrimSpace(string(b))
+		fileText = string(b)
+	}
+	linkItems, linkErr := collectLinks(linkArgs, fileText, *linkFile != "")
+	if linkErr != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", linkErr)
+		os.Exit(2)
 	}
 	stateDir, customDir, err := resolveStateDir(*stateDirFlag, os.Getenv(stateDirEnv))
 	if err == nil {
@@ -171,17 +185,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
 		os.Exit(1)
 	}
-	if *link != "" {
-		result, importErr := tunnel.ImportLink(cfg, *link, false)
+	for _, item := range linkItems {
+		result, importErr := tunnel.ImportLink(cfg, item.text, false)
 		if importErr == nil && result.Mode == "subscribe" {
-			result, importErr = tunnel.SubscribeLink(cfg, *link, false)
+			result, importErr = tunnel.SubscribeLink(cfg, item.text, false)
 		}
-		err = importErr
-		cfg = result.Config
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "passage-cli:", err)
+		if importErr == nil && result.Mode != "subscribe" && len(linkItems) > 1 {
+			importErr = errors.New("replaces the saved routes; use it as the only link")
+		}
+		if importErr != nil {
+			fmt.Fprintf(os.Stderr, "passage-cli: %s: %s\n", item.label, importErr)
 			os.Exit(2)
 		}
+		cfg = result.Config
 	}
 	if *references != "" {
 		cfg.References = strings.Split(*references, ",")
@@ -621,4 +637,51 @@ func checkPassSeparator(sep, mode, my string) error {
 		return errors.New("-pass-separator needs -mode my, or connections would leave the my route")
 	}
 	return nil
+}
+
+type linkItem struct {
+	text  string
+	label string
+}
+
+func hasLinkArg(args []string) bool {
+	for _, a := range args {
+		if strings.TrimSpace(a) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// collectLinks returns the links to import, in order. Each -link value is one
+// link; a link file holds one per line, blank and # lines ignored. Labels name
+// the argument or line, never the link.
+func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, error) {
+	var items []linkItem
+	if fromFile {
+		for i, line := range strings.Split(fileText, "\n") {
+			line = strings.TrimSpace(line)
+			label := fmt.Sprintf("-link-file line %d", i+1)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if len(strings.Fields(line)) > 1 {
+				return nil, fmt.Errorf("%s: one link per line", label)
+			}
+			items = append(items, linkItem{line, label})
+		}
+		return items, nil
+	}
+	for i, a := range args {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		label := fmt.Sprintf("-link %d", i+1)
+		if len(strings.Fields(a)) > 1 {
+			return nil, fmt.Errorf("%s: one link per -link; use -link several times or -link-file with one link per line", label)
+		}
+		items = append(items, linkItem{a, label})
+	}
+	return items, nil
 }
