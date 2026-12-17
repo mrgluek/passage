@@ -276,7 +276,11 @@ your system and run
 passage-cli -link-file link.txt
 ```
 
-with a link saved in `link.txt` (or no flags to run without one), then set
+with links saved in `link.txt`, one per line (blank lines and lines starting
+with `#` are ignored), or no flags to run without one. `-link <link>` does the
+same and can be repeated; it cannot be combined with `-link-file`. The links
+are added to the saved subscriptions, and one run imports all the ones given.
+Then set
 the SOCKS5 proxy `127.0.0.1:18000` in the other app. `passage-cli -h` lists
 the options. Keep `passage-iroh` next to `passage-cli`: some links need it.
 `passage-cli` keeps its subscription state, what the router learned and the

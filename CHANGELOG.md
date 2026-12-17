@@ -5,6 +5,7 @@
 - Android: the shared report keeps up to 200 recent events instead of 40.
 - Report: connections closed after a later quiet period are counted as `later` and no longer in `fails`; `fails` counts failed dials and first-reply stalls.
 - Report: the line for such a close shows the size of the last write and its delay after the last reply, and each route counts `later_reopen`, new connections to the same destination within 10 seconds of such a close.
+- `passage-cli`: `-link` can be given several times and `-link-file` holds one link per line (blank and `#` lines ignored); all of them are added to the saved subscriptions in one run, and an error names the argument or line. Using `-link` and `-link-file` together is an error, and a value with extra text or a newline is rejected with a hint.
 
 ## 0.9.24
 
