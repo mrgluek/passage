@@ -28,6 +28,8 @@ type routeEventWindow struct {
 	// laterReopen counts new connections to the destination of a late close
 	// within lateReopenWithin.
 	laterReopen int
+	// lateBurstWould counts shadow demotions of the late burst rule.
+	lateBurstWould int
 }
 
 // RouteRecentStats counts recent foreground events for one tunnel route.
@@ -40,6 +42,8 @@ type RouteRecentStats struct {
 	// LaterReopen counts new connections to the same destination within 10 s
 	// of a late close.
 	LaterReopen int `json:"later_reopen,omitempty"`
+	// LateBurstWouldDemote counts late bursts that would demote the route; nothing changes.
+	LateBurstWouldDemote int `json:"late_burst_would_demote,omitempty"`
 }
 
 // RouteConnectMS gives the median and nearest-rank p90 of winning dial times.
@@ -120,11 +124,12 @@ func (p *routePool) recordRouteEventLocked(i int, event routeEvent) {
 }
 
 func (w *routeEventWindow) snapshot() *RouteRecentStats {
-	if w.size == 0 && w.laterReopen == 0 {
+	if w.size == 0 && w.laterReopen == 0 && w.lateBurstWould == 0 {
 		return nil
 	}
 	var stats RouteRecentStats
 	stats.LaterReopen = w.laterReopen
+	stats.LateBurstWouldDemote = w.lateBurstWould
 	var connects [routeEventLimit]time.Duration
 	for _, event := range w.events[:w.size] {
 		switch event.kind {
