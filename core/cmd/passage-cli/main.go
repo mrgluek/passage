@@ -186,18 +186,11 @@ func main() {
 		os.Exit(1)
 	}
 	for _, item := range linkItems {
-		result, importErr := tunnel.ImportLink(cfg, item.text, false)
-		if importErr == nil && result.Mode == "subscribe" {
-			result, importErr = tunnel.SubscribeLink(cfg, item.text, false)
-		}
-		if importErr == nil && result.Mode != "subscribe" && len(linkItems) > 1 {
-			importErr = errors.New("replaces the saved routes; use it as the only link")
-		}
-		if importErr != nil {
+		var importErr error
+		if cfg, importErr = importLinkItem(cfg, item.text, len(linkItems) > 1); importErr != nil {
 			fmt.Fprintf(os.Stderr, "passage-cli: %s: %s\n", item.label, importErr)
 			os.Exit(2)
 		}
-		cfg = result.Config
 	}
 	if *references != "" {
 		cfg.References = strings.Split(*references, ",")
@@ -684,4 +677,23 @@ func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, er
 		items = append(items, linkItem{a, label})
 	}
 	return items, nil
+}
+
+// importLinkItem adds one link to cfg. A link that replaces the saved routes
+// is refused when several links are given.
+func importLinkItem(cfg tunnel.Config, text string, several bool) (tunnel.Config, error) {
+	result, err := tunnel.ImportLink(cfg, text, false)
+	if err == nil && result.Mode == "subscribe" {
+		result, err = tunnel.SubscribeLink(cfg, text, false)
+	}
+	if err != nil {
+		return cfg, err
+	}
+	if result.Collision {
+		return cfg, errors.New("route id or signer collision; remove the old subscription first")
+	}
+	if several && result.Mode == "replace" {
+		return cfg, errors.New("replaces the saved routes; use it as the only link")
+	}
+	return result.Config, nil
 }

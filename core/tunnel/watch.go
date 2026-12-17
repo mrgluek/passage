@@ -121,13 +121,14 @@ func (c *responseWatch) quiet() (read, write time.Duration) {
 }
 
 // lastWriteInfo gives the size of the last write to the server and the gap
-// from the last server read to that write; ok is false before any write.
+// from the last server read to that write; ok is false before any write and
+// gap is 0 unless the write came after a read.
 func (c *responseWatch) lastWriteInfo() (size int64, gap time.Duration, ok bool) {
 	w := c.lastWrite.Load()
 	if w == 0 {
 		return 0, 0, false
 	}
-	if r := c.lastRead.Load(); r != 0 {
+	if r := c.lastRead.Load(); r != 0 && w > r {
 		gap = time.Duration(w - r)
 	}
 	return c.lastWriteN.Load(), gap, true
