@@ -71,6 +71,8 @@ type routePool struct {
 	failedUntil  map[int]time.Time
 	recent       []routeEventWindow
 	lateCloses   map[string]lateClose // destination -> last late close
+	lateBursts   map[int]*lateBurst
+	lateBurstNet string
 	cfg          Config
 	memoryConfig func() Config
 	network      string
@@ -131,7 +133,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				if err != nil {
 					continue // an unusable optional route must not take the others down
 				}
-				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, Log: func(s string) {
+				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, Network: networkKey(cfg), Log: func(s string) {
 					if p.log != nil {
 						p.log.add("relay route %s: %s", r.ID, s)
 					}
@@ -1292,6 +1294,7 @@ func (c *poolConn) feedbackNote(note string, stalled bool, first ...bool) {
 			if len(first) > 0 && !first[0] {
 				event = routeLater
 				p.noteLateCloseLocked(c.index, c.address, p.clock())
+				p.noteLateBurstLocked(c.index, p.clock())
 			}
 			p.recordRouteEventLocked(c.index, routeEvent{kind: event})
 		}

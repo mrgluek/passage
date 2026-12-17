@@ -2,10 +2,13 @@
 
 ## 0.9.25 (Unreleased)
 
+- Relay credentials: registration attempts that get no reply are retried after 5 to 30 minutes and start over when the tunnel restarts on another network; refusals and server errors keep the longer wait.
+- The report says why the relay provider is paused (registration or hourly limit) and when it is tried next.
 - Android: the shared report keeps up to 200 recent events instead of 40.
 - Report: connections closed after a later quiet period are counted as `later` and no longer in `fails`; `fails` counts failed dials and first-reply stalls.
 - Report: the line for such a close shows the size of the last write and its delay after the last reply, and each route counts `later_reopen`, new connections to the same destination within 10 seconds of such a close.
 - `passage-cli`: `-link` can be given several times and `-link-file` holds one link per line (blank and `#` lines ignored); all of them are added to the saved subscriptions in one run, and an error names the argument or line. Using `-link` and `-link-file` together is an error, and a value with extra text or a newline is rejected with a hint.
+- Report: when a route has 4 late closes within 2 minutes, the log shows "late burst: would demote" and the route counts `late_burst_would_demote`. Route order does not change.
 
 ## 0.9.24
 
