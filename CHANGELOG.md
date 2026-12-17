@@ -5,6 +5,7 @@
 - Android: the shared report keeps up to 200 recent events instead of 40.
 - Report: connections closed after a later quiet period are counted as `later` and no longer in `fails`; `fails` counts failed dials and first-reply stalls.
 - Report: the line for such a close shows the size of the last write and its delay after the last reply, and each route counts `later_reopen`, new connections to the same destination within 10 seconds of such a close.
+- Report: when a route has 4 late closes within 2 minutes, the log shows "late burst: would demote" and the route counts `late_burst_would_demote`. Route order does not change.
 
 ## 0.9.24
 
