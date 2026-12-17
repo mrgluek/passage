@@ -130,7 +130,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				if err != nil {
 					continue // an unusable optional route must not take the others down
 				}
-				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, Log: func(s string) {
+				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, Network: networkKey(cfg), Log: func(s string) {
 					if p.log != nil {
 						p.log.add("relay route %s: %s", r.ID, s)
 					}
