@@ -88,7 +88,7 @@ func (p *routePool) noteOpenLocked(address string, now time.Time) {
 		return
 	}
 	delete(p.lateCloses, address)
-	if now.Sub(v.at) > lateReopenWithin || v.index >= len(p.clients) {
+	if now.Sub(v.at) > lateReopenWithin || v.index >= len(p.clients) || v.index >= len(p.ids) || p.ids[v.index] == "" {
 		return
 	}
 	if p.recent == nil {

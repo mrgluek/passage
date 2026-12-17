@@ -1397,7 +1397,10 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 			read, write := watcher.quiet()
 			note := fmt.Sprintf(" after %s, last reply %s ago, last write %s ago, to server %d B, from server %d B", age.Round(time.Second), read.Round(time.Second), write.Round(time.Second), sent, got)
 			if size, gap, ok := watcher.lastWriteInfo(); ok {
-				note += fmt.Sprintf(", last write %d B, %d ms after the last read", size, gap.Milliseconds())
+				note += fmt.Sprintf(", last write %d B", size)
+				if gap > 0 {
+					note += fmt.Sprintf(", %d ms after the last read", gap.Milliseconds())
+				}
 			}
 			return note
 		}

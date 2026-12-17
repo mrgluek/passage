@@ -19,6 +19,9 @@ type lateBurst struct {
 
 // noteLateBurstLocked records a late stall of route i.
 func (p *routePool) noteLateBurstLocked(i int, now time.Time) {
+	if i < 0 || i >= len(p.clients) || i >= len(p.ids) || p.ids[i] == "" {
+		return
+	}
 	if p.lateBursts == nil || p.lateBurstNet != p.network {
 		p.lateBursts, p.lateBurstNet = map[int]*lateBurst{}, p.network
 	}

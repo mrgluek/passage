@@ -154,3 +154,38 @@ func (p *routePool) snapshotRecentForTest(i int) *RouteRecentStats {
 	}
 	return p.recent[i].snapshot()
 }
+
+func TestLateStatsSkipRoutesWithoutID(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := lateReopenPool(&now)
+	p.ids[0] = ""
+	for i := 0; i < lateBurstCount; i++ {
+		lateClose1(p, 0, "example.org:443")
+	}
+	p.mu.Lock()
+	p.noteOpenLocked("example.org:443", now)
+	p.mu.Unlock()
+	if r := p.snapshotRecentForTest(0); r != nil {
+		t.Fatalf("route without id has stats %+v", r)
+	}
+	if burstLog(p) != 0 {
+		t.Fatal("late burst logged for a route without id")
+	}
+}
+
+func TestLastWriteGapNeverNegative(t *testing.T) {
+	a, closeAll := quietFixture(t)
+	defer closeAll()
+	c := watchResponses(a, nil, func(bool) {}).(*responseWatch)
+	if _, err := io.ReadFull(c, make([]byte, 5)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	c.lastRead.Store(c.lastWrite.Load() + int64(time.Second)) // a read after the write
+	size, gap, ok := c.lastWriteInfo()
+	if !ok || size != 3 || gap != 0 {
+		t.Fatalf("size %d gap %v ok %v, want gap 0 after a later read", size, gap, ok)
+	}
+}
