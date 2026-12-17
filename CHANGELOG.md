@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.25 (Unreleased)
+
+- Android: the shared report keeps up to 200 recent events instead of 40.
+- Report: connections closed after a later quiet period are counted as `later` and no longer in `fails`; `fails` counts failed dials and first-reply stalls.
+- Report: the line for such a close shows the size of the last write and its delay after the last reply, and each route counts `later_reopen`, new connections to the same destination within 10 seconds of such a close.
+
 ## 0.9.24
 
 - Home screen: while everything works, only the channel line is shown under the status, without the extra sentence.
