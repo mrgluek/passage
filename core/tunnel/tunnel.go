@@ -364,7 +364,10 @@ type routeStats struct {
 	Stalls int64 `json:"stalls"`
 	// Quiet counts connections that got no reply to a late write for a while
 	// and were left open.
-	Quiet  int64  `json:"quiet,omitempty"`
+	Quiet int64 `json:"quiet,omitempty"`
+	// Later counts connections closed after a later quiet period; they are
+	// not in Fails.
+	Later  int64  `json:"later,omitempty"`
 	State  string `json:"state,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	Up     int64  `json:"up"`
@@ -1392,7 +1395,11 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 				return fmt.Sprintf(" after %s, to server %d B, from server %d B", age.Round(time.Second), sent, got)
 			}
 			read, write := watcher.quiet()
-			return fmt.Sprintf(" after %s, last reply %s ago, last write %s ago, to server %d B, from server %d B", age.Round(time.Second), read.Round(time.Second), write.Round(time.Second), sent, got)
+			note := fmt.Sprintf(" after %s, last reply %s ago, last write %s ago, to server %d B, from server %d B", age.Round(time.Second), read.Round(time.Second), write.Round(time.Second), sent, got)
+			if size, gap, ok := watcher.lastWriteInfo(); ok {
+				note += fmt.Sprintf(", last write %d B, %d ms after the last read", size, gap.Milliseconds())
+			}
+			return note
 		}
 		plain := plainStartRoute(g, addr, route)
 		// settled: the connection counted as ok or as a cut, whichever came first.
@@ -3331,8 +3338,7 @@ func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string
 		// Pool routes keep their own evidence.
 		if _, pooled := t.client.(*routePool); pooled {
 			if stalled {
-				t.stats[r].Fails++
-				t.stats[r].Stalls++
+				t.countStallLocked(r, len(first) == 0 || first[0])
 			}
 			return
 		}
@@ -3354,9 +3360,8 @@ func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string
 		h.onReply(t.log, holdUnit(g, r))
 		return
 	}
-	t.stats[r].Fails++
-	t.stats[r].Stalls++
 	isFirst := len(first) == 0 || first[0]
+	t.countStallLocked(r, isFirst)
 	h.note = note
 	corroborated := h.onStall(t.timeNow(), t.log, holdUnit(g, r), isFirst, key, r == RouteTunnel && strings.HasPrefix(t.only, "route:"))
 	h.note = ""
@@ -3384,6 +3389,17 @@ func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string
 			// Wake the monitor, keeping the minimum gap between rounds.
 			t.kickProbe()
 		}
+	}
+}
+
+// countStallLocked counts a stall: a first-reply stall is a fail, a later one
+// is counted separately.
+func (t *Tunnel) countStallLocked(r Route, first bool) {
+	t.stats[r].Stalls++
+	if first {
+		t.stats[r].Fails++
+	} else {
+		t.stats[r].Later++
 	}
 }
 
