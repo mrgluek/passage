@@ -712,7 +712,7 @@ class MainActivity : ThemedActivity() {
     /** The report goes through the share sheet, so a tester can send it straight from here. */
     private fun shareReport(networkTest: String? = null) {
         worker.execute {
-            val status = try { Native.status() } catch (e: Throwable) {
+            val status = try { Native.json(Native.status(200)) } catch (e: Throwable) {
                 org.json.JSONObject().put("running", false).put("error", e.toString())
             }
             val report = try {

@@ -70,6 +70,7 @@ type routePool struct {
 	mu           sync.Mutex
 	failedUntil  map[int]time.Time
 	recent       []routeEventWindow
+	lateCloses   map[string]lateClose // destination -> last late close
 	cfg          Config
 	memoryConfig func() Config
 	network      string
@@ -476,6 +477,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 				p.mu.Unlock()
 				p.established.Store(true)
 				if recordStats {
+					p.mu.Lock()
+					p.noteOpenLocked(address, p.clock())
+					p.mu.Unlock()
 					p.recordRace(order[:started], r.i, r.connect)
 					p.mu.Lock()
 					p.noteRaceLocked(order[:started], finished, r.i)
@@ -1287,6 +1291,7 @@ func (c *poolConn) feedbackNote(note string, stalled bool, first ...bool) {
 			event := routeStopped
 			if len(first) > 0 && !first[0] {
 				event = routeLater
+				p.noteLateCloseLocked(c.index, c.address, p.clock())
 			}
 			p.recordRouteEventLocked(c.index, routeEvent{kind: event})
 		}
