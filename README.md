@@ -314,6 +314,37 @@ start_service() {
 }
 ```
 
+To start `passage-cli` at login or boot on Linux, use a systemd user unit.
+Run `passage-cli -link-file link.txt` by hand once: the subscription is saved
+in the state directory, so the unit needs no link. Keep the link out of the
+unit file and the shell history, and delete `link.txt` afterwards. Save
+this as `~/.config/systemd/user/passage.service`, with the unpacked folder at
+`~/passage` (`%h` is your home directory):
+
+```ini
+[Unit]
+Description=Passage local proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/passage/passage-cli -listen 127.0.0.1:18000 -quiet -log-file auto
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+Then run `systemctl --user daemon-reload && systemctl --user enable --now
+passage`, and `loginctl enable-linger $USER` to start at boot without a
+login. The log is in `journalctl --user -u passage` and in `passage.log` in
+the state directory. `passage-iroh` must be next to `passage-cli`, or given
+with `-iroh <path>`. A system service has no `HOME`: add an absolute
+`-state-dir`, or the state goes to `/tmp/passage` and is lost at reboot.
+Set the SOCKS5 proxy `127.0.0.1:18000` in the system or browser proxy
+settings.
+
 What it prints: on a terminal, `passage-cli` shows a short status block (state,
 routes, tunnel, connections and traffic) that updates in place every two
 seconds; events are printed above it. `NO_COLOR` turns the colour off and
