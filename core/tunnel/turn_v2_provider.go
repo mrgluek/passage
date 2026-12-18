@@ -283,12 +283,10 @@ func (m *credManager) fetch(f *credFlight) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	c, err := m.p.Fetch(ctx)
-	pacedNote := ""
+	pacedWhat, pacedAt := "", time.Time{}
 	if class, _ := providerClassOf(err); err != nil && class == classPaced {
 		if pc, ok := m.p.(pacer); ok {
-			if what, at := pc.paced(m.now()); what != "" {
-				pacedNote = pacedText(what, max(0, at.Sub(m.now())))
-			}
+			pacedWhat, pacedAt = pc.paced(m.now())
 		}
 	}
 	m.mu.Lock()
@@ -324,8 +322,13 @@ func (m *credManager) fetch(f *credFlight) {
 		m.until, m.lastErr, m.outcome = now.Add(wait), err, outcome
 		if class == classRefused {
 			m.say(fmt.Sprintf("%s refused, next try in %d min", m.label, int(wait.Minutes())+1))
-		} else if class == classPaced && pacedNote != "" {
-			m.say(m.label + " paced (" + pacedNote + ")")
+		} else if class == classPaced && pacedWhat != "" {
+			// The next try is the later of the provider's pacing and this
+			// backoff, as Paced reports it.
+			if m.until.After(pacedAt) {
+				pacedAt = m.until
+			}
+			m.say(m.label + " paced (" + pacedText(pacedWhat, max(0, pacedAt.Sub(now))) + ")")
 		} else {
 			m.say(m.label + " " + outcome)
 		}

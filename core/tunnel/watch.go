@@ -124,14 +124,16 @@ func (c *responseWatch) quiet() (read, write time.Duration) {
 // from the last server read to that write; ok is false before any write and
 // gap is 0 unless the write came after a read.
 func (c *responseWatch) lastWriteInfo() (size int64, gap time.Duration, ok bool) {
-	w := c.lastWrite.Load()
+	c.mu.Lock()
+	w, n := c.lastWrite.Load(), c.lastWriteN.Load()
+	c.mu.Unlock()
 	if w == 0 {
 		return 0, 0, false
 	}
 	if r := c.lastRead.Load(); r != 0 && w > r {
 		gap = time.Duration(w - r)
 	}
-	return c.lastWriteN.Load(), gap, true
+	return n, gap, true
 }
 
 func watchResponses(c net.Conn, success func(), stalled func(bool)) net.Conn {
@@ -268,13 +270,14 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 	c.mu.Unlock()
 	n, err := c.Conn.Write(b)
 	if n > 0 {
-		c.lastWrite.Store(time.Now().UnixNano())
-		c.lastWriteN.Store(int64(n))
 		c.written.Add(int64(n))
 	}
 	c.mu.Lock()
 	c.writing--
 	if n > 0 {
+		// Under mu, so lastWriteInfo sees the time and size of one write.
+		c.lastWrite.Store(time.Now().UnixNano())
+		c.lastWriteN.Store(int64(n))
 		c.queueSeen = false
 	}
 	if n > 0 && err == nil {
