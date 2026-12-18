@@ -55,8 +55,10 @@ type responseWatch struct {
 	keepLate func() bool
 	// Unix nanoseconds of the last bytes read from and written to the server.
 	lastRead, lastWrite atomic.Int64
-	written             atomic.Int64
-	freeze              *freezeWatch
+	// Size of the last write to the server.
+	lastWriteN atomic.Int64
+	written    atomic.Int64
+	freeze     *freezeWatch
 	// unsent returns the bytes the system still holds in the send queue of
 	// the connection; nil or ok false when unknown.
 	unsent func() (int, bool)
@@ -116,6 +118,22 @@ func (c *responseWatch) quiet() (read, write time.Duration) {
 		write = time.Duration(now - t)
 	}
 	return read, write
+}
+
+// lastWriteInfo gives the size of the last write to the server and the gap
+// from the last server read to that write; ok is false before any write and
+// gap is 0 unless the write came after a read.
+func (c *responseWatch) lastWriteInfo() (size int64, gap time.Duration, ok bool) {
+	c.mu.Lock()
+	w, n := c.lastWrite.Load(), c.lastWriteN.Load()
+	c.mu.Unlock()
+	if w == 0 {
+		return 0, 0, false
+	}
+	if r := c.lastRead.Load(); r != 0 && w > r {
+		gap = time.Duration(w - r)
+	}
+	return n, gap, true
 }
 
 func watchResponses(c net.Conn, success func(), stalled func(bool)) net.Conn {
@@ -252,12 +270,14 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 	c.mu.Unlock()
 	n, err := c.Conn.Write(b)
 	if n > 0 {
-		c.lastWrite.Store(time.Now().UnixNano())
 		c.written.Add(int64(n))
 	}
 	c.mu.Lock()
 	c.writing--
 	if n > 0 {
+		// Under mu, so lastWriteInfo sees the time and size of one write.
+		c.lastWrite.Store(time.Now().UnixNano())
+		c.lastWriteN.Store(int64(n))
 		c.queueSeen = false
 	}
 	if n > 0 && err == nil {

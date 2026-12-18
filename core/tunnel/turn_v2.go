@@ -69,6 +69,9 @@ type TURNV2Options struct {
 	// Dir is a private directory; the service-guest provider keeps its guest
 	// identity there (mode 0600). Empty keeps it in memory.
 	Dir string
+	// Network is a short key of the current network; the guest provider
+	// restarts its no-reply backoff when it changes.
+	Network string
 	// Log receives short status lines. They never carry credentials,
 	// identifiers or relay addresses.
 	Log func(string)
@@ -1006,8 +1009,10 @@ type TURNProviderStats struct {
 	RateKB   int    `json:"rate_kb"`
 	Creds    string `json:"credentials"`
 	Provider string `json:"provider"`
-	State    string `json:"state"` // up, down, hold (waiting out a backoff)
-	Idle     int    `json:"idle"`  // allocations kept for the next session
+	State    string `json:"state"`            // up, down, hold (waiting out a backoff)
+	Idle     int    `json:"idle"`             // allocations kept for the next session
+	Paced    string `json:"paced,omitempty"`  // registration or flows: why the provider is not asked
+	NextS    int    `json:"next_s,omitempty"` // seconds until it may be asked again
 }
 
 // TURNPathEvents counts what happened to the paths since the app started.
@@ -1068,6 +1073,7 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	var oldest time.Duration
 	haveAny := false
 	var outcomes []string
+	var pacedNotes []string
 	for _, e := range v.entries {
 		age, have, outcome := e.creds.Snapshot()
 		if have {
@@ -1089,7 +1095,12 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 		total := max(e.want, up)
 		s.Total += total
 		outcomes = append(outcomes, outcome)
-		s.Providers = append(s.Providers, TURNProviderStats{Kind: e.kind, Up: up, Total: total, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome, State: state, Idle: idle})
+		ps := TURNProviderStats{Kind: e.kind, Up: up, Total: total, RateKB: e.rateKB, Creds: credAgeBucket(age, have), Provider: outcome, State: state, Idle: idle}
+		if what, next := e.creds.Paced(); what != "" {
+			ps.Paced, ps.NextS = what, int(next.Seconds())
+			pacedNotes = append(pacedNotes, " ("+pacedText(what, next)+")")
+		}
+		s.Providers = append(s.Providers, ps)
 	}
 	s.Creds, s.Provider = credAgeBucket(oldest, haveAny), strings.Join(outcomes, ",")
 	sent, resent := v.events.sent.Load(), v.events.resent.Load()
@@ -1118,6 +1129,9 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 		paths += fmt.Sprintf(" (target %d)", s.Target)
 	}
 	s.Line = fmt.Sprintf("relay route %s: %s, %d KB/s, %.1f%% resent, credentials %s, %s %s", id, paths, s.KBps, s.ResentPct, s.Creds, word, s.Provider)
+	for _, n := range pacedNotes {
+		s.Line += n
+	}
 	return s
 }
 

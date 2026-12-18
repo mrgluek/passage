@@ -75,6 +75,9 @@ var providerClassText = map[providerClass]string{classNetwork: "network", classR
 type providerError struct {
 	step  string
 	class providerClass
+	// transport marks a request that got no HTTP reply; cancelled marks one
+	// stopped by the caller. Neither says anything about the service.
+	transport, cancelled bool
 }
 
 func (e *providerError) Error() string {
@@ -280,6 +283,12 @@ func (m *credManager) fetch(f *credFlight) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	c, err := m.p.Fetch(ctx)
+	pacedWhat, pacedAt := "", time.Time{}
+	if class, _ := providerClassOf(err); err != nil && class == classPaced {
+		if pc, ok := m.p.(pacer); ok {
+			pacedWhat, pacedAt = pc.paced(m.now())
+		}
+	}
 	m.mu.Lock()
 	now := m.now()
 	if err == nil && (c.Username == "" || c.Credential == "" || len(c.Relays) == 0) {
@@ -313,6 +322,13 @@ func (m *credManager) fetch(f *credFlight) {
 		m.until, m.lastErr, m.outcome = now.Add(wait), err, outcome
 		if class == classRefused {
 			m.say(fmt.Sprintf("%s refused, next try in %d min", m.label, int(wait.Minutes())+1))
+		} else if class == classPaced && pacedWhat != "" {
+			// The next try is the later of the provider's pacing and this
+			// backoff, as Paced reports it.
+			if m.until.After(pacedAt) {
+				pacedAt = m.until
+			}
+			m.say(m.label + " paced (" + pacedText(pacedWhat, max(0, pacedAt.Sub(now))) + ")")
 		} else {
 			m.say(m.label + " " + outcome)
 		}
@@ -354,6 +370,41 @@ func (m *credManager) Snapshot() (age time.Duration, haveCred bool, outcome stri
 		age, haveCred = m.now().Sub(m.fetched), true
 	}
 	return age, haveCred, m.outcome
+}
+
+// pacer is implemented by providers that decline to ask on their own: what
+// holds them back ("registration" or "flows") and when they may ask again.
+type pacer interface {
+	paced(now time.Time) (what string, next time.Time)
+}
+
+// Paced says what keeps the provider from being asked and for how long; empty
+// unless the last outcome was a local pause.
+func (m *credManager) Paced() (what string, next time.Duration) {
+	m.mu.Lock()
+	outcome, until, p := m.outcome, m.until, m.p
+	now := m.now()
+	m.mu.Unlock()
+	if outcome != "paced" {
+		return "", 0
+	}
+	pc, ok := p.(pacer)
+	if !ok {
+		return "", 0
+	}
+	what, at := pc.paced(now)
+	if what == "" {
+		return "", 0
+	}
+	if until.After(at) {
+		at = until
+	}
+	return what, max(0, at.Sub(now))
+}
+
+// pacedText is the short form for status lines: "registration, next try in 47 min".
+func pacedText(what string, next time.Duration) string {
+	return fmt.Sprintf("%s, next try in %d min", what, int(next.Minutes())+1)
 }
 
 // newTURNProvider builds the provider a route entry names.
