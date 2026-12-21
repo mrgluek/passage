@@ -92,3 +92,30 @@ func TestClosedSubscriptionDropsSitesAndApps(t *testing.T) {
 		t.Fatal("rules of a closed subscription still apply")
 	}
 }
+
+func TestRemoveSubscriptionByIDPrefix(t *testing.T) {
+	a, _, _ := subFixture(t)
+	b, c := a, a
+	b.ID = "aabbccdd" + a.ID[8:]
+	c.ID = "aabbccee" + a.ID[8:]
+	cfg := Config{Subscriptions: []Subscription{a, b, c}}
+	if _, err := RemoveSubscription(cfg, "aabbcc"); err == nil || err.Error() != "ambiguous subscription id" {
+		t.Fatalf("ambiguous prefix: %v", err)
+	}
+	if _, err := RemoveSubscription(cfg, "aab"); err == nil {
+		t.Fatal("a 3 character prefix removed something")
+	}
+	if _, err := RemoveSubscription(cfg, "ffffffff"); err == nil || err.Error() != "unknown subscription" {
+		t.Fatalf("unknown prefix: %v", err)
+	}
+	got, err := RemoveSubscription(cfg, b.ID[:8]) // what status shows
+	if err != nil || len(got.Subscriptions) != 2 || got.Subscriptions[0].ID != a.ID || got.Subscriptions[1].ID != c.ID {
+		t.Fatalf("prefix removal: %v %+v", err, got.Subscriptions)
+	}
+	if got, err = RemoveSubscription(cfg, c.ID); err != nil || len(got.Subscriptions) != 2 {
+		t.Fatalf("exact id: %v", err)
+	}
+	if len(cfg.Subscriptions) != 3 {
+		t.Fatal("input changed")
+	}
+}

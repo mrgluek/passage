@@ -456,12 +456,30 @@ func subscriptionError(err error) string {
 	}
 }
 
+// minSubscriptionPrefix is the shortest id prefix RemoveSubscription accepts.
+const minSubscriptionPrefix = 4
+
 // RemoveSubscription removes the subscription and its remaining owned routes.
 func RemoveSubscription(cfg Config, id string) (Config, error) {
 	at := slices.IndexFunc(cfg.Subscriptions, func(s Subscription) bool { return s.ID == id })
 	if at < 0 {
+		// Status shows only the first 8 characters; a unique prefix names one.
+		prefix := strings.ToLower(id)
+		if len(prefix) >= minSubscriptionPrefix {
+			for i, s := range cfg.Subscriptions {
+				if strings.HasPrefix(s.ID, prefix) {
+					if at >= 0 {
+						return cfg, errors.New("ambiguous subscription id")
+					}
+					at = i
+				}
+			}
+		}
+	}
+	if at < 0 {
 		return cfg, errors.New("unknown subscription")
 	}
+	id = cfg.Subscriptions[at].ID
 	owned := map[string]bool{}
 	for _, rid := range cfg.Subscriptions[at].RouteIDs {
 		owned[rid] = true
