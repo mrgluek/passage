@@ -71,3 +71,24 @@ func TestReplaceLinkLetsSubscriptionApplyAgain(t *testing.T) {
 		t.Fatalf("re-apply: %v", err)
 	}
 }
+
+func TestClosedSubscriptionDropsSitesAndApps(t *testing.T) {
+	sub, _, bundle := subFixture(t)
+	sub.Sites = []links.SiteGroup{{Via: links.SiteViaTunnel, Hosts: []string{"example.org"}}}
+	sub.Apps = []links.AppGroup{{Label: "app", Via: links.AppViaTunnelOnly, Targets: []string{"example.org:443"}}}
+	sub.Canaries = []string{"a.example.org:443"}
+	sub.Revision, sub.RouteIDs = 1, []string{"one"}
+	cfg := Config{Subscriptions: []Subscription{sub}, Routes: []links.Route{subRoute("one")}}
+	bundle.Revision, bundle.Closed, bundle.Routes = 2, true, nil
+	next, err := ApplySubFile(cfg, sub, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := next.Subscriptions[0]
+	if !closed.Closed || len(closed.Sites) != 0 || len(closed.Apps) != 0 || len(closed.Canaries) != 0 {
+		t.Fatalf("closed subscription keeps rules: %+v", closed)
+	}
+	if len(next.SiteGroups()) != 0 || len(next.AppGroups()) != 0 {
+		t.Fatal("rules of a closed subscription still apply")
+	}
+}

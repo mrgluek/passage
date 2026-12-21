@@ -185,12 +185,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
 		os.Exit(1)
 	}
-	for _, item := range linkItems {
-		var importErr error
-		if cfg, importErr = importLinkItem(cfg, item.text, len(linkItems) > 1); importErr != nil {
-			fmt.Fprintf(os.Stderr, "passage-cli: %s: %s\n", item.label, importErr)
-			os.Exit(2)
-		}
+	if cfg, err = importLinks(cfg, linkItems, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", err)
+		os.Exit(2)
 	}
 	if *references != "" {
 		cfg.References = strings.Split(*references, ",")
@@ -690,6 +687,23 @@ func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, er
 		items = append(items, linkItem{a, label})
 	}
 	return items, nil
+}
+
+// importLinks adds each link to cfg. A link to a subscription that was closed
+// is skipped with a note, so a stale line cannot stop every start.
+func importLinks(cfg tunnel.Config, items []linkItem, warn io.Writer) (tunnel.Config, error) {
+	for _, item := range items {
+		next, err := importLinkItem(cfg, item.text, len(items) > 1)
+		if errors.Is(err, tunnel.ErrSubscriptionClosed) {
+			fmt.Fprintf(warn, "passage-cli: %s: subscription is closed, skipped (remove the line, or use -subscribe-remove)\n", item.label)
+			continue
+		}
+		if err != nil {
+			return cfg, fmt.Errorf("%s: %w", item.label, err)
+		}
+		cfg = next
+	}
+	return cfg, nil
 }
 
 // importLinkItem adds one link to cfg. A link that replaces the saved routes

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -77,5 +78,34 @@ func TestRestartConfigKeepsRequestedMode(t *testing.T) {
 	// Still no route after the update: auto, not an error.
 	if cfg, err = restartConfig(tunnel.Config{}, "always", "127.0.0.1:1080", ""); err != nil || cfg.Mode != tunnel.ModeAuto {
 		t.Fatalf("mode %q err %v, want auto without routes", cfg.Mode, err)
+	}
+}
+
+func TestImportLinksSkipsClosedSubscription(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	old := tunnel.AuthorKey
+	tunnel.AuthorKey = base64.RawURLEncoding.EncodeToString(pub)
+	t.Cleanup(func() { tunnel.AuthorKey = old })
+	id := bytes.Repeat([]byte{1}, 16)
+	raw, err := links.EncodeInvite(links.Invite{V: 2, Kind: "sub", ID: id, Name: "Example", Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32), Required: []string{"sub"}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, _ := links.InviteURI(raw, "")
+	cfg := tunnel.Config{Subscriptions: []tunnel.Subscription{{
+		ID: hex.EncodeToString(id), Name: "Example", Signer: pub, Closed: true, Revision: 2,
+		Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32),
+	}}}
+	legacy := "passage://tunnel?v=1&zone=tunnel.example.org&key=" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	var warn bytes.Buffer
+	got, err := importLinks(cfg, []linkItem{{invite, "-link-file line 1"}, {legacy, "-link-file line 2"}}, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warn.String(), "-link-file line 1") || strings.Contains(warn.String(), invite) {
+		t.Fatalf("warning %q", warn.String())
+	}
+	if len(got.Subscriptions) != 1 || !got.Subscriptions[0].Closed {
+		t.Fatalf("subscriptions %+v", got.Subscriptions)
 	}
 }
