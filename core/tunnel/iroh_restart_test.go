@@ -327,3 +327,42 @@ func TestIrohCloseDoesNotWaitForStart(t *testing.T) {
 		t.Fatal("dial succeeded")
 	}
 }
+
+// A dial that finishes after the helper was stopped must not hand out the raw
+// connection as a success.
+func TestIrohDialAfterCloseReturnsAnError(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := &irohClient{dir: t.TempDir()}
+	peer := make(chan net.Conn, 1)
+	c.start = func(context.Context) (dialFunc, func(), error) {
+		return func(context.Context, string, string) (net.Conn, error) {
+			close(entered)
+			<-release
+			a, b := net.Pipe()
+			peer <- b
+			return a, nil
+		}, func() {}, nil
+	}
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		conn, err := c.DialContext(context.Background(), "tcp", "example.org:443")
+		got <- result{conn, err}
+	}()
+	<-entered
+	c.Close()
+	close(release)
+	r := <-got
+	if r.err == nil || r.conn != nil {
+		t.Fatalf("dial after Close returned %v, %v", r.conn, r.err)
+	}
+	b := <-peer
+	defer b.Close()
+	b.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := b.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("the raw connection was not closed: %v", err)
+	}
+}
