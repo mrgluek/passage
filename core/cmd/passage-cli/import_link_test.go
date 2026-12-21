@@ -86,26 +86,28 @@ func TestImportLinksSkipsClosedSubscription(t *testing.T) {
 	old := tunnel.AuthorKey
 	tunnel.AuthorKey = base64.RawURLEncoding.EncodeToString(pub)
 	t.Cleanup(func() { tunnel.AuthorKey = old })
-	id := bytes.Repeat([]byte{1}, 16)
-	raw, err := links.EncodeInvite(links.Invite{V: 2, Kind: "sub", ID: id, Name: "Example", Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32), Required: []string{"sub"}}, key)
-	if err != nil {
-		t.Fatal(err)
+	invites := map[byte]string{}
+	for _, b := range []byte{1, 3} {
+		raw, err := links.EncodeInvite(links.Invite{V: 2, Kind: "sub", ID: bytes.Repeat([]byte{b}, 16), Name: "Example", Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32), Required: []string{"sub"}}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invites[b], _ = links.InviteURI(raw, "")
 	}
-	invite, _ := links.InviteURI(raw, "")
+	invite, id := invites[1], bytes.Repeat([]byte{1}, 16)
 	cfg := tunnel.Config{Subscriptions: []tunnel.Subscription{{
 		ID: hex.EncodeToString(id), Name: "Example", Signer: pub, Closed: true, Revision: 2,
 		Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32),
 	}}}
-	legacy := "passage://tunnel?v=1&zone=tunnel.example.org&key=" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	var warn bytes.Buffer
-	got, err := importLinks(cfg, []linkItem{{invite, "-link-file line 1"}, {legacy, "-link-file line 2"}}, &warn)
+	got, err := importLinks(cfg, []linkItem{{invite, "-link-file line 1"}, {invites[3], "-link-file line 2"}}, &warn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(warn.String(), "-link-file line 1") || strings.Contains(warn.String(), invite) {
 		t.Fatalf("warning %q", warn.String())
 	}
-	if len(got.Subscriptions) != 1 || !got.Subscriptions[0].Closed {
+	if len(got.Subscriptions) != 2 || !got.Subscriptions[0].Closed {
 		t.Fatalf("subscriptions %+v", got.Subscriptions)
 	}
 }
