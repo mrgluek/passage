@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -142,6 +143,27 @@ func TestLateCloseMapIsBounded(t *testing.T) {
 	p.mu.Unlock()
 	if n > lateCloseLimit {
 		t.Fatalf("%d entries", n)
+	}
+}
+
+// A full table drops new closes only while its entries are inside the window;
+// after that the expired ones are pruned and new closes are recorded.
+func TestLateCloseTablePrunesExpiredEntries(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := lateReopenPool(&now)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := 0; i < lateCloseLimit; i++ {
+		p.noteLateCloseLocked(0, fmt.Sprintf("old%d.example.org:443", i), now)
+	}
+	p.noteLateCloseLocked(0, "new.example.org:443", now)
+	if _, ok := p.lateCloses["new.example.org:443"]; ok {
+		t.Fatal("a full table of recent entries accepted another")
+	}
+	later := now.Add(lateReopenWithin + time.Second)
+	p.noteLateCloseLocked(0, "new.example.org:443", later)
+	if _, ok := p.lateCloses["new.example.org:443"]; !ok || len(p.lateCloses) != 1 {
+		t.Fatalf("%d entries after the window, new one kept: %v", len(p.lateCloses), ok)
 	}
 }
 
