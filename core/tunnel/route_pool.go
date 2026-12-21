@@ -900,7 +900,9 @@ func (p *routePool) markDroppedIfAlternative(index int, address string) bool {
 	}
 	alternative := false
 	for _, i := range order {
-		if i == index || now.Before(p.refused[refusedKey(i, address)]) || p.reserveRoute(i) && !down {
+		// A route that is cooling down or stalled cannot carry it either.
+		if i == index || now.Before(p.refused[refusedKey(i, address)]) || p.reserveRoute(i) && !down ||
+			now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i) {
 			continue
 		}
 		alternative = true

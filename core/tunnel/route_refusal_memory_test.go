@@ -184,3 +184,20 @@ func TestDropOnARoutePastItsOwnCooldownDoesNotCountThatRouteDown(t *testing.T) {
 		t.Fatalf("marked: %v", p.refused)
 	}
 }
+
+// A route that is cooling down is no alternative: marking the only working
+// route would refuse the destination for the whole mark.
+func TestDropWithOnlyACoolingAlternativeMarksNothing(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &routePool{clients: []soarClient{pipeFixture(t), pipeFixture(t)}, ipv6: []bool{false, false},
+		kinds: []string{"iroh", "iroh"}, ids: []string{"a", "b"}, uses: []string{"", ""}, now: func() time.Time { return now }}
+	conn := dialedPoolConn(t, p, "example.org:443")
+	p.failedUntil = map[int]time.Time{1: now.Add(time.Minute)}
+	if markConnRefusedIfAlternative(conn, "example.org:443") || len(p.refused) != 0 {
+		t.Fatalf("marked the only working route: %v", p.refused)
+	}
+	p.failedUntil = nil
+	if !markConnRefusedIfAlternative(conn, "example.org:443") {
+		t.Fatal("not marked although a healthy alternative exists")
+	}
+}
