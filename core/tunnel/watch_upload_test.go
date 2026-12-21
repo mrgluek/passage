@@ -294,3 +294,40 @@ func TestStallLogOmitsWhatIsUnknown(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A reply that arrives while a write is still running answers it: the end of
+// that write must not start waiting for a reply again.
+func TestReplyDuringWriteIsNotAStall(t *testing.T) {
+	setStalls(t, 60*time.Millisecond, 60*time.Millisecond)
+	a, b := net.Pipe()
+	stalled := make(chan struct{})
+	var once sync.Once
+	c := watchResponses(a, nil, func(bool) { once.Do(func() { close(stalled) }) }).(*responseWatch)
+	t.Cleanup(func() { c.Close(); b.Close() })
+	written := make(chan error, 1)
+	go func() { _, err := c.Write([]byte("request")); written <- err }()
+	for { // the write is running once it holds the connection
+		c.mu.Lock()
+		w := c.writing
+		c.mu.Unlock()
+		if w > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	go b.Write([]byte("r"))
+	if n, err := c.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if _, err := io.ReadFull(b, make([]byte, 7)); err != nil { // lets the write finish
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stalled:
+		t.Fatal("healthy connection closed as a stall after a reply during a write")
+	case <-time.After(5 * responseStallTimeout):
+	}
+}

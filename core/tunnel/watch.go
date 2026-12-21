@@ -47,6 +47,9 @@ type responseWatch struct {
 	first, pending, closed bool
 	generation             uint64
 	writing                int
+	// reads counts server reads. A reply that arrives while a write is still
+	// running is not waited for again when that write ends.
+	reads                  uint64
 	firstLimit, laterLimit time.Duration
 	success                func()
 	stalled                func(bool)
@@ -267,6 +270,7 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 	c.mu.Lock()
 	c.writing++
 	c.stopTimerLocked()
+	readsBefore := c.reads
 	c.mu.Unlock()
 	n, err := c.Conn.Write(b)
 	if n > 0 {
@@ -280,7 +284,7 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 		c.lastWriteN.Store(int64(n))
 		c.queueSeen = false
 	}
-	if n > 0 && err == nil {
+	if n > 0 && err == nil && c.reads == readsBefore {
 		c.pending = true
 	}
 	if c.writing == 0 {
@@ -297,6 +301,7 @@ func (c *responseWatch) Read(b []byte) (int, error) {
 			c.freeze.feed(b[:n])
 		}
 		c.mu.Lock()
+		c.reads++
 		if !c.closed {
 			first := c.first
 			c.first, c.pending = false, false
