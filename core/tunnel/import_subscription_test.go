@@ -5,6 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,5 +137,35 @@ func TestParseLinkErrorDoesNotEchoTheLink(t *testing.T) {
 		if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "secret.example.org") {
 			t.Fatalf("error echoes the link: %v", err)
 		}
+	}
+}
+
+func TestSavedStateKeepsOnlySubscriptionLists(t *testing.T) {
+	sub, _, _ := subFixture(t)
+	sub.Canaries = []string{"a.example.org:443"}
+	sub.References = []string{"r.example.org:443"}
+	cfg := Config{
+		Subscriptions: []Subscription{sub},
+		// What -canaries, -references and a static link put on top.
+		Canaries: []string{"flag.example.org:443"}, References: []string{"flag-ref.example.org:443"},
+		DoT: []string{"dot.example.org:853"}, DoH: []links.DoHServer{{URL: "https://doh.example.org/dns-query"}}, UpdateSources: []string{"https://example.org/repo"},
+	}
+	path := t.TempDir() + "/state.json"
+	if err := SaveSubscriptionStateTo(PlainState(path), cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Config
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved.Canaries, sub.Canaries) || !slices.Equal(saved.References, sub.References) {
+		t.Fatalf("canaries %v references %v: a run's own lists were saved", saved.Canaries, saved.References)
+	}
+	if len(saved.DoT) != 0 || len(saved.DoH) != 0 || len(saved.UpdateSources) != 0 {
+		t.Fatalf("static settings saved: %v %v %v", saved.DoT, saved.DoH, saved.UpdateSources)
 	}
 }

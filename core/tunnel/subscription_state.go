@@ -52,19 +52,28 @@ func SaveSubscriptionState(path string, cfg Config) error {
 
 // SaveSubscriptionStateTo writes the state to file.
 func SaveSubscriptionStateTo(file StateFile, cfg Config) error {
-	state := Config{Subscriptions: slices.Clone(cfg.Subscriptions), UpdateSources: cfg.UpdateSources, DoT: cfg.DoT, DoH: cfg.DoH}
+	state := Config{Subscriptions: slices.Clone(cfg.Subscriptions)}
+	// Only what a trusted subscription supplied is kept. A list from -canaries,
+	// -references or a static link is for this run.
+	keys, _ := authorKeys()
+	for _, sub := range cfg.Subscriptions {
+		if len(keys) > 0 && bytes.Equal(sub.Signer, keys[0]) {
+			state.UpdateSources, state.DoT, state.DoH = cfg.UpdateSources, cfg.DoT, cfg.DoH
+			break
+		}
+	}
 	for i := range state.Subscriptions {
 		state.Subscriptions[i].SourceStats = state.Subscriptions[i].retainedSourceStats()
 	}
 	for _, sub := range cfg.Subscriptions {
 		if len(sub.Canaries) > 0 {
-			state.Canaries = slices.Clone(cfg.Canaries)
+			state.Canaries = slices.Clone(sub.Canaries)
 			break
 		}
 	}
 	for _, sub := range cfg.Subscriptions {
 		if len(sub.References) > 0 {
-			state.References = slices.Clone(cfg.References)
+			state.References = slices.Clone(sub.References)
 			break
 		}
 	}
