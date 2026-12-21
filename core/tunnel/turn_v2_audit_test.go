@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,5 +277,48 @@ func TestTURNV2SlowChannelBindIsRetransmittedAndAnswered(t *testing.T) {
 	conn.SetDeadline(time.Now().Add(20 * time.Second))
 	if err := wssRoundTrip(conn, []byte("late bind")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGuestFileNameSeparatesEntriesWithoutRegistration(t *testing.T) {
+	a := guestFileName(map[string]string{"call1": "GET https://one.example.org/creds"})
+	b := guestFileName(map[string]string{"call1": "GET https://two.example.org/creds"})
+	if a == b {
+		t.Fatal("two services without registration steps share one guest file")
+	}
+	// With a registration, a changed call step keeps the guest.
+	c := guestFileName(map[string]string{"reg1": "POST https://one.example.org/reg", "call1": "GET https://one.example.org/a"})
+	d := guestFileName(map[string]string{"reg1": "POST https://one.example.org/reg", "call1": "GET https://one.example.org/b"})
+	if c != d {
+		t.Fatal("a changed call step lost the guest")
+	}
+}
+
+func TestWritePrivateFileConcurrentWritersNeverLeaveAPartialFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "guest.json")
+	big := bytes.Repeat([]byte("a"), 1<<20)
+	small := []byte("b")
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				if i%2 == 0 {
+					writePrivateFile(dir, path, big)
+				} else {
+					writePrivateFile(dir, path, small)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) != len(big) && len(raw) != len(small) {
+		t.Fatalf("file of %d bytes, err %v: a half-written file was renamed", len(raw), err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
 	}
 }
