@@ -247,6 +247,11 @@ var notPublic = func() []netip.Prefix {
 
 // publicAddr reports whether ip may be dialed by a provider script.
 func publicAddr(ip netip.Addr) bool {
+	// Prefix.Contains is false for an address with a zone, so a zone would
+	// slip past notPublic. No public address needs one.
+	if ip.Zone() != "" {
+		return false
+	}
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false
