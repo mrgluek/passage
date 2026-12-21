@@ -38,7 +38,7 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 		if err != nil {
 			return result, err
 		}
-		result.Config = cfg
+		result.Config = keepSubscriptions(existing, cfg)
 		result.Signature = "unsigned_legacy"
 		result.Mode = "replace"
 		result.Count = 1
@@ -111,7 +111,14 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 				kept = append(kept, id)
 			}
 		}
-		result.Config.Subscriptions[j].RouteIDs = kept
+		if len(kept) < len(sub.RouteIDs) {
+			// The stored revision no longer matches the routes, so the next
+			// refresh has to apply it again.
+			sub.Revision, sub.Schema, sub.AppliedZ = 0, 0, false
+			sub.ETag, sub.ETagSource, sub.ETagZ = "", "", false
+		}
+		sub.RouteIDs = kept
+		result.Config.Subscriptions[j] = sub
 	}
 	if decoded.Bundle.Mode == "replace" {
 		result.Config.RouteEdits = nil
@@ -139,6 +146,34 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 	}
 	result.Config, err = result.Config.Normalize()
 	return result, err
+}
+
+// keepSubscriptions puts the subscriptions of existing, with the routes they
+// own, into the config a legacy link replaces everything else with.
+func keepSubscriptions(existing, cfg Config) Config {
+	if len(existing.Subscriptions) == 0 {
+		return cfg
+	}
+	owned := map[string]bool{}
+	for _, sub := range existing.Subscriptions {
+		for _, id := range sub.RouteIDs {
+			owned[id] = true
+		}
+	}
+	var routes []links.Route
+	for _, r := range existing.Routes {
+		if owned[r.ID] {
+			routes = append(routes, r)
+		}
+	}
+	if !owned["legacy-dns"] {
+		routes = append(routes, legacyRoutes(cfg)...)
+	}
+	cfg.Zone, cfg.Key = "", ""
+	cfg.Routes = links.Sorted(routes)
+	cfg.RouteEdits = MinimalEdits(cfg.Routes, existing.RouteEdits)
+	cfg.Subscriptions = slices.Clone(existing.Subscriptions)
+	return cfg
 }
 
 // legacyRoutes turns a v1 link's zone and key into its one soar route.

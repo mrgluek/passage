@@ -1,0 +1,73 @@
+package tunnel
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"testing"
+
+	links "github.com/mrgluek/passage-link/link"
+)
+
+func subscribedConfig(t *testing.T) Config {
+	t.Helper()
+	sub, _, bundle := subFixture(t)
+	cfg, err := ApplySubFile(Config{Subscriptions: []Subscription{sub}}, sub, bundle)
+	if err != nil || len(cfg.Subscriptions[0].RouteIDs) != 1 {
+		t.Fatal("subscription fixture", err)
+	}
+	return cfg
+}
+
+func TestLegacyLinkKeepsSubscriptions(t *testing.T) {
+	existing := subscribedConfig(t)
+	key := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	result, err := ImportLink(existing, "passage://tunnel?v=1&zone=tunnel.example.org&key="+key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.Config
+	if len(got.Subscriptions) != 1 || len(got.Subscriptions[0].RouteIDs) != 1 || got.Subscriptions[0].Revision != 1 {
+		t.Fatalf("subscriptions lost: %+v", got.Subscriptions)
+	}
+	ids := map[string]bool{}
+	for _, r := range got.Routes {
+		ids[r.ID] = true
+	}
+	if !ids["one"] || !ids["legacy-dns"] || len(got.Routes) != 2 {
+		t.Fatalf("routes %v, want the subscription route and the legacy one", ids)
+	}
+}
+
+func TestReplaceLinkLetsSubscriptionApplyAgain(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	old := AuthorKey
+	AuthorKey = base64.RawURLEncoding.EncodeToString(pub)
+	t.Cleanup(func() { AuthorKey = old })
+	existing := subscribedConfig(t)
+	existing.Subscriptions[0].ETag, existing.Subscriptions[0].ETagSource = `"one"`, "https://example.org/sub"
+	other := links.Route{ID: "second", Type: "soar", Wire: "soar-v1", Priority: 100, Params: map[string]any{"zone": "tunnel.example.org", "key": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}}
+	raw, err := links.Encode(links.Bundle{V: 2, Kind: "routes", Mode: "replace", Routes: []links.Route{other}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, _ := links.URI(raw, "")
+	result, err := ImportLink(existing, uri, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := result.Config.Subscriptions[0]
+	if len(sub.RouteIDs) != 0 {
+		t.Fatalf("route ids %v after replace", sub.RouteIDs)
+	}
+	if sub.Revision != 0 || sub.ETag != "" {
+		t.Fatalf("revision %d tag %q: the same revision would never be applied again", sub.Revision, sub.ETag)
+	}
+	_, _, bundle := subFixture(t)
+	bundle.Signer = sub.Signer
+	again, err := ApplySubFile(result.Config, sub, bundle)
+	if err != nil || len(again.Subscriptions[0].RouteIDs) != 1 {
+		t.Fatalf("re-apply: %v", err)
+	}
+}
