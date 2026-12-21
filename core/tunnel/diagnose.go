@@ -30,13 +30,17 @@ type Diagnosis struct {
 	RelayPaths []string `json:"relay_paths,omitempty"`
 	// SitesNotTested counts listed sites beyond diagSiteRows.
 	SitesNotTested int `json:"sites_not_tested,omitempty"`
+	// LadderNote says why DiagnoseExtended ran no size ladder.
+	LadderNote string `json:"ladder_note,omitempty"`
 }
 
 // DiagRow is one target's results, in the order of Diagnosis.Ways.
 type DiagRow struct {
 	Target  string       `json:"target"`
-	Kind    string       `json:"kind"` // relay, canary, reference, telegram or site
+	Kind    string       `json:"kind"` // relay, canary, reference, telegram, site or ladder
 	Results []DiagResult `json:"results"`
+	// Ladder is set on "ladder" rows only.
+	Ladder *LadderResult `json:"ladder,omitempty"`
 	// Site is a listed site's number (Target is then "site #N (via)"), Via
 	// its kind. Host is its name, for the user's own screen only: it never
 	// goes into JSON or a report.
@@ -64,6 +68,12 @@ var diagTelegramDCs = []string{telegramDCs[1], telegramDCs[3]}
 // directly, with each smart strategy and through the tunnel, all at once.
 // It is the user's own test, so it runs whether or not a route needs it.
 func (t *Tunnel) Diagnose(ctx context.Context) Diagnosis {
+	d, _ := t.diagnose(ctx)
+	return d
+}
+
+// diagnose is Diagnose plus the direct and route paths it tested.
+func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	type target struct {
 		addr, kind string
 		site       *siteEntry // a listed site: addr is its label, the name stays here
@@ -206,7 +216,11 @@ func (t *Tunnel) Diagnose(ctx context.Context) Diagnosis {
 		d.RelayPaths = pool.turnPathLines()
 	}
 	t.log.add("network test: %d targets, %d ways", len(d.Rows), len(d.Ways))
-	return d
+	paths := []ladderPath{{col: 0, name: "direct", dial: directDial, ipv6: ipv6}}
+	for k, w := range tunnels {
+		paths = append(paths, ladderPath{col: tunnelCol + k, name: w.name, dial: w.dial, ipv6: w.ipv6})
+	}
+	return d, paths
 }
 
 // dataTargets lists where the data stage can fetch from, those on port 443

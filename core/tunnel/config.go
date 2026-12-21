@@ -113,6 +113,9 @@ type Config struct {
 	// BrowserPort, when set, is used instead of opening BrowserListen: the
 	// caller keeps it open across router restarts.
 	BrowserPort *BrowserPort `json:"-"`
+	// LadderURL is the https base URL of the size ladder files that
+	// DiagnoseExtended downloads; empty = not configured.
+	LadderURL string `json:"ladder_url,omitempty"`
 }
 
 // LinkHost and LinkPath give the web form of links:
