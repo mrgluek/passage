@@ -1463,7 +1463,11 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 					}
 				})
 		}
+		logVerdict := stallVerdictFilter()
 		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
+			if !logVerdict(verdict) {
+				return
+			}
 			t.log.add("%s", stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet))
 		}
 		watcher.watchFreeze(func(kb int64) {

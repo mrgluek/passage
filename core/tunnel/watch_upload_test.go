@@ -331,3 +331,16 @@ func TestReplyDuringWriteIsNotAStall(t *testing.T) {
 	case <-time.After(5 * responseStallTimeout):
 	}
 }
+
+func TestStallVerdictFilterLogsChangesAndStalls(t *testing.T) {
+	logged := stallVerdictFilter()
+	var got []string
+	for _, v := range []string{"waiting", "waiting", "waiting", "kept", "kept", "waiting", "stalled", "stalled"} {
+		if logged(v) {
+			got = append(got, v)
+		}
+	}
+	if want := "waiting kept waiting stalled stalled"; strings.Join(got, " ") != want {
+		t.Fatalf("logged %q, want %q", got, want)
+	}
+}

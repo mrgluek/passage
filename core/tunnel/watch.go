@@ -152,6 +152,21 @@ func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate
 	return w
 }
 
+// stallVerdictFilter says for one connection whether a stall decision is worth
+// a log line: every "stalled", and the other verdicts only when they differ
+// from the one before, so a kept or draining connection does not fill the log.
+func stallVerdictFilter() func(verdict string) bool {
+	var mu sync.Mutex
+	last := ""
+	return func(verdict string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		repeat := verdict == last
+		last = verdict
+		return verdict == "stalled" || !repeat
+	}
+}
+
 // stallCheckLine words a stall decision; unknown parts are left out.
 func stallCheckLine(route, verdict string, written int64, queued int, quiet time.Duration) string {
 	line := fmt.Sprintf("%s: stall check: %s, written %d B", route, verdict, written)
