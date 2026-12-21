@@ -288,10 +288,10 @@ func TestCredManagerPacedLineUsesBackoff(t *testing.T) {
 	m.Get(context.Background()) // no reply: registration waits 5 min
 	clock.Advance(4 * time.Minute)
 	m.mu.Lock()
-	m.until, m.failures = time.Time{}, 4
+	m.until = time.Time{}
 	m.mu.Unlock()
 	lines = nil
-	m.Get(context.Background()) // paced; the manager now waits 4 to 5 min
+	m.Get(context.Background()) // paced; the manager waits until the pacing ends
 	what, next := m.Paced()
 	want := "relay provider paced (" + pacedText(what, next) + ")"
 	if len(lines) != 1 || lines[0] != want {
