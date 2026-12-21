@@ -404,10 +404,10 @@ func main() {
 		case update := <-t.SubscriptionUpdates():
 			saver.save(update.Config)
 			if update.Changed {
-				cfg = update.Config
-				cfg.Listen = t.Addr()
-				if addr := t.BrowserAddr(); addr != "" {
-					cfg.BrowserListen = addr
+				cfg, err = restartConfig(update.Config, *mode, t.Addr(), t.BrowserAddr())
+				if err != nil {
+					logger.Always("passage-cli: subscription restart failed")
+					return
 				}
 				// The old tunnel's last events, then its numbering ends.
 				old := t.Status(50)
@@ -432,6 +432,19 @@ func main() {
 			toLog()
 		}
 	}
+}
+
+// restartConfig is the config for the tunnel started after a subscription
+// update. Normalize turned the requested mode into auto while no route
+// existed; with the routes there, the requested mode applies again.
+func restartConfig(update tunnel.Config, mode, listen, browser string) (tunnel.Config, error) {
+	cfg := update
+	cfg.Mode = mode
+	cfg.Listen = listen
+	if browser != "" {
+		cfg.BrowserListen = browser
+	}
+	return cfg.Normalize()
 }
 
 // eventCursor remembers the last event a reader has seen. Events can share a

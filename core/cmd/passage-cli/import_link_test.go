@@ -58,3 +58,24 @@ func TestImportLinkItem(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartConfigKeepsRequestedMode(t *testing.T) {
+	route := links.Route{ID: "first", Type: "soar", Wire: "soar-v1", Priority: 100, Params: map[string]any{"zone": "tunnel.example.org", "key": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}}
+	// The first start had no route, so Normalize made the mode auto.
+	update, err := tunnel.Config{Mode: "always"}.Normalize()
+	if err != nil || update.Mode != tunnel.ModeAuto {
+		t.Fatalf("mode %q err %v, want auto before routes", update.Mode, err)
+	}
+	update.Routes = []links.Route{route}
+	cfg, err := restartConfig(update, "always", "127.0.0.1:1080", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mode != tunnel.ModeAlways || cfg.Listen != "127.0.0.1:1080" {
+		t.Fatalf("mode %q listen %q, want always on the bound address", cfg.Mode, cfg.Listen)
+	}
+	// Still no route after the update: auto, not an error.
+	if cfg, err = restartConfig(tunnel.Config{}, "always", "127.0.0.1:1080", ""); err != nil || cfg.Mode != tunnel.ModeAuto {
+		t.Fatalf("mode %q err %v, want auto without routes", cfg.Mode, err)
+	}
+}
