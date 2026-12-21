@@ -47,6 +47,9 @@ type responseWatch struct {
 	first, pending, closed bool
 	generation             uint64
 	writing                int
+	// reads counts server reads. A reply that arrives while a write is still
+	// running is not waited for again when that write ends.
+	reads                  uint64
 	firstLimit, laterLimit time.Duration
 	success                func()
 	stalled                func(bool)
@@ -147,6 +150,21 @@ func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate
 	w := &responseWatch{Conn: c, first: true, firstLimit: firstResponseTimeout, laterLimit: responseStallTimeout, success: success, stalled: stalled, keepLate: keepLate}
 	w.unsent = func() (int, bool) { return unsentOf(c) }
 	return w
+}
+
+// stallVerdictFilter says for one connection whether a stall decision is worth
+// a log line: every "stalled", and the other verdicts only when they differ
+// from the one before, so a kept or draining connection does not fill the log.
+func stallVerdictFilter() func(verdict string) bool {
+	var mu sync.Mutex
+	last := ""
+	return func(verdict string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		repeat := verdict == last
+		last = verdict
+		return verdict == "stalled" || !repeat
+	}
 }
 
 // stallCheckLine words a stall decision; unknown parts are left out.
@@ -267,6 +285,7 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 	c.mu.Lock()
 	c.writing++
 	c.stopTimerLocked()
+	readsBefore := c.reads
 	c.mu.Unlock()
 	n, err := c.Conn.Write(b)
 	if n > 0 {
@@ -280,7 +299,7 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 		c.lastWriteN.Store(int64(n))
 		c.queueSeen = false
 	}
-	if n > 0 && err == nil {
+	if n > 0 && err == nil && c.reads == readsBefore {
 		c.pending = true
 	}
 	if c.writing == 0 {
@@ -297,6 +316,7 @@ func (c *responseWatch) Read(b []byte) (int, error) {
 			c.freeze.feed(b[:n])
 		}
 		c.mu.Lock()
+		c.reads++
 		if !c.closed {
 			first := c.first
 			c.first, c.pending = false, false

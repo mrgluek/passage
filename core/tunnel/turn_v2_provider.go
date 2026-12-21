@@ -189,6 +189,9 @@ func (m *credManager) due(now time.Time) bool {
 	if f, ok := m.p.(fixedProvider); ok && f.Fixed() {
 		return false
 	}
+	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires) {
+		return true // never keep serving what has expired
+	}
 	if !m.cur.Expires.IsZero() && !now.Before(m.cur.Expires.Add(-m.margin())) && now.Sub(m.attempt) >= time.Minute {
 		return true // a short lifetime from the provider beats the fixed age
 	}
@@ -229,7 +232,7 @@ func (m *credManager) Get(ctx context.Context) (Credentials, int, error) {
 	}
 	if now.Before(m.until) {
 		err := m.lastErr
-		have := m.cur != nil && !m.stale
+		have := m.usableLocked(now)
 		var c Credentials
 		gen := m.gen
 		if have {
@@ -249,13 +252,19 @@ func (m *credManager) Get(ctx context.Context) (Credentials, int, error) {
 	return m.wait(ctx, f)
 }
 
+// usableLocked reports whether the cached credentials may still be handed
+// out: not rejected and not past their expiry.
+func (m *credManager) usableLocked(now time.Time) bool {
+	return m.cur != nil && !m.stale && (m.cur.Expires.IsZero() || now.Before(m.cur.Expires))
+}
+
 func (m *credManager) wait(ctx context.Context, f *credFlight) (Credentials, int, error) {
 	select {
 	case <-f.done:
 		if f.err != nil {
 			// A failed proactive fetch is not fatal while the old credentials still work.
 			m.mu.Lock()
-			have := m.cur != nil && !m.stale
+			have := m.usableLocked(m.now())
 			var c Credentials
 			gen := m.gen
 			if have {
@@ -308,16 +317,23 @@ func (m *credManager) fetch(f *credFlight) {
 			m.say("credentials refreshed")
 		}
 	} else {
-		m.failures++
 		class, _ := providerClassOf(err)
 		lo, hi, outcome := errorBackoffMin, errorBackoffMax, "error"
+		var wait time.Duration
 		switch class {
 		case classRefused:
 			lo, hi, outcome = refusalBackoffMin, refusalBackoffMax, "refused"
 		case classPaced:
 			outcome = "paced"
 		}
-		wait := min(lo<<min(m.failures-1, 10), hi)
+		if class == classPaced {
+			// Nothing was asked, so this is no failure: the next real error
+			// starts from the shortest backoff. Look again when the pacing ends.
+			wait = min(max(pacedAt.Sub(now), lo), hi)
+		} else {
+			m.failures++
+			wait = min(lo<<min(m.failures-1, 10), hi)
+		}
 		wait += time.Duration(rand.Int64N(int64(wait)/4 + 1)) // jitter
 		m.until, m.lastErr, m.outcome = now.Add(wait), err, outcome
 		if class == classRefused {

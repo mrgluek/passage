@@ -247,6 +247,11 @@ var notPublic = func() []netip.Prefix {
 
 // publicAddr reports whether ip may be dialed by a provider script.
 func publicAddr(ip netip.Addr) bool {
+	// Prefix.Contains is false for an address with a zone, so a zone would
+	// slip past notPublic. No public address needs one.
+	if ip.Zone() != "" {
+		return false
+	}
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false
@@ -824,12 +829,17 @@ func writePrivateFile(dir, path string, raw []byte) {
 	if os.MkdirAll(dir, 0o700) != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) != nil {
+	// A name of its own: two writers of one path must not share a temporary file.
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return
 	}
-	os.Chmod(tmp, 0o600)
-	if os.Rename(tmp, path) != nil {
+	tmp := f.Name()
+	_, err = f.Write(raw)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || os.Chmod(tmp, 0o600) != nil || os.Rename(tmp, path) != nil {
 		os.Remove(tmp)
 	}
 }
@@ -919,7 +929,19 @@ func guestFileName(cfg map[string]string) string {
 	// Only what identifies the guest: its registration steps and "guest_id".
 	// Changing a header or a call step in a subscription keeps the guest.
 	h := sha256.New()
-	for _, k := range []string{"guest_id", "reg1", "reg2", "reg3", "reg4"} {
+	keys := []string{"guest_id", "reg1", "reg2", "reg3", "reg4"}
+	identified := false
+	for _, k := range keys {
+		identified = identified || cfg[k] != ""
+	}
+	if !identified {
+		// Nothing registers a guest: the call steps are all that tells entries
+		// of different services apart.
+		for i := 1; i <= guestMaxCallSteps; i++ {
+			keys = append(keys, fmt.Sprintf("call%d", i))
+		}
+	}
+	for _, k := range keys {
 		fmt.Fprintf(h, "%d:%s=%d:%s;", len(k), k, len(cfg[k]), cfg[k])
 	}
 	return guestFilePrefix + hex.EncodeToString(h.Sum(nil)[:6]) + ".json"

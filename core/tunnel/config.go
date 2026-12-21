@@ -132,6 +132,11 @@ const (
 func ParseLink(link string) (Config, error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil {
+		// url.Error quotes the whole link, key included.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return Config{}, fmt.Errorf("bad link: %w", err)
 	}
 	var raw string

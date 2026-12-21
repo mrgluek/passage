@@ -185,12 +185,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", fatal)
 		os.Exit(1)
 	}
-	for _, item := range linkItems {
-		var importErr error
-		if cfg, importErr = importLinkItem(cfg, item.text, len(linkItems) > 1); importErr != nil {
-			fmt.Fprintf(os.Stderr, "passage-cli: %s: %s\n", item.label, importErr)
-			os.Exit(2)
-		}
+	if cfg, err = importLinks(cfg, linkItems, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli:", err)
+		os.Exit(2)
 	}
 	if *references != "" {
 		cfg.References = strings.Split(*references, ",")
@@ -404,10 +401,10 @@ func main() {
 		case update := <-t.SubscriptionUpdates():
 			saver.save(update.Config)
 			if update.Changed {
-				cfg = update.Config
-				cfg.Listen = t.Addr()
-				if addr := t.BrowserAddr(); addr != "" {
-					cfg.BrowserListen = addr
+				cfg, err = restartConfig(update.Config, *mode, t.Addr(), t.BrowserAddr())
+				if err != nil {
+					logger.Always("passage-cli: subscription restart failed")
+					return
 				}
 				// The old tunnel's last events, then its numbering ends.
 				old := t.Status(50)
@@ -432,6 +429,19 @@ func main() {
 			toLog()
 		}
 	}
+}
+
+// restartConfig is the config for the tunnel started after a subscription
+// update. Normalize turned the requested mode into auto while no route
+// existed; with the routes there, the requested mode applies again.
+func restartConfig(update tunnel.Config, mode, listen, browser string) (tunnel.Config, error) {
+	cfg := update
+	cfg.Mode = mode
+	cfg.Listen = listen
+	if browser != "" {
+		cfg.BrowserListen = browser
+	}
+	return cfg.Normalize()
 }
 
 // eventCursor remembers the last event a reader has seen. Events can share a
@@ -652,6 +662,7 @@ func hasLinkArg(args []string) bool {
 func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, error) {
 	var items []linkItem
 	if fromFile {
+		fileText = strings.TrimPrefix(fileText, "\ufeff") // an editor's byte order mark
 		for i, line := range strings.Split(fileText, "\n") {
 			line = strings.TrimSpace(line)
 			label := fmt.Sprintf("-link-file line %d", i+1)
@@ -677,6 +688,23 @@ func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, er
 		items = append(items, linkItem{a, label})
 	}
 	return items, nil
+}
+
+// importLinks adds each link to cfg. A link to a subscription that was closed
+// is skipped with a note, so a stale line cannot stop every start.
+func importLinks(cfg tunnel.Config, items []linkItem, warn io.Writer) (tunnel.Config, error) {
+	for _, item := range items {
+		next, err := importLinkItem(cfg, item.text, len(items) > 1)
+		if errors.Is(err, tunnel.ErrSubscriptionClosed) {
+			fmt.Fprintf(warn, "passage-cli: %s: subscription is closed, skipped (remove the line, or use -subscribe-remove)\n", item.label)
+			continue
+		}
+		if err != nil {
+			return cfg, fmt.Errorf("%s: %w", item.label, err)
+		}
+		cfg = next
+	}
+	return cfg, nil
 }
 
 // importLinkItem adds one link to cfg. A link that replaces the saved routes

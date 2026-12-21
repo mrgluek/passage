@@ -17,6 +17,9 @@ import (
 	links "github.com/mrgluek/passage-link/link"
 )
 
+// ErrSubscriptionClosed is returned for a subscription its publisher closed.
+var ErrSubscriptionClosed = errors.New("closed")
+
 // Only package tests enable HTTP fixtures.
 var subscriptionTestHTTP bool
 
@@ -198,7 +201,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 		}
 	}
 	if cfg.Subscriptions[index].Closed {
-		return cfg, errors.New("closed")
+		return cfg, ErrSubscriptionClosed
 	}
 	if bundle.Mode != "replace" {
 		return cfg, errors.New("signature")
@@ -215,6 +218,8 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 		sub = cfg.Subscriptions[index]
 		sub.LastTry = lastTry
 		sub.Closed, sub.Revision, sub.RouteIDs, sub.Collided = true, bundle.Revision, nil, nil
+		// Nothing of a closed subscription stays in force, the rules included.
+		sub.Sites, sub.Apps, sub.Canaries, sub.References, sub.RefsCleared = nil, nil, nil, nil, false
 		sub.LastError, sub.LastOK = "", time.Now().Unix()
 		next.Subscriptions = slices.Insert(next.Subscriptions, index, sub)
 		return next.Normalize()
@@ -361,7 +366,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 	if at >= 0 {
 		old := cfg.Subscriptions[at]
 		if old.Closed {
-			return out, errors.New("closed")
+			return out, ErrSubscriptionClosed
 		}
 		if !bytes.Equal(old.Signer, sub.Signer) {
 			out.Collision = true
@@ -451,12 +456,30 @@ func subscriptionError(err error) string {
 	}
 }
 
+// minSubscriptionPrefix is the shortest id prefix RemoveSubscription accepts.
+const minSubscriptionPrefix = 4
+
 // RemoveSubscription removes the subscription and its remaining owned routes.
 func RemoveSubscription(cfg Config, id string) (Config, error) {
 	at := slices.IndexFunc(cfg.Subscriptions, func(s Subscription) bool { return s.ID == id })
 	if at < 0 {
+		// Status shows only the first 8 characters; a unique prefix names one.
+		prefix := strings.ToLower(id)
+		if len(prefix) >= minSubscriptionPrefix {
+			for i, s := range cfg.Subscriptions {
+				if strings.HasPrefix(s.ID, prefix) {
+					if at >= 0 {
+						return cfg, errors.New("ambiguous subscription id")
+					}
+					at = i
+				}
+			}
+		}
+	}
+	if at < 0 {
 		return cfg, errors.New("unknown subscription")
 	}
+	id = cfg.Subscriptions[at].ID
 	owned := map[string]bool{}
 	for _, rid := range cfg.Subscriptions[at].RouteIDs {
 		owned[rid] = true

@@ -166,7 +166,7 @@ func TestOldStateFileLoadsWithoutFreezeCounts(t *testing.T) {
 func TestResetStrategiesClearsThisNetworkOnly(t *testing.T) {
 	resetKnownStrategies()
 	defer resetKnownStrategies()
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	now := time.Now() // the saved state expires by real time
 	path := filepath.Join(t.TempDir(), "state.json")
 	cfg := Config{Operator: "here", StateFile: path}
 	tun := memoryTunnel(cfg, &now)

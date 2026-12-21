@@ -21,6 +21,8 @@ func TestCollectLinks(t *testing.T) {
 		{name: "newline in arg", args: []string{"a\nb"}, wantErr: "-link 1: one link per -link; use -link several times or -link-file with one link per line"},
 		{name: "extra text", args: []string{"a", "b trailing"}, wantErr: "-link 2: one link per -link"},
 		{name: "file lines", file: "# note\n\na\r\n  b  \n#c\n", fromFile: true, want: []string{"a", "b"}},
+		{name: "file with BOM", file: "\ufeffa#v2.x\nb\n", fromFile: true, want: []string{"a#v2.x", "b"}},
+		{name: "BOM before a comment", file: "\ufeff# note\na\n", fromFile: true, want: []string{"a"}},
 		{name: "empty file", file: "\n\n", fromFile: true},
 		{name: "file extra text", file: "a\nb c\n", fromFile: true, wantErr: "-link-file line 2: one link per line"},
 	}

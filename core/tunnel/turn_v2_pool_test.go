@@ -196,6 +196,7 @@ func TestTURNV2AllPathsRotateWithTheCredentials(t *testing.T) {
 	env := v2Fixture(t, v2Opts{provs: []v2Prov{{paths: 4}}})
 	v := env.client.turnV2
 	clock := newFakeClock()
+	clock.ns.Store(time.Now().UnixNano()) // the servers' credentials expire in real time
 	e := v.entries[0]
 	e.creds.now = clock.Now
 	v.ageEvery = 30 * time.Millisecond

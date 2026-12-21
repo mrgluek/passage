@@ -900,7 +900,9 @@ func (p *routePool) markDroppedIfAlternative(index int, address string) bool {
 	}
 	alternative := false
 	for _, i := range order {
-		if i == index || now.Before(p.refused[refusedKey(i, address)]) || p.reserveRoute(i) && !down {
+		// A route that is cooling down or stalled cannot carry it either.
+		if i == index || now.Before(p.refused[refusedKey(i, address)]) || p.reserveRoute(i) && !down ||
+			now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i) {
 			continue
 		}
 		alternative = true
@@ -1141,6 +1143,15 @@ func (c *irohClient) dialContext(ctx context.Context, n, a string, mode irohDial
 			}}, nil
 		}
 		c.releaseRetiredLocked(generation)
+	}
+	if err == nil {
+		// The helper was stopped or closed while this dial ran, and nothing
+		// keeps the stream: a raw connection to a dead helper is no success.
+		conn.Close()
+		if c.closed {
+			return nil, net.ErrClosed
+		}
+		return nil, errIrohExited
 	}
 	return conn, err
 }

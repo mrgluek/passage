@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -56,5 +57,57 @@ func TestImportLinkItem(t *testing.T) {
 				t.Fatalf("routes %d err %v, want %d", len(cfg.Routes), err, tt.routes)
 			}
 		})
+	}
+}
+
+func TestRestartConfigKeepsRequestedMode(t *testing.T) {
+	route := links.Route{ID: "first", Type: "soar", Wire: "soar-v1", Priority: 100, Params: map[string]any{"zone": "tunnel.example.org", "key": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}}
+	// The first start had no route, so Normalize made the mode auto.
+	update, err := tunnel.Config{Mode: "always"}.Normalize()
+	if err != nil || update.Mode != tunnel.ModeAuto {
+		t.Fatalf("mode %q err %v, want auto before routes", update.Mode, err)
+	}
+	update.Routes = []links.Route{route}
+	cfg, err := restartConfig(update, "always", "127.0.0.1:1080", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mode != tunnel.ModeAlways || cfg.Listen != "127.0.0.1:1080" {
+		t.Fatalf("mode %q listen %q, want always on the bound address", cfg.Mode, cfg.Listen)
+	}
+	// Still no route after the update: auto, not an error.
+	if cfg, err = restartConfig(tunnel.Config{}, "always", "127.0.0.1:1080", ""); err != nil || cfg.Mode != tunnel.ModeAuto {
+		t.Fatalf("mode %q err %v, want auto without routes", cfg.Mode, err)
+	}
+}
+
+func TestImportLinksSkipsClosedSubscription(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	old := tunnel.AuthorKey
+	tunnel.AuthorKey = base64.RawURLEncoding.EncodeToString(pub)
+	t.Cleanup(func() { tunnel.AuthorKey = old })
+	invites := map[byte]string{}
+	for _, b := range []byte{1, 3} {
+		raw, err := links.EncodeInvite(links.Invite{V: 2, Kind: "sub", ID: bytes.Repeat([]byte{b}, 16), Name: "Example", Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32), Required: []string{"sub"}}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invites[b], _ = links.InviteURI(raw, "")
+	}
+	invite, id := invites[1], bytes.Repeat([]byte{1}, 16)
+	cfg := tunnel.Config{Subscriptions: []tunnel.Subscription{{
+		ID: hex.EncodeToString(id), Name: "Example", Signer: pub, Closed: true, Revision: 2,
+		Sources: []string{"https://example.org/sub"}, ReadKey: bytes.Repeat([]byte{2}, 32),
+	}}}
+	var warn bytes.Buffer
+	got, err := importLinks(cfg, []linkItem{{invite, "-link-file line 1"}, {invites[3], "-link-file line 2"}}, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warn.String(), "-link-file line 1") || strings.Contains(warn.String(), invite) {
+		t.Fatalf("warning %q", warn.String())
+	}
+	if len(got.Subscriptions) != 2 || !got.Subscriptions[0].Closed {
+		t.Fatalf("subscriptions %+v", got.Subscriptions)
 	}
 }

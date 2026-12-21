@@ -329,6 +329,7 @@ func TestTURNV2CredentialRefreshKeepsTheSession(t *testing.T) {
 	var lm sync.Mutex
 	env := v2Fixture(t, v2Opts{log: func(s string) { lm.Lock(); lines = append(lines, s); lm.Unlock() }})
 	clock := newFakeClock()
+	clock.ns.Store(time.Now().UnixNano()) // the servers' credentials expire in real time
 	v := env.client.turnV2
 	v.entries[0].creds.now = clock.Now
 	real := v.entries[0].creds.p
