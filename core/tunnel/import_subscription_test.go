@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	links "github.com/mrgluek/passage-link/link"
@@ -117,5 +118,21 @@ func TestRemoveSubscriptionByIDPrefix(t *testing.T) {
 	}
 	if len(cfg.Subscriptions) != 3 {
 		t.Fatal("input changed")
+	}
+}
+
+func TestParseLinkErrorDoesNotEchoTheLink(t *testing.T) {
+	for _, link := range []string{
+		"passage://tunnel?v=1&zone=secret.example.org&key=SECRET\x01KEY",
+		"pass age://tunnel?zone=secret.example.org&key=SECRETKEY",
+		"passage://tunnel:99999999?zone=secret.example.org&key=SECRETKEY%zz",
+	} {
+		_, err := ParseLink(link)
+		if err == nil {
+			t.Fatalf("%q accepted", link)
+		}
+		if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "secret.example.org") {
+			t.Fatalf("error echoes the link: %v", err)
+		}
 	}
 }

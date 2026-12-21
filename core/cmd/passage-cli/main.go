@@ -662,6 +662,7 @@ func hasLinkArg(args []string) bool {
 func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, error) {
 	var items []linkItem
 	if fromFile {
+		fileText = strings.TrimPrefix(fileText, "\ufeff") // an editor's byte order mark
 		for i, line := range strings.Split(fileText, "\n") {
 			line = strings.TrimSpace(line)
 			label := fmt.Sprintf("-link-file line %d", i+1)
