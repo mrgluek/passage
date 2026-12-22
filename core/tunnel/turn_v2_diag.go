@@ -62,6 +62,24 @@ const (
 
 var faultNames = [numFaults]string{"", "allocate_refused", "auth", "open_timeout", "network", "relay_closed", "no_data", "timeout", "exit_closed", "stopped"}
 
+// noNetwork reports an error that says this device has no way out, or cannot
+// resolve a name: it tells nothing about one transport.
+func noNetwork(err error) bool {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return true
+	}
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ENETUNREACH, syscall.ENETDOWN, syscall.EADDRNOTAVAIL:
+		return true
+	}
+	return errno == 10049 || errno == 10050 || errno == 10051 // the same three on Windows
+}
+
 // openFault classes a failed allocation from its raw error; faultNone when
 // this app stopped the attempt.
 func openFault(err error, t relayTransport) pathFault {

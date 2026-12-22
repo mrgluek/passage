@@ -6,6 +6,7 @@
 - A reminder when a newer version has been known for 14 days and the update card is hidden, with “Update” and “Remind me later”; on Android also a silent notification, at most once in 14 days. If updates could not be checked for 14 days, Passage says so.
 - `passage-cli`: says when routes have not been refreshed, at start and in the status, and writes it to the log once a day.
 - Request headers of credential providers can be set by the route; default updated.
+- Relay routes: when UDP twice in a row does not connect or passes no data, the app tries TCP, then TLS, with the same relay credentials; if only UDP is offered, it tries the same host, also on port 443. A transport that works is kept until the network changes, at most 6 hours. A route that names a transport is not changed.
 - `passage-cli`: `-mode` stays in force when a subscription adds its routes after start, instead of falling back to `auto`.
 - A legacy link no longer drops saved subscriptions, and a replace link lets them apply again on the next refresh.
 - `passage-cli`: a closed subscription in `-link-file` is skipped with a note instead of stopping every start, and its Sites and Apps rules end with it. `-subscribe-remove` takes the 8-character ID that status shows. A BOM in `-link-file` is ignored, and a malformed link no longer appears in the error.
