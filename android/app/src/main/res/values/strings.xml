@@ -198,13 +198,40 @@
         <item quantity="other">%1$d routes are provided by another subscription</item>
     </plurals>
     <string name="sub_check_failed">last check failed</string>
-    <string name="sub_just_now">updated just now</string>
-    <string name="sub_minutes">updated %1$d min ago</string>
-    <string name="sub_hours">updated %1$d h ago</string>
+    <string name="sub_just_now">last successful check just now</string>
+    <string name="sub_minutes">last successful check %1$d min ago</string>
+    <string name="sub_hours">last successful check %1$d h ago</string>
     <plurals name="sub_days">
-        <item quantity="one">updated %1$d day ago</item>
-        <item quantity="other">updated %1$d days ago</item>
+        <item quantity="one">last successful check %1$d day ago</item>
+        <item quantity="other">last successful check %1$d days ago</item>
     </plurals>
+    <string name="sub_never">no successful check yet</string>
+    <string name="sub_issued">installed route list dated %1$s</string>
+    <string name="date_pattern">yyyy-MM-dd</string>
+    <plurals name="stale_routes">
+        <item quantity="one">Routes have not been refreshed for %1$d day. Check the connection and press “Refresh now”. If that does not help, ask the person who gave you the subscription.</item>
+        <item quantity="other">Routes have not been refreshed for %1$d days. Check the connection and press “Refresh now”. If that does not help, ask the person who gave you the subscription.</item>
+    </plurals>
+    <string name="stale_routes_named">Routes have not been refreshed: %1$s. Check the connection and press “Refresh now”. If that does not help, ask the person who gave you the subscription.</string>
+    <plurals name="stale_sub">
+        <item quantity="one">%1$s for %2$d day</item>
+        <item quantity="other">%1$s for %2$d days</item>
+    </plurals>
+    <plurals name="stale_behind">
+        <item quantity="one">Your version of Passage is %1$d day behind. New version: %2$s.</item>
+        <item quantity="other">Your version of Passage is %1$d days behind. New version: %2$s.</item>
+    </plurals>
+    <plurals name="stale_nocheck">
+        <item quantity="one">Passage has not been able to check for updates for %1$d day.</item>
+        <item quantity="other">Passage has not been able to check for updates for %1$d days.</item>
+    </plurals>
+    <plurals name="stale_behind_title">
+        <item quantity="one">Passage is %1$d day behind</item>
+        <item quantity="other">Passage is %1$d days behind</item>
+    </plurals>
+    <string name="stale_behind_text">New version %1$s is available. Tap to update.</string>
+    <string name="stale_update">Update</string>
+    <string name="stale_later">Remind me later</string>
     <string name="sub_refresh">Refresh now</string>
     <string name="sub_refreshing">Refreshing…</string>
     <string name="sub_remove">Remove</string>

@@ -17,7 +17,7 @@ import (
 )
 
 func TestStatusDocument(t *testing.T) {
-	doc := statusDocument(sampleStatus(), time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC), "127.0.0.1:18000")
+	doc := statusDocument(sampleStatus(), time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC), "127.0.0.1:18000", 0)
 	var got map[string]any
 	if err := json.Unmarshal(doc, &got); err != nil {
 		t.Fatal(err)
@@ -164,8 +164,8 @@ func TestStatusFileUnwritableDirWarnsOnce(t *testing.T) {
 func TestStatusStdoutOneLinePerWrite(t *testing.T) {
 	var out bytes.Buffer
 	w := &statusWriter{path: "-", stdout: &out, warn: &bytes.Buffer{}}
-	w.write(statusDocument(tunnel.Status{}, time.Now(), "127.0.0.1:1"))
-	w.write(statusDocument(sampleStatus(), time.Now(), "127.0.0.1:1"))
+	w.write(statusDocument(tunnel.Status{}, time.Now(), "127.0.0.1:1", 0))
+	w.write(statusDocument(sampleStatus(), time.Now(), "127.0.0.1:1", 0))
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("%d lines", len(lines))

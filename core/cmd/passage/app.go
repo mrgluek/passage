@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mrgluek/passage/core/internal/about"
+	"github.com/mrgluek/passage/core/internal/stale"
 	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/internal/sysdns"
 	"github.com/mrgluek/passage/core/internal/vault"
@@ -99,6 +100,11 @@ type App struct {
 	wslOnce                sync.Once
 	wslSeen                bool
 	stall                  *stallGuard
+	clock                  func() time.Time // a test's clock for the reminders
+	routeWatch             stale.Routes
+	lastTick               time.Time
+	updateFailed           bool // an update check since the start failed
+	downloadAfterCheck     bool
 	downloads              func() string
 	reveal                 func(name string, args ...string) error
 }
@@ -134,6 +140,10 @@ func newApp(dir, version, iroh, lang string, os platform) *App {
 		a.saveSettings()
 	}
 	a.loadLink()
+	a.staleRestartLocked(a.now())
+	if a.settings.Watch.Start(version, a.now()) {
+		a.saveSettings()
+	}
 	a.started = true
 	return a
 }
@@ -316,6 +326,10 @@ func (a *App) startLocked(why string) {
 // It reports whether it handled a change.
 func (a *App) networkChangedLocked(now time.Time) bool {
 	action := a.networkChanged(now)
+	if a.network.returned {
+		a.network.returned = false
+		a.staleRestartLocked(a.now())
+	}
 	if action == netNone {
 		return false
 	}
@@ -334,6 +348,7 @@ func (a *App) tick() {
 	defer a.stall.watch("tick")()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.wokeLocked(a.now())
 	if a.tun != nil {
 		a.log.copyStalls(a.tun.Status(500).Events)
 	}
@@ -409,6 +424,7 @@ func (a *App) setRunning(on bool) {
 	a.mu.Lock()
 	if on && !a.settings.Running {
 		a.runningSince = time.Now()
+		a.staleRestartLocked(a.now())
 	}
 	if !on {
 		a.runningSince = time.Time{}
@@ -544,20 +560,22 @@ type view struct {
 	// Extended: a subscription gives test sources, so the window shows the
 	// extended diagnostics switch, with what the test costs and what to ask
 	// before it.
-	Extended           bool       `json:"extended"`
-	ExtendedInfo       string     `json:"extended_info"`
-	ExtendedConfirm    string     `json:"extended_confirm"`
-	SubscriptionNotice string     `json:"subscription_notice"`
-	Update             updateView `json:"update"`
-	AutostartOffer     bool       `json:"autostart_offer"`
-	Running            bool       `json:"running"`
-	Title              string     `json:"title"`
-	Caption            string     `json:"caption"`
-	Channels           string     `json:"channels"`
-	Limited            bool       `json:"limited"`
-	Head               string     `json:"head"`
-	Line               string     `json:"line"`
-	Full               string     `json:"full"`
+	Extended           bool             `json:"extended"`
+	ExtendedInfo       string           `json:"extended_info"`
+	ExtendedConfirm    string           `json:"extended_confirm"`
+	SubscriptionNotice string           `json:"subscription_notice"`
+	StaleRoutes        *staleRoutesView `json:"stale_routes"`
+	StaleUpdate        *staleUpdateView `json:"stale_update"`
+	Update             updateView       `json:"update"`
+	AutostartOffer     bool             `json:"autostart_offer"`
+	Running            bool             `json:"running"`
+	Title              string           `json:"title"`
+	Caption            string           `json:"caption"`
+	Channels           string           `json:"channels"`
+	Limited            bool             `json:"limited"`
+	Head               string           `json:"head"`
+	Line               string           `json:"line"`
+	Full               string           `json:"full"`
 	// LocalTest is the last network test with site names: shown in the
 	// window, never copied or sent (Full is what "copy" takes).
 	LocalTest string `json:"local_test,omitempty"`
@@ -706,6 +724,9 @@ func (a *App) viewLocked() (view, bool) {
 	v.Tabs = homeTabs(v.Browser.Sites > 0)
 	v.ConnectDone = connectDone(v.AppSeen, v.Browser.Sites > 0, v.Browser.On, v.Browser.Confirmed)
 	v.Update = a.updateViewLocked()
+	a.wokeLocked(a.now()) // the window may ask before the next tick
+	v.StaleRoutes = a.staleRoutesLocked(a.now())
+	v.StaleUpdate = a.staleUpdateLocked(a.now(), v.Update.HomeVisible)
 	v.Full = full
 	return v, s.Running && !s.AutostartDismissed
 }
@@ -1081,6 +1102,7 @@ func (a *App) reportWith(run *tunnel.ExtendedRun) (report string, extended []str
 		"link_error":     redact(a.linkErr),
 	}
 	r["device"] = a.os.device()
+	r["stale"] = a.staleReportLocked(a.now())
 	history := a.log.last(logKeep)
 	for i, line := range history {
 		history[i] = redact(line)
@@ -1222,6 +1244,10 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return nil, a.installUpdate()
 	case "dismissUpdate":
 		return nil, a.dismissUpdate(str())
+	case "staleUpdate":
+		return nil, a.updateFromReminder()
+	case "remindLater":
+		a.remindLater()
 	case "setAutoUpdate":
 		a.mu.Lock()
 		a.settings.AutoUpdate = flag()

@@ -208,7 +208,7 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 		if n := tunnel.SharedRoutes(a.linkCfg, sub.ID); n > 0 {
 			status = a.sharedText(n)
 		}
-		age := ""
+		age := a.t.F("sub_never")
 		if sub.LastOK > 0 {
 			mins := max(int64(0), (time.Now().Unix()-sub.LastOK)/60)
 			switch {
@@ -222,14 +222,16 @@ func (a *App) subscriptionRowsLocked() []subscriptionRow {
 				age = a.t.Quantity("sub_days", mins/1440, mins/1440)
 			}
 		}
-		switch {
-		case freshNetworkFailure(sub.LastError, sub.LastOK, time.Now().Unix()):
-			status = age + ", " + a.t.F("sub_check_failed")
-		case status == "":
-			status = age
+		// The last successful check and the installed file's date always show.
+		if freshNetworkFailure(sub.LastError, sub.LastOK, time.Now().Unix()) {
+			status, age = "", age+", "+a.t.F("sub_check_failed")
 		}
 		if status != "" {
 			detail += " · " + status
+		}
+		detail += "\n" + age
+		if sub.IssuedAt > 0 {
+			detail += "\n" + a.t.F("sub_issued", time.Unix(int64(sub.IssuedAt), 0).Format(a.t.F("date_layout")))
 		}
 		result, busy := a.subscriptionResults[sub.ID], a.subscriptionRefreshing
 		if sub.Closed {

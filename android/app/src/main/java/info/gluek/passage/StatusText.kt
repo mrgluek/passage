@@ -385,6 +385,7 @@ object StatusText {
         AboutInfo.addToReport(c, app, version)
         r.put("app", app)
         r.put("device", Diagnostics.device())
+        r.put("stale", StaleNotices.report(c))
         val diagnostics = Diagnostics.snapshot()
         for (key in listOf("events", "process_exits", "last_crash")) {
             diagnostics.opt(key)?.let { redactReportValue(it, Diagnostics::redact) }
