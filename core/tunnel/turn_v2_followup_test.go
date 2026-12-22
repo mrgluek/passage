@@ -140,7 +140,7 @@ func TestGuestLifetimeIsBounded(t *testing.T) {
 
 func TestExtServicesSendsOneBrowserLikeAgent(t *testing.T) {
 	f := newFakeConference(t)
-	for _, tc := range []struct{ cfg, want string }{{"", extDefaultUA}, {"Custom/1.0", "Custom/1.0"}} {
+	for _, tc := range []struct{ cfg, want string }{{"", defaultUA}, {"Custom/1.0", "Custom/1.0"}} {
 		f.uaPage, f.uaSocket = "", ""
 		cfg := map[string]string{}
 		if tc.cfg != "" {
@@ -153,7 +153,7 @@ func TestExtServicesSendsOneBrowserLikeAgent(t *testing.T) {
 			t.Fatalf("page %q, socket %q, want %q", f.uaPage, f.uaSocket, tc.want)
 		}
 	}
-	if strings.Contains(strings.ToLower(extDefaultUA), "passage") {
+	if strings.Contains(strings.ToLower(defaultUA), "passage") {
 		t.Fatal("the default names the app")
 	}
 }
