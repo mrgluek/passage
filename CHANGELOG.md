@@ -19,6 +19,8 @@
 - A destination that one route refuses while another route is down no longer marks every route as failed.
 - An upload that gets stuck is noticed after about 40 seconds on a plain TCP connection (Android, Linux, macOS).
 - `passage-cli`: a link given at every start no longer stops it when a subscription holds a route with the same id; the subscription's route is kept.
+- Report, relay routes: the transport in use (UDP, TCP or TLS), how many relay addresses of each are offered, why paths ended before or after the first data, and each provider's last error. A registration pause also shows while the provider is in error.
+- Report and log, site list: the tunnel is named with its route, a connection moved to another route says which, attempts and replies are counted per route, and "refused by exit" is now "not allowed", "unreachable" or "network".
 
 ## 0.9.25
 

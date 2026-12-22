@@ -78,6 +78,7 @@ type routePool struct {
 	network      string
 	stalls       map[string]map[int]*hold
 	refused      map[string]time.Time // "route index|address" -> until
+	refusedStage map[string]string    // last refusal answer per address, for diagnostics
 	noIPv6       map[int]time.Time    // route index -> until it is asked for IPv6 again
 	demoted      map[int]*routeDemotion
 	demotedNet   string           // the network demoted belongs to
@@ -279,7 +280,8 @@ func (p *routePool) anyRouteDialContext(ctx context.Context, network, address st
 // siteDialContext dials for a browser connection. A failure is returned to
 // the caller only: no cooldown, no route statistics, no subscription refresh.
 func (p *routePool) siteDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return p.dialContext(context.WithValue(ctx, quietDialKey{}, true), network, address, false, false)
+	c, err := p.dialContext(context.WithValue(ctx, quietDialKey{}, true), network, address, false, false)
+	return c, p.stageRefusal(address, err)
 }
 
 func (p *routePool) dialContext(ctx context.Context, network, address string, background, recordStats bool) (net.Conn, error) {
@@ -515,6 +517,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			if errors.Is(r.err, errDestinationRefused) {
 				refusals++
 				p.markRefused(r.i, address, errors.Is(r.err, errDestinationUnreachable))
+				p.noteRefusalStage(address, r.err)
 				if isIPv6Address(address) && (errors.Is(r.err, errNetworkUnreachable) || !errors.Is(r.err, errDestinationUnreachable)) {
 					p.markNoIPv6(r.i)
 				}
