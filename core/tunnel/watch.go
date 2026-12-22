@@ -37,9 +37,13 @@ var firstResponseTimeout = defaultFirstResponseTimeout
 // unsentOf reads the send queue; tests replace it.
 var unsentOf = unsentBytes
 
+// ackedOf reads how much the server has taken; tests replace it.
+var ackedOf = ackedBytes
+
 var responseStallTimeout = defaultResponseStallTimeout
 
-// responseWatch waits for a reply only after all writes have completed.
+// responseWatch waits for a reply after all writes have completed, and watches
+// a write that does not complete.
 type responseWatch struct {
 	net.Conn
 	mu                     sync.Mutex
@@ -69,6 +73,17 @@ type responseWatch struct {
 	// delivering, the wait is not for a reply yet.
 	queueSeen  bool
 	lastQueued int
+	// While a write runs, writeTimer looks at it once a period: the queue,
+	// the acknowledged bytes and the server reads of the last look.
+	writeTimer *time.Timer
+	writeGen   uint64
+	writeSeen  bool
+	writeQueue int
+	writeAcked uint64
+	writeReads uint64
+	// acked returns the bytes the server has acknowledged; ok false when
+	// unknown, and then a running write is never judged.
+	acked func() (uint64, bool)
 	// decide, when set, gets each expiry decision: "waiting", "kept" or
 	// "stalled", the bytes written, the bytes still queued (-1 unknown) and
 	// the time since the last server byte (zero when none).
@@ -104,6 +119,7 @@ func (c *responseWatch) watchFreeze(onFreeze func(kb int64)) {
 		}
 		c.closed = true
 		c.stopTimerLocked()
+		c.stopWriteTimerLocked()
 		c.mu.Unlock()
 		onFreeze(kb)
 		c.Conn.Close()
@@ -149,6 +165,7 @@ func watchResponses(c net.Conn, success func(), stalled func(bool)) net.Conn {
 func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate func() bool) net.Conn {
 	w := &responseWatch{Conn: c, first: true, firstLimit: firstResponseTimeout, laterLimit: responseStallTimeout, success: success, stalled: stalled, keepLate: keepLate}
 	w.unsent = func() (int, bool) { return unsentOf(c) }
+	w.acked = func() (uint64, bool) { return ackedOf(c) }
 	return w
 }
 
@@ -205,6 +222,59 @@ func (c *responseWatch) armLocked() {
 		limit = c.firstLimit
 	}
 	c.timer = time.AfterFunc(limit, func() { c.expire(generation) })
+}
+
+func (c *responseWatch) stopWriteTimerLocked() {
+	c.writeGen++
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
+	}
+}
+
+func (c *responseWatch) armWriteLocked() {
+	c.stopWriteTimerLocked()
+	if c.closed || c.writing == 0 || c.unsent == nil || c.acked == nil {
+		return
+	}
+	generation := c.writeGen
+	c.writeTimer = time.AfterFunc(c.laterLimit, func() { c.expireWrite(generation) })
+}
+
+// expireWrite handles a write that has run for a whole period. It is a stall
+// when bytes are queued and, since the last look, the queue has not changed,
+// the server has acknowledged nothing and has sent nothing. A slow upload
+// moves the queue or the acknowledged count.
+func (c *responseWatch) expireWrite(generation uint64) {
+	live := func() bool { return !c.closed && c.writing > 0 && c.writeGen == generation }
+	c.mu.Lock()
+	if !live() {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	queued, queueOK := c.unsent()
+	acked, ackOK := c.acked()
+	c.mu.Lock()
+	if !live() || !queueOK || !ackOK {
+		c.mu.Unlock()
+		return
+	}
+	if queued <= 0 || !c.writeSeen || queued != c.writeQueue || acked != c.writeAcked || c.reads != c.writeReads {
+		c.writeSeen, c.writeQueue, c.writeAcked, c.writeReads = queued > 0, queued, acked, c.reads
+		c.armWriteLocked()
+		c.mu.Unlock()
+		c.report("waiting", queued)
+		return
+	}
+	c.closed = true
+	c.stopTimerLocked()
+	c.stopWriteTimerLocked()
+	first := c.first
+	c.mu.Unlock()
+	c.report("stalled", queued)
+	c.stalled(first)
+	c.Conn.Close()
 }
 
 // waitAgain reports a "waiting" decision, then starts the next period unless
@@ -286,6 +356,10 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 	c.writing++
 	c.stopTimerLocked()
 	readsBefore := c.reads
+	if c.writing == 1 {
+		c.writeSeen = false
+		c.armWriteLocked()
+	}
 	c.mu.Unlock()
 	n, err := c.Conn.Write(b)
 	if n > 0 {
@@ -303,6 +377,7 @@ func (c *responseWatch) Write(b []byte) (int, error) {
 		c.pending = true
 	}
 	if c.writing == 0 {
+		c.stopWriteTimerLocked()
 		c.armLocked()
 	}
 	c.mu.Unlock()
@@ -341,6 +416,7 @@ func (c *responseWatch) Close() error {
 	c.mu.Lock()
 	c.closed = true
 	c.stopTimerLocked()
+	c.stopWriteTimerLocked()
 	c.mu.Unlock()
 	if c.freeze != nil {
 		c.freeze.stop()

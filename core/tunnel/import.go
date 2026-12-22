@@ -16,17 +16,30 @@ import (
 var AuthorKey string
 
 type ImportResult struct {
-	SubscriptionID string                   `json:"subscription_id,omitempty"`
-	Config         Config                   `json:"config"`
-	Signature      string                   `json:"signature"`
-	Mode           string                   `json:"mode"`
-	Count          int                      `json:"count"`
-	IDs            []string                 `json:"route_ids"`
-	Collision      bool                     `json:"collision"`
-	Subscription   *SubscriptionDescription `json:"subscription,omitempty"`
+	SubscriptionID string   `json:"subscription_id,omitempty"`
+	Config         Config   `json:"config"`
+	Signature      string   `json:"signature"`
+	Mode           string   `json:"mode"`
+	Count          int      `json:"count"`
+	IDs            []string `json:"route_ids"`
+	Collision      bool     `json:"collision"`
+	// Held lists route ids of the link that were left to a trusted subscription.
+	Held         []string                 `json:"held_route_ids,omitempty"`
+	Subscription *SubscriptionDescription `json:"subscription,omitempty"`
 }
 
 func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, error) {
+	return importLink(existing, text, replaceIDs, false)
+}
+
+// ImportStartupLink is ImportLink for a link that is given again at every start:
+// a merge link's route whose id a saved trusted subscription holds is left to
+// the subscription, whether it is the same route or a newer one.
+func ImportStartupLink(existing Config, text string) (ImportResult, error) {
+	return importLink(existing, text, false, true)
+}
+
+func importLink(existing Config, text string, replaceIDs, keepTrusted bool) (ImportResult, error) {
 	var result ImportResult
 	if strings.TrimSpace(text) == "" {
 		result.Mode = "replace"
@@ -73,6 +86,27 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 			return result, errors.New("these routes are accepted only from the trusted author")
 		}
 	}
+	count := len(decoded.Bundle.Routes)
+	if keepTrusted && decoded.Bundle.Mode == "merge" {
+		// An invalid bundle stays invalid, whatever would be left out of it.
+		if _, err := decoded.Bundle.Validate(); err != nil {
+			return result, err
+		}
+		held := map[string]bool{}
+		for _, sub := range existing.Subscriptions {
+			if len(trusted) > 0 && bytes.Equal(sub.Signer, trusted[0]) {
+				for _, id := range sub.RouteIDs {
+					held[id] = true
+				}
+			}
+		}
+		decoded.Bundle.Routes = slices.DeleteFunc(slices.Clone(decoded.Bundle.Routes), func(r links.Route) bool {
+			if held[r.ID] {
+				result.Held = append(result.Held, r.ID)
+			}
+			return held[r.ID]
+		})
+	}
 	for _, r := range decoded.Bundle.Routes {
 		result.IDs = append(result.IDs, r.ID)
 	}
@@ -80,14 +114,20 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 	if len(routes) == 0 && existing.Zone != "" {
 		routes = legacyRoutes(existing)
 	}
-	installed, err := links.Apply(routes, decoded.Bundle, false)
+	apply := func(replace bool) ([]links.Route, error) {
+		if len(result.Held) > 0 && len(decoded.Bundle.Routes) == 0 {
+			return routes, nil // every route is held; an empty bundle is not valid
+		}
+		return links.Apply(routes, decoded.Bundle, replace)
+	}
+	installed, err := apply(false)
 	if err != nil {
-		if _, check := links.Apply(routes, decoded.Bundle, true); check != nil {
+		if _, check := apply(true); check != nil {
 			return result, err
 		}
 		result.Collision = true
 		if replaceIDs {
-			installed, err = links.Apply(routes, decoded.Bundle, true)
+			installed, err = apply(true)
 		} else {
 			installed = nil
 			err = nil
@@ -98,7 +138,7 @@ func ImportLink(existing Config, text string, replaceIDs bool) (ImportResult, er
 	}
 	result.Signature = decoded.Signature
 	result.Mode = decoded.Bundle.Mode
-	result.Count = len(decoded.Bundle.Routes)
+	result.Count = count - len(result.Held)
 	result.Config = existing
 	result.Config.Zone = ""
 	result.Config.Key = ""

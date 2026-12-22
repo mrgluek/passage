@@ -246,13 +246,13 @@ func TestCredManagerSingleFlightAndCache(t *testing.T) {
 	}
 	// Proactive refetch at 50 minutes.
 	clock.Advance(2 * time.Minute)
-	c, gen, err := m.Get(context.Background())
+	c, gen, err := m.Renew(context.Background())
 	if err != nil || gen != 2 || c.Username != "user2" {
 		t.Fatalf("no proactive refresh: %v gen %d", err, gen)
 	}
 	// Not more than one proactive fetch in ten minutes, even if it was due.
 	clock.Advance(50 * time.Minute)
-	if _, gen, _ := m.Get(context.Background()); gen != 3 {
+	if _, gen, _ := m.Renew(context.Background()); gen != 3 {
 		t.Fatal("second refresh did not happen")
 	}
 	if age, have, outcome := m.Snapshot(); !have || age != 0 || outcome != "ok" {
