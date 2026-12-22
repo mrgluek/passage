@@ -925,7 +925,7 @@ func (s *turnV2Session) maintain() {
 			go func() {
 				defer rotating.Store(false)
 				for _, e := range s.v.entries {
-					_, gen, err := e.creds.Get(s.ctx)
+					_, gen, err := e.creds.Renew(s.ctx)
 					if err != nil {
 						continue
 					}

@@ -159,7 +159,7 @@ func TestCredManagerRefetchesBeforeAShortLifetimeEnds(t *testing.T) {
 		t.Fatal("fetched too early")
 	}
 	clock.Advance(2 * time.Minute) // under the 2 minute margin
-	if _, gen, _ := m.Get(context.Background()); gen != 2 {
+	if _, gen, _ := m.Renew(context.Background()); gen != 2 {
 		t.Fatal("credentials about to expire were kept")
 	}
 }

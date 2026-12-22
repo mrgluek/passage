@@ -334,6 +334,9 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	started, pending, reservePending := 0, 0, 0
 	skipped := 0
 	finished := map[int]bool{}
+	// failed: routes that did not deliver in this dial for any reason but a
+	// refusal. A quiet dial and a busy route leave no mark in the pool.
+	failed := map[int]bool{}
 	// Warm-up and confirmation need a cold helper only if no other route answers.
 	var sleeping []int
 	wakeProbe := false
@@ -362,7 +365,7 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 				continue
 			}
 			switch {
-			case now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i):
+			case failed[i] || now.Before(p.failedUntil[i]) || p.stalledLocked(p.network, i):
 				down = true
 			case now.Before(p.refused[refusedKey(i, address)]):
 				refusedHere = true
@@ -502,6 +505,8 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 			if errors.Is(r.err, errIrohSleeping) {
 				skipped++
 				sleeping = append(sleeping, r.i)
+			} else if !errors.Is(r.err, errDestinationRefused) && !errors.Is(r.err, errIsolationRefused) {
+				failed[r.i] = true
 			}
 			if observe, ok := ctx.Value(connectionObserverKey{}).(func(string, error, time.Duration)); ok && !background {
 				observe(p.routeName(r.i), r.err, r.waited)
@@ -538,6 +543,11 @@ func (p *routePool) dialContext(ctx context.Context, network, address string, ba
 	if isoRefusals > 0 && isoRefusals == started-skipped {
 		return nil, errIsolationRefused
 	}
+	// A route that answers with a refusal works: with another route failing,
+	// it is still this destination that failed, not the pool.
+	if refusals > 0 || p.refusedByWorking(available, address) {
+		return nil, errDestinationRefused
+	}
 	if quiet {
 		return nil, errors.New("all configured routes failed")
 	}
@@ -568,6 +578,17 @@ func (p *routePool) withoutRefused(order []int, address string) []int {
 		}
 	}
 	return out
+}
+
+// refusedByWorking reports a route that recently refused address and is
+// neither cooling down nor stalled.
+func (p *routePool) refusedByWorking(order []int, address string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock()
+	return slices.ContainsFunc(order, func(i int) bool {
+		return now.Before(p.refused[refusedKey(i, address)]) && !now.Before(p.failedUntil[i]) && !p.stalledLocked(p.network, i)
+	})
 }
 
 func (p *routePool) markRefused(i int, address string, unreachable bool) {
