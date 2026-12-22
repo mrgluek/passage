@@ -89,6 +89,8 @@ func main() {
 	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
+	extended := flag.Bool("extended", false, "extended diagnostics (implies -test): also download files of growing size, directly and through each route; up to about 8 MB per path and 32 MB per run; progress goes to stderr, Ctrl-C stops it")
+	ladderURL := flag.String("ladder-url", "", "with -extended: the https address the test files are under (default: the build's)")
 	smart := flag.Bool("smart", true, "tuned direct connections for listed sites (default on); -smart=false turns them off: sites the list marks smart use plain direct, sites it allows on the proxy use direct and the route pool, and apps get no tuned route")
 	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
@@ -197,6 +199,7 @@ func main() {
 	}
 	cfg.Mode, cfg.Listen, cfg.User, cfg.Pass, cfg.PassSep = *mode, *listen, *user, *pass, *passSep
 	cfg.Forwards = forwards
+	cfg.LadderURL = *ladderURL
 	cfg.BrowserListen = *browserListen
 	cfg.Operator = *operator
 	cfg.My = *my
@@ -280,8 +283,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "passage-cli: strategies reset for network %s (the one the report shows; stop the proxy first and use its flags, or this was another network)\n", label)
 		return
 	}
+	if *extended {
+		err := runExtended(t, statustext.CLITable(cliLanguage()), os.Stdout, os.Stderr)
+		t.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "passage-cli:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *test {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), tunnel.DiagnoseTimeout)
 		defer cancel()
 		out := json.NewEncoder(os.Stdout)
 		out.SetIndent("", "  ")

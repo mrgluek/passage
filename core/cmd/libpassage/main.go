@@ -32,6 +32,7 @@ import (
 	"unsafe"
 
 	"github.com/mrgluek/passage/core/internal/about"
+	"github.com/mrgluek/passage/core/internal/statustext"
 	"github.com/mrgluek/passage/core/tunnel"
 	"github.com/mrgluek/passage/core/update"
 )
@@ -288,9 +289,66 @@ func Java_info_gluek_passage_Native_diagnose(env *C.JNIEnv, cls C.jclass) C.jbyt
 	if t == nil {
 		return fail(env, errors.New("proxy is not running"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), tunnel.DiagnoseTimeout)
 	defer cancel()
 	return result(env, t.Diagnose(ctx))
+}
+
+// extended is the extended diagnostics run begun last, under mu.
+var extended *tunnel.ExtendedRun
+
+// beginExtendedTest readies a run before runExtendedTest, so that a stop that
+// comes first is not lost. It ends any earlier one.
+//
+//export Java_info_gluek_passage_Native_beginExtendedTest
+func Java_info_gluek_passage_Native_beginExtendedTest(env *C.JNIEnv, cls C.jclass) {
+	mu.Lock()
+	defer mu.Unlock()
+	if extended != nil {
+		extended.Stop()
+	}
+	extended = tunnel.NewExtendedRun()
+}
+
+// runExtendedTest runs it (Tunnel.DiagnoseExtended) and returns the diagnosis
+// with "ladder_text", its ladder in words in lang. It takes minutes; the app
+// calls it off the UI thread.
+//
+//export Java_info_gluek_passage_Native_runExtendedTest
+func Java_info_gluek_passage_Native_runExtendedTest(env *C.JNIEnv, cls C.jclass, lang C.jbyteArray) C.jbyteArray {
+	mu.Lock()
+	t, run := cur, extended
+	mu.Unlock()
+	if t == nil || run == nil {
+		return fail(env, errors.New("proxy is not running"))
+	}
+	d := run.Run(t)
+	return result(env, struct {
+		tunnel.Diagnosis
+		Text []string `json:"ladder_text"`
+	}{d, statustext.LadderLines(statustext.Table(goString(env, lang)), d)})
+}
+
+// extendedProgress returns {"text": what the run is doing, in lang}.
+//
+//export Java_info_gluek_passage_Native_extendedProgress
+func Java_info_gluek_passage_Native_extendedProgress(env *C.JNIEnv, cls C.jclass, lang C.jbyteArray) C.jbyteArray {
+	mu.Lock()
+	run := extended
+	mu.Unlock()
+	if run == nil {
+		return result(env, map[string]string{"text": ""})
+	}
+	return result(env, map[string]string{"text": statustext.LadderProgressText(statustext.Table(goString(env, lang)), run.Progress())})
+}
+
+//export Java_info_gluek_passage_Native_stopExtendedTest
+func Java_info_gluek_passage_Native_stopExtendedTest(env *C.JNIEnv, cls C.jclass) {
+	mu.Lock()
+	defer mu.Unlock()
+	if extended != nil {
+		extended.Stop()
+	}
 }
 
 // about takes {"lang", "app", "build", "helper"} (the helper's path) and
