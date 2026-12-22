@@ -112,12 +112,12 @@ func (c *myClient) DialContext(ctx context.Context, _, target string) (net.Conn,
 		// one app connection, not a fault of the route.
 		err = errIsolationRefused
 	}
-	if !stop() && err == nil {
-		err = ctx.Err()
+	if !stop() && !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) {
+		err = ctx.Err() // the cancel or the deadline closed the connection
 	}
 	if err != nil {
 		conn.Close()
-		if !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) {
+		if !errors.Is(err, errDestinationRefused) && !errors.Is(err, errIsolationRefused) && !errors.Is(err, context.Canceled) {
 			c.ready.Store(false)
 		}
 		return nil, err
