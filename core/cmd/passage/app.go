@@ -1109,7 +1109,7 @@ func (a *App) ladderPlanLocked() tunnel.LadderPlan {
 func (a *App) extendedAvailable() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return len(a.linkCfg.TestSources()) > 0
+	return len(a.ladderPlanLocked().Sources) > 0
 }
 
 // startExtended makes the one extended test there may be at a time.
