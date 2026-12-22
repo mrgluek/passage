@@ -211,6 +211,33 @@ func TestTURNWorkingUDPStaysOnUDP(t *testing.T) {
 	}
 }
 
+// A caller that gives up at once says nothing about the transport.
+func TestTURNShortDeadlineIsNoEvidence(t *testing.T) {
+	env := fallbackFixture(t, "tcp", false)
+	env.srv.dropBind.Store(true)
+	v := env.client.turnV2
+	e := v.entries[0]
+	creds, gen, err := e.creds.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds.Relays = creds.Relays[:1] // the udp relay only
+	for range 2 * fallbackDeaths {
+		e.mu.Lock()
+		clear(e.cooldown)
+		e.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		_, _, err = v.allocate(ctx, e, creds, gen)
+		cancel()
+		if err == nil {
+			t.Fatal("allocated without a binding")
+		}
+	}
+	if p := env.provider(); p.Switches != 0 || v.snapshot("r", time.Now()).Deaths != nil {
+		t.Fatalf("%+v", p)
+	}
+}
+
 func TestTransportChoice(t *testing.T) {
 	const udp, tcp, tls = "turn:192.0.2.1:3478", "turn:192.0.2.1:3478?transport=tcp", "turns:192.0.2.1:443"
 	all := []string{tcp, tls, udp}

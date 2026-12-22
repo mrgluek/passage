@@ -355,11 +355,15 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	var last error
 	for _, a := range order {
 		relay, transport := a.uri, a.transport
+		started := time.Now()
 		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData, PublicOnly: e.publicOnly})
 		if err == nil {
 			return w, transport, nil
 		}
 		fault := openFault(err, transport)
+		if ctx.Err() != nil && time.Since(started) < pathConfirmWait {
+			fault = faultNone // the caller's time ran out: nothing to hold against the relay
+		}
 		v.diag.noteOpenFailed(transport, fault)
 		switch {
 		case a.guessed:
