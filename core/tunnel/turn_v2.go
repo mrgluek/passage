@@ -96,7 +96,8 @@ type turnV2Entry struct {
 	want       int
 	dialIP     string
 	sni        string
-	publicOnly bool         // dial public relay addresses only
+	publicOnly bool // dial public relay addresses only
+	choice     *transportChoice
 	live       atomic.Int64 // its paths up now, over all sessions
 	allocs     atomic.Int64 // allocations held (in use or idle), being opened or released
 	authFails  atomic.Int64 // allocation attempts in a row the relay rejected
@@ -160,7 +161,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		}
 		cm := newCredManager(provider, opt.Log)
 		cm.label = label
-		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, publicOnly: publicOnly(provider), cooldown: map[string]time.Time{}})
+		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, publicOnly: publicOnly(provider), cooldown: map[string]time.Time{}, choice: newTransportChoice(e)})
 	}
 	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
 	if err != nil {
@@ -309,7 +310,7 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 			return nil, err
 		}
 		actx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
-		w, transport, err := v.allocate(actx, e, creds)
+		w, transport, err := v.allocate(actx, e, creds, gen)
 		cancel()
 		if errors.Is(err, errTURNAuth) {
 			e.creds.Invalidate(gen)
@@ -335,30 +336,43 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 	return nil, last
 }
 
-func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials) (*turnWire, relayTransport, error) {
+func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials, gen int) (*turnWire, relayTransport, error) {
 	e.mu.Lock()
 	start := e.next
 	e.next++
-	var order []string
-	for i := range creds.Relays {
-		r := creds.Relays[(start+i)%len(creds.Relays)]
-		if time.Now().After(e.cooldown[r]) {
-			order = append(order, r)
-		}
+	e.mu.Unlock()
+	rotated := make([]string, len(creds.Relays))
+	for i := range rotated {
+		rotated[i] = creds.Relays[(start+i)%len(creds.Relays)]
 	}
+	order := e.choice.order(rotated, gen, time.Now())
+	e.mu.Lock()
+	order = slices.DeleteFunc(order, func(a relayAddr) bool { return !time.Now().After(e.cooldown[a.uri]) })
 	e.mu.Unlock()
 	if len(order) == 0 {
 		return nil, 0, errRelayUnreachable
 	}
 	var last error
-	for _, relay := range order {
+	for _, a := range order {
+		relay, transport := a.uri, a.transport
 		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData, PublicOnly: e.publicOnly})
-		transport := transportOf(relay)
 		if err == nil {
 			return w, transport, nil
 		}
-		v.diag.noteOpenFailed(transport, openFault(err, transport))
+		fault := openFault(err, transport)
+		v.diag.noteOpenFailed(transport, fault)
+		switch {
+		case a.guessed:
+			e.choice.guessFailed(fault, time.Now())
+		default:
+			e.choice.died(transport, fault, time.Now())
+		}
 		err = relayError(err)
+		// An address this client chose to try must not make the provider
+		// hand out new credentials.
+		if (a.guessed || a.probing) && errors.Is(err, errTURNAuth) {
+			err = errRelayRefused
+		}
 		if errors.Is(err, errTURNAuth) || ctx.Err() != nil {
 			return nil, 0, err
 		}
@@ -534,9 +548,13 @@ func (l *turnLease) Read(b []byte) (int, error) {
 				return 0, net.ErrClosed
 			default:
 			}
-			l.heard.Store(time.Now().UnixNano())
+			now := time.Now()
+			l.heard.Store(now.UnixNano())
 			if !l.p.answered.Load() && l.p.answered.CompareAndSwap(false, true) {
 				l.p.v.diag.noteAnswered(l.p.transport)
+				l.p.e.choice.answered(l.p.transport, now)
+			} else {
+				l.p.e.choice.heard(l.p.transport, now)
 			}
 			l.p.v.bytes.Add(int64(len(d)))
 			l.s.agg.n.Add(int64(len(d)))
@@ -615,7 +633,11 @@ func (l *turnLease) Close() error {
 		} else {
 			// Given up: count why, unless the route itself is closing.
 			if !l.p.v.closed.Load() {
-				l.p.v.diag.noteDeath(l.p.transport, l.deathOf(ended), l.p.answered.Load())
+				fault, answered := l.deathOf(ended), l.p.answered.Load()
+				l.p.v.diag.noteDeath(l.p.transport, fault, answered)
+				if !answered {
+					l.p.e.choice.died(l.p.transport, fault, time.Now())
+				}
 			}
 			l.p.release()
 		}
@@ -1043,6 +1065,12 @@ type TURNProviderStats struct {
 	Error     string `json:"error,omitempty"`
 	ErrorStep string `json:"error_step,omitempty"`
 	ErrorAgeS *int   `json:"error_age_s,omitempty"`
+	// Set when paths that got no data made the client try another transport.
+	Preferred    string `json:"preferred_transport,omitempty"` // tcp or tls; udp when absent
+	Switches     int    `json:"transport_switches,omitempty"`
+	SwitchReason string `json:"transport_switch_reason,omitempty"` // of the last switch
+	FailedRounds int    `json:"transport_failed_rounds,omitempty"`
+	GuessRefused bool   `json:"tcp_guess_refused,omitempty"` // tcp that was not offered did not open
 }
 
 // TURNPathEvents counts what happened to the paths since the app started.
@@ -1140,6 +1168,9 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 		if class, step, ago := e.creds.lastFault(); class != "" {
 			secs := int(ago.Seconds())
 			ps.Error, ps.ErrorStep, ps.ErrorAgeS = class, step, &secs
+		}
+		if e.choice != nil {
+			e.choice.report(&ps)
 		}
 		s.Providers = append(s.Providers, ps)
 	}
