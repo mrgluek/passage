@@ -12,6 +12,7 @@ class PassageApp : Application() {
         super.onCreate()
         AppLanguage.applyPlatform(this)
         Diagnostics.init(this)
+        StaleNotices.start(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             Diagnostics.error("uncaught exception on ${thread.name}", error, fatal = true)

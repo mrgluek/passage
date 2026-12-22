@@ -24,7 +24,7 @@ func TestForwardStatusJSON(t *testing.T) {
 	var result struct {
 		Forwards []tunnel.ForwardStatus `json:"forwards"`
 	}
-	if err := json.Unmarshal(statusJSON(tunnel.Status{Forwards: []tunnel.ForwardStatus{row}}), &result); err != nil {
+	if err := json.Unmarshal(statusJSON(tunnel.Status{Forwards: []tunnel.ForwardStatus{row}}, 0), &result); err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Forwards) != 1 || result.Forwards[0] != row {

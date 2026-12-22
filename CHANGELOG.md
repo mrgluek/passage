@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A reminder on the home screen when routes have not been refreshed for more than 5 days and a new try has failed too, with a “Refresh now” button. Subscriptions show the last successful check and the date of the installed route list.
+- A reminder when a newer version has been known for 14 days and the update card is hidden, with “Update” and “Remind me later”; on Android also a silent notification, at most once in 14 days. If updates could not be checked for 14 days, Passage says so.
+- `passage-cli`: says when routes have not been refreshed, at start and in the status, and writes it to the log once a day.
 - Request headers of credential providers can be set by the route; default updated.
 - Relay routes: when two paths in a row get no data over UDP, the app tries TCP, then TLS, with the same relay credentials; if only UDP is offered, it tries the same host, also on port 443. A transport that works is kept until the network changes, at most 6 hours. A route that names a transport is not changed.
 - `passage-cli`: `-mode` stays in force when a subscription adds its routes after start, instead of falling back to `auto`.

@@ -21,11 +21,11 @@ func TestSubscriptionQuantities(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", lang, tc.count), func(t *testing.T) {
 				tr := tr(table(lang))
 				route, address, days := "routes", "addresses", "days"
-				detail, age := "revision 1 · %d %s", "updated %d %s ago"
+				detail, age := "revision 1 · %d %s", "last successful check %d %s ago"
 				if lang == "ru" {
 					route = []string{"маршрут", "маршрута", "маршрутов"}[tc.russian]
 					address = []string{"адрес", "адреса", "адресов"}[tc.russian]
-					days, detail, age = "дн.", "Версия 1 · %d %s", "обновлено %d %s назад"
+					days, detail, age = "дн.", "Версия 1 · %d %s", "последняя успешная проверка %d %s назад"
 				} else if tc.count == 1 {
 					route, address, days = "route", "address", "day"
 				}

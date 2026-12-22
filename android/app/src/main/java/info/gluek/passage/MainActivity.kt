@@ -53,6 +53,14 @@ class MainActivity : ThemedActivity() {
     private lateinit var routesNotice: TextView
     private lateinit var routesNoticeBox: LinearLayout
     private lateinit var updates: UpdateSection
+    private lateinit var staleRoutesCard: LinearLayout
+    private lateinit var staleRoutesText: TextView
+    private lateinit var staleRefresh: Button
+    private var refreshingRoutes = false
+    private lateinit var staleUpdateCard: LinearLayout
+    private lateinit var staleUpdateText: TextView
+    private lateinit var staleUpdateStatus: TextView
+    private lateinit var staleAction: Button
     private var resumed = false
     private var dotAnimator: ObjectAnimator? = null
     private var previousTraffic: HomeSetup.TrafficCounters? = null
@@ -187,8 +195,10 @@ class MainActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@MainActivity, 12) }
         }
         col.addView(routesNoticeBox)
+        col.addView(buildStaleRoutes())
         updates = UpdateSection(this, home = true)
         col.addView(updates.view)
+        col.addView(buildStaleUpdate())
         val status = Ui.card(this).apply { setPadding(paddingLeft, paddingTop, paddingRight, Ui.dp(this@MainActivity, 12)) }
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         statusDot = Ui.dot(this, getColor(R.color.proxy_off_dot)).apply {
@@ -295,6 +305,73 @@ class MainActivity : ThemedActivity() {
             })
         })
         return Ui.scroll(this, col, bottomSpacing = 24)
+    }
+
+    private fun noticeText() = Ui.body(this, "").apply { textSize = 15f }
+
+    private fun buildStaleRoutes(): View {
+        staleRoutesCard = Ui.card(this).apply { visibility = View.GONE }
+        staleRoutesText = noticeText()
+        staleRoutesCard.addView(staleRoutesText)
+        staleRefresh = Ui.primaryButton(this, "") {
+            refreshingRoutes = true
+            renderStale()
+            refreshSubscription(initial = false) { refreshingRoutes = false }
+        }
+        staleRoutesCard.addView(staleRefresh, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
+        return staleRoutesCard
+    }
+
+    private fun buildStaleUpdate(): View {
+        staleUpdateCard = Ui.card(this).apply { visibility = View.GONE }
+        staleUpdateText = noticeText()
+        staleUpdateCard.addView(staleUpdateText)
+        staleUpdateStatus = Ui.hint(this, "").apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) }
+        staleUpdateCard.addView(staleUpdateStatus)
+        staleAction = Ui.primaryButton(this, "") {}
+        staleUpdateCard.addView(staleAction, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
+        staleUpdateCard.addView(Ui.textButton(this, getString(R.string.stale_later)) {
+            StaleNotices.remindLater(this)
+            renderStale()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 8) })
+        return staleUpdateCard
+    }
+
+    private fun renderStale() {
+        val routes = StaleNotices.routesText(this)
+        staleRoutesCard.visibility = if (routes == null) View.GONE else View.VISIBLE
+        if (routes != null) {
+            staleRoutesText.text = routes
+            staleRefresh.setText(if (refreshingRoutes) R.string.sub_refreshing else R.string.sub_refresh)
+            enable(staleRefresh, !refreshingRoutes)
+        }
+        val ordinary = UpdateFlow.homeVisible(Updater.snapshot(this), settings.dismissedUpdate)
+        val reminder = StaleNotices.reminder(this, ordinary)
+        staleUpdateCard.visibility = if (reminder == null) View.GONE else View.VISIBLE
+        if (reminder == null) return
+        val behind = reminder.kind == Stale.Kind.BEHIND
+        staleUpdateText.text = if (behind) resources.getQuantityString(R.plurals.stale_behind, reminder.days, reminder.days, reminder.version)
+            else resources.getQuantityString(R.plurals.stale_nocheck, reminder.days, reminder.days)
+        val status = if (Updater.checking) getString(R.string.update_checking) else Updater.error
+        staleUpdateStatus.text = status.orEmpty()
+        staleUpdateStatus.visibility = if (status == null) View.GONE else View.VISIBLE
+        staleAction.setText(if (behind) R.string.stale_update else R.string.update_check)
+        staleAction.setOnClickListener {
+            val done = { main.post { refresh() }; Unit }
+            if (behind) {
+                // The update card comes back and carries on from here.
+                settings.dismissedUpdate = ""
+                Updater.startDownload(this, done)
+                updates.resume()
+            } else Updater.startCheck(this, done)
+            refresh()
+        }
+        enable(staleAction, !Updater.checking)
+    }
+
+    private fun enable(button: Button, on: Boolean) {
+        button.isEnabled = on
+        button.alpha = if (on) 1f else .5f
     }
 
     private fun renderSetup(hasLink: Boolean = settings.hasLink) {
@@ -432,7 +509,7 @@ class MainActivity : ThemedActivity() {
                 if (edit.text.toString().isBlank()) { edit.error = getString(R.string.home_add_hint); return@setOnClickListener }
                 LinkImporter.importLink(this, settings, worker, edit.text.toString()) { subscribed ->
                     dialog.dismiss()
-                    if (subscribed) refreshImportedSubscription() else if (PassageService.active) PassageService.start(this, "settings changed")
+                    if (subscribed) refreshSubscription(initial = true) else if (PassageService.active) PassageService.start(this, "settings changed")
                     refresh()
                 }
             }
@@ -440,13 +517,13 @@ class MainActivity : ThemedActivity() {
         dialog.showStyled(primary = true)
     }
 
-    private fun refreshImportedSubscription() {
+    private fun refreshSubscription(initial: Boolean, done: () -> Unit = {}) {
         worker.execute {
             val previous = settings.routesConfig
             var restart = false
             try {
                 PassageService.withSubscriptionRouter(previous) {
-                    val request = Subscriptions.request(previous).put("initial", true)
+                    val request = Subscriptions.request(previous).put("initial", initial)
                     val result = Native.json(Native.refreshSubscriptions(request.toString().toByteArray(Charsets.UTF_8)))
                     if (result.has("error")) throw IllegalStateException()
                     val config = result.getJSONObject("config")
@@ -460,7 +537,10 @@ class MainActivity : ThemedActivity() {
             } catch (_: Throwable) {
                 runOnUiThread { Toast.makeText(this, R.string.sub_save_failed, Toast.LENGTH_LONG).show() }
             }
-            runOnUiThread { if (!isFinishing && !isDestroyed) refresh() }
+            runOnUiThread {
+                done()
+                if (!isFinishing && !isDestroyed) refresh()
+            }
         }
     }
 
@@ -551,6 +631,7 @@ class MainActivity : ThemedActivity() {
         if (isFinishing || isDestroyed) return
         showNetworkTest()
         updates.render()
+        renderStale()
         val active = PassageService.active
         val hasLink = settings.hasLink
         val error = PassageService.lastError != null
@@ -595,6 +676,7 @@ class MainActivity : ThemedActivity() {
             val counters = try {
                 val status = Native.status()
                 forwards = status.optJSONArray("forwards")
+                StaleNotices.checks(this, status)
                 channels = StatusText.channels(this, status, homeChannels)
                 limited = status.optBoolean("network_limited")
                 status.optJSONObject("health")?.let { health = it.optString("state") to it.optString("reason") }

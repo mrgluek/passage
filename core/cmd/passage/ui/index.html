@@ -74,6 +74,9 @@ h2 { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 #updateStatus { margin: 8px 0 0; }
 #updateDetail { overflow-wrap: anywhere; user-select: text; }
 #homeUpdateProgress { width: 100%; margin-top: 8px; }
+#staleRefresh:disabled, #staleAction:disabled { opacity: .55; cursor: default; }
+.notice { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+#staleUpdateStatus { margin: 8px 0 0; }
 #homeUpdateReason { overflow-wrap: anywhere; user-select: text; }
 .warn { color: var(--warn); }
 .bubble { display: flex; align-items: center; gap: 8px; margin: 10px 18px; padding: 6px 6px 6px 14px;
@@ -149,6 +152,10 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 <div id="subscriptionNotice" class="bubble hidden" aria-live="polite"><span id="subscriptionNoticeText"></span><button type="button" class="icon" id="subscriptionNoticeClose">&times;</button></div>
 
 <main id="home">
+  <section class="card hidden" id="staleRoutes" aria-live="polite">
+    <p class="notice" id="staleRoutesText"></p>
+    <button class="primary wide" id="staleRefresh"></button>
+  </section>
   <section class="card hidden" id="homeUpdate" aria-labelledby="homeUpdateTitle">
     <h2 id="homeUpdateTitle"></h2>
     <p class="hint" id="homeUpdateStatus" aria-live="polite"></p>
@@ -156,6 +163,12 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <progress class="hidden" id="homeUpdateProgress" aria-labelledby="homeUpdateStatus"></progress>
     <button class="primary wide hidden" id="homeUpdateAction"></button>
     <button class="textbtn hidden" id="homeUpdateSecondary"></button>
+  </section>
+  <section class="card hidden" id="staleUpdate" aria-live="polite">
+    <p class="notice" id="staleUpdateText"></p>
+    <p class="hint hidden" id="staleUpdateStatus"></p>
+    <button class="primary wide hidden" id="staleAction"></button>
+    <button class="textbtn" id="staleLater" data-t="stale_later"></button>
   </section>
   <section class="card hidden" id="homeAutostart" aria-labelledby="homeAutostartTitle">
     <h2 id="homeAutostartTitle" data-t="autostart_offer_title"></h2>
@@ -472,6 +485,7 @@ function render(v) {
   const u = v.update;
   const updateText = () => u.managed && u.version && u.state === "available" ? t("update_managed_" + u.managed, u.version) : t("update_" + u.state, u.version);
   renderHomeUpdate(u);
+  renderStale(v);
   setHidden("homeAutostart", !v.autostart_offer);
   $("updateSettings").classList.toggle("hidden", !u.enabled);
   $("updateStatus").textContent = u.error || updateText();
@@ -553,6 +567,29 @@ function renderHomeUpdate(u) {
     : u.size > 0 ? t("update_download_size", updateSize(u.size)) : t("update_download");
   setHidden("homeUpdateSecondary", !(downloading && !u.managed) && !u.can_dismiss);
   $("homeUpdateSecondary").textContent = t(downloading ? "cancel" : "update_skip");
+}
+
+function renderStale(v) {
+  const routes = v.stale_routes, update = v.stale_update;
+  setHidden("staleRoutes", !routes);
+  if (routes) {
+    $("staleRoutesText").textContent = routes.text;
+    $("staleRefresh").textContent = t(routes.busy ? "sub_refreshing" : "sub_refresh");
+    $("staleRefresh").disabled = routes.busy;
+  }
+  setHidden("staleUpdate", !update);
+  if (!update) return;
+  $("staleUpdateText").textContent = update.text;
+  $("staleUpdateStatus").textContent = update.status;
+  setHidden("staleUpdateStatus", !update.status);
+  const action = update.update || update.check;
+  setHidden("staleAction", !action);
+  if (action) {
+    $("staleAction").textContent = t(update.update ? "stale_update" : "update_check");
+    $("staleAction").disabled = update.busy;
+  }
+  // A button on its own is full width.
+  $("staleLater").className = action ? "textbtn" : "wide";
 }
 
 function stepRow(kind, done, current, text, number) {
@@ -959,6 +996,9 @@ $("homeUpdateSecondary").onclick = () => {
   if (u.state === "downloading" && !u.managed) return call("updateCancel").then(refresh, fail);
   if (u.can_dismiss) return call("dismissUpdate", u.version).then(refresh, fail);
 };
+$("staleRefresh").onclick = () => call("refreshSubscriptions", last.stale_routes.id).then(refresh, fail);
+$("staleAction").onclick = () => call(last.stale_update.update ? "staleUpdate" : "updateCheck").then(refresh, fail);
+$("staleLater").onclick = () => call("remindLater").then(refresh, fail);
 $("homeAutostartOn").onclick = () => call("setAutostart", true).then(refresh, fail);
 $("homeAutostartHide").onclick = () => call("dismissAutostart").then(refresh, fail);
 $("subscriptionNoticeClose").onclick = () => call("dismissSubscriptionNotice").then(refresh, fail);

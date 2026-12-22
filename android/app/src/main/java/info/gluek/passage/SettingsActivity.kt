@@ -489,9 +489,12 @@ class SettingsActivity : ThemedActivity() {
             subscriptionsSection.addView(Ui.hint(this, getString(R.string.subscriptions_empty)))
             return
         }
+        val checks = StaleNotices.checks(this, org.json.JSONObject().put("subscriptions", org.json.JSONArray(subscriptionStatus)))
+            .associateBy { it.id }
         for (sub in rows) {
             val id = sub.getString("id")
-            val status = if (Subscriptions.isClosed(sub)) sub else subscriptionStatus.firstOrNull { it.optString("id") == id.take(8) } ?: sub
+            val status = if (Subscriptions.isClosed(sub)) sub else Subscriptions.withCheck(
+                subscriptionStatus.firstOrNull { it.optString("id") == id.take(8) } ?: sub, checks[id.take(8)])
             subscriptionsSection.addView(TextView(this).apply {
                 text = Subscriptions.displayName(sub.optString("name"))
                 textSize = 16f
