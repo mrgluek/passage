@@ -96,7 +96,7 @@ func TestExtServicesMediumLifetimesKeepCredentialsLive(t *testing.T) {
 		dead := 0
 		for range 240 {
 			off.Add(int64(30 * time.Second))
-			if c, _, err := m.Get(context.Background()); err != nil || !c.Expires.After(clock()) {
+			if c, _, err := m.Renew(context.Background()); err != nil || !c.Expires.After(clock()) {
 				dead++
 			}
 		}
