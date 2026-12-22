@@ -328,6 +328,14 @@
     <string name="home_molly_other_apps">Другое приложение с настройкой SOCKS5. Нажмите на значение, чтобы скопировать:</string>
     <string name="home_other_app_title">Другое приложение</string>
     <string name="home_test_report">Проверить сеть и отправить отчёт разработчику</string>
+    <string name="ext_switch">Расширенная диагностика</string>
+    <string name="ext_more">Что делает расширенная диагностика</string>
+    <string name="ext_info">После обычной проверки скачивает файлы 64 КБ, 256 КБ, 1 МБ, 2 МБ и 4 МБ напрямую и через каждый маршрут, чтобы найти размер, на котором соединение останавливается. Маршруты через DNS не проверяются.\nДополнительный трафик: примерно до 8 МБ на путь, не больше 32 МБ за запуск. В медленной сети это занимает несколько минут; проверку можно остановить.</string>
+    <string name="ext_starting">Запуск…</string>
+    <string name="ext_stopping">Останавливаю…</string>
+    <string name="ext_proxy_off">Прокси выключен, поэтому сеть не проверялась.</string>
+    <string name="ext_tap_copy">Нажмите на результат, чтобы скопировать.</string>
+    <string name="ext_copied">Результат скопирован</string>
     <string name="channel_mail">Почта</string>
     <string name="channel_telegram">Tg</string>
     <string name="channel_other">Другое</string>

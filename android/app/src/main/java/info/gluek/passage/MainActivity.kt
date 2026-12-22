@@ -21,6 +21,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.Switch
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -67,6 +68,11 @@ class MainActivity : ThemedActivity() {
     }
     private var networkTest: NetworkTest? = null
     private var testDialog: AlertDialog? = null
+    private var extendedOn = false
+    private var extendedOpen = false
+    private var extendedDialog: AlertDialog? = null
+    private var extendedProgress: TextView? = null
+    private var extendedShowsResult = false
 
     companion object {
     }
@@ -81,6 +87,8 @@ class MainActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         expanded = savedInstanceState?.getBoolean("setup_expanded") ?: false
+        extendedOn = savedInstanceState?.getBoolean("extended_on") ?: false
+        extendedOpen = savedInstanceState?.getBoolean("extended_open") ?: false
         networkTest = lastNonConfigurationInstance as? NetworkTest
         MemoryCounters.mainCreated()
         Diagnostics.event("main screen created: recreation=${savedInstanceState != null}")
@@ -97,6 +105,8 @@ class MainActivity : ThemedActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("setup_expanded", expanded)
+        outState.putBoolean("extended_on", extendedOn)
+        outState.putBoolean("extended_open", extendedOpen)
         super.onSaveInstanceState(outState)
     }
 
@@ -155,6 +165,7 @@ class MainActivity : ThemedActivity() {
         testDialog?.setOnDismissListener(null)
         testDialog?.dismiss()
         testDialog = null
+        dismissExtended()
         Diagnostics.event("main screen destroyed: configuration=$isChangingConfigurations finishing=$isFinishing")
         worker.shutdown()
         MemoryCounters.mainDestroyed()
@@ -269,6 +280,7 @@ class MainActivity : ThemedActivity() {
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL }
             })
             addView(reportInfo)
+            addView(extendedSection())
             addView(Ui.outlinedButton(this@MainActivity, getString(R.string.home_test_report)) { sendReport() }.apply {
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 12) }
             })
@@ -295,6 +307,38 @@ class MainActivity : ThemedActivity() {
             })
         })
         return Ui.scroll(this, col, bottomSpacing = 24)
+    }
+
+    /** The switch for extended diagnostics and, behind the chevron, what it does. */
+    private fun extendedSection(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) }
+        val info = Ui.hint(this@MainActivity, getString(R.string.ext_info)).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 6))
+            visibility = if (extendedOpen) View.VISIBLE else View.GONE
+        }
+        val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+        val box = CheckBox(this@MainActivity).apply {
+            text = getString(R.string.ext_switch)
+            textSize = 16f
+            isChecked = extendedOn
+            minHeight = Ui.dp(this@MainActivity, 48)
+            setPadding(Ui.dp(this@MainActivity, 8), 0, 0, 0)
+            setOnCheckedChangeListener { _, on -> extendedOn = on }
+        }
+        row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(Ui.iconButton(this@MainActivity, R.drawable.ic_expand, getString(R.string.ext_more)) {}.apply {
+            rotation = if (extendedOpen) 180f else 0f
+            setOnClickListener {
+                extendedOpen = !extendedOpen
+                info.visibility = if (extendedOpen) View.VISIBLE else View.GONE
+                rotation = if (extendedOpen) 180f else 0f
+            }
+        }, LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 44), Ui.dp(this@MainActivity, 44)).apply {
+            marginStart = Ui.dp(this@MainActivity, 8)
+        })
+        addView(row)
+        addView(info)
     }
 
     private fun renderSetup(hasLink: Boolean = settings.hasLink) {
@@ -550,6 +594,7 @@ class MainActivity : ThemedActivity() {
     private fun refresh() {
         if (isFinishing || isDestroyed) return
         showNetworkTest()
+        showExtendedTest()
         updates.render()
         val active = PassageService.active
         val hasLink = settings.hasLink
@@ -764,7 +809,13 @@ class MainActivity : ThemedActivity() {
     private fun sendReport() {
         if (networkTest != null) return
         if (!PassageService.active) {
+            if (extendedOn) Toast.makeText(this, R.string.ext_proxy_off, Toast.LENGTH_LONG).show()
             shareReport()
+            return
+        }
+        if (extendedOn) {
+            ExtendedTest.start(this)
+            showExtendedTest()
             return
         }
         val test = NetworkTest()
@@ -781,6 +832,89 @@ class MainActivity : ThemedActivity() {
                 Diagnostics.redact(e.message ?: e.toString())
             }
         }
+    }
+
+    /** While the extended test runs, its progress; when it ends, its result. */
+    private fun showExtendedTest() {
+        if (ExtendedTest.running) {
+            if (extendedShowsResult) dismissExtended()
+            if (extendedDialog == null) showExtendedProgress()
+            if (!ExtendedTest.stopping) worker.execute {
+                val text = ExtendedTest.progress()
+                runOnUiThread { if (text.isNotEmpty() && !ExtendedTest.stopping) extendedProgress?.text = text }
+            }
+            return
+        }
+        val result = ExtendedTest.result
+        if (result == null || extendedShowsResult) return
+        dismissExtended()
+        showExtendedResult(result)
+    }
+
+    private fun dismissExtended() {
+        extendedDialog?.setOnCancelListener(null)
+        extendedDialog?.dismiss()
+        extendedDialog = null
+        extendedProgress = null
+        extendedShowsResult = false
+    }
+
+    /** A dialog of a column of views; it keeps the screen on, so a sleeping phone doesn't skew the test. */
+    private fun extendedDialog(content: LinearLayout, cancelable: Boolean): AlertDialog =
+        AlertDialog.Builder(this)
+            .setTitle(R.string.ext_switch)
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setCancelable(cancelable)
+            .create().also {
+                it.setCanceledOnTouchOutside(false)
+                it.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                it.show()
+            }
+
+    private fun dialogColumn(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(Ui.dp(this@MainActivity, 24), Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 24), Ui.dp(this@MainActivity, 16))
+    }
+
+    private fun fullWidth(top: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, top) }
+
+    private fun showExtendedProgress() {
+        val column = dialogColumn()
+        val text = Ui.body(this, getString(if (ExtendedTest.stopping) R.string.ext_stopping else R.string.ext_starting))
+        column.addView(text)
+        column.addView(Ui.outlinedButton(this, getString(R.string.stop)) {}.apply {
+            isEnabled = !ExtendedTest.stopping
+            setOnClickListener {
+                ExtendedTest.markStopping()
+                isEnabled = false
+                text.setText(R.string.ext_stopping)
+                worker.execute { ExtendedTest.stop() }
+            }
+        }, fullWidth(20))
+        extendedProgress = text
+        extendedDialog = extendedDialog(column, cancelable = false)
+    }
+
+    private fun showExtendedResult(result: ExtendedTest.Result) {
+        val column = dialogColumn()
+        val lines = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusable = true
+            setOnClickListener {
+                Ui.copy(this@MainActivity, getString(R.string.ext_switch), result.lines.joinToString("\n"), getString(R.string.ext_copied))
+            }
+        }
+        result.lines.forEachIndexed { i, line -> lines.addView(Ui.body(this, line).apply { textSize = 15f }, fullWidth(if (i == 0) 0 else 10)) }
+        column.addView(lines)
+        column.addView(Ui.hint(this, getString(R.string.ext_tap_copy)), fullWidth(14))
+        column.addView(Ui.primaryButton(this, getString(R.string.share_report)) { shareReport(result.table) }, fullWidth(16))
+        val close = {
+            ExtendedTest.result = null
+            dismissExtended()
+        }
+        column.addView(Ui.textButton(this, getString(R.string.close)) { close() }, fullWidth(8))
+        extendedShowsResult = true
+        extendedDialog = extendedDialog(column, cancelable = true).also { it.setOnCancelListener { close() } }
     }
 
     /** While a test runs, a progress dialog; when it ends, the report. */
