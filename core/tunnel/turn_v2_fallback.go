@@ -12,9 +12,10 @@ import (
 
 // A network may let an allocation and its binding through and then pass no
 // data over one transport. When paths keep ending before any data, a provider's
-// new allocations move to the next transport: udp, then tcp, then tls. This
-// only chooses which relay address is used: it asks the provider for nothing
-// and opens no allocation of its own.
+// new allocations move to the next step: udp, then tcp, then tls. A provider
+// that offers udp only is tried at the same host over tcp on the offered port,
+// then over tcp and tls on port 443. This only chooses which relay address is
+// used: it asks the provider for nothing and opens no allocation of its own.
 
 const (
 	fallbackDeaths     = 2           // paths in a row without data
@@ -22,30 +23,57 @@ const (
 	fallbackKeep       = 6 * time.Hour
 	fallbackBackoffMin = time.Minute // after a full round without data
 	fallbackBackoffMax = 30 * time.Minute
+	// guessOpenWait bounds one attempt at an address that was not offered, so
+	// a filtered port leaves time for the offered ones.
+	guessOpenWait = 5 * time.Second
 )
 
-// transportChoice is which transport one provider's new allocations use. It
+// guessAltPort is the other port tried at a relay's host (a variable for
+// tests).
+var guessAltPort = "443"
+
+// rung is one step of the order: a transport and, for tcp, which port.
+type rung int
+
+const (
+	rungUDP    rung = iota
+	rungTCP         // the offered tcp address, or the udp one's port
+	rungTCPAlt      // tcp on guessAltPort, only when guessing
+	rungTLS         // the offered tls address, or guessAltPort
+	numRungs
+)
+
+var rungTransport = [numRungs]relayTransport{transportUDP, transportTCP, transportTCP, transportTLS}
+
+// rungOf is the step of an offered address.
+func rungOf(t relayTransport) rung {
+	return [numTransports]rung{rungUDP, rungTCP, rungTLS}[t]
+}
+
+// transportChoice is which step one provider's new allocations use. It
 // lives as long as the route's client and is forgotten on a network change.
 type transportChoice struct {
 	// pinned: the route names a transport, so there is nothing to choose.
 	pinned bool
-	// heardAt is when data last came over each transport.
-	heardAt [numTransports]atomic.Int64
+	// heardAt is when data last came over each step.
+	heardAt [numRungs]atomic.Int64
 
 	mu        sync.Mutex
-	cur       relayTransport // preferred
-	since     time.Time      // when cur last moved away from udp
-	proven    bool           // cur has carried data
+	cur       rung      // preferred
+	since     time.Time // when cur last moved away from udp
+	proven    bool      // cur has carried data
 	offered   [numTransports]bool
+	altSame   bool // the guessed port is guessAltPort already
 	fails     int
 	firstFail time.Time
-	tried     [numTransports]bool
+	tried     [numRungs]bool
 	rounds    int // full rounds without data in a row
 	holdUntil time.Time
 
-	// The guess: tcp to a udp relay's host when neither tcp nor tls is offered.
-	refused    bool
-	refusedGen int // the credentials it was refused with
+	// Guessed addresses that did not open with the credentials of
+	// generation refusedGen.
+	refused    [numRungs]bool
+	refusedGen int
 	gen        int
 
 	switches, failedRounds int
@@ -59,42 +87,46 @@ func newTransportChoice(e links.ProviderEntry) *transportChoice {
 
 // relayAddr is one address to try for an allocation.
 type relayAddr struct {
-	uri       string
-	transport relayTransport
-	// guessed: not offered by the provider. probing: a transport moved to
-	// that has not carried data yet. Neither may cost new credentials.
+	uri  string
+	rung rung
+	// guessed: not offered by the provider. probing: a step moved to that has
+	// not carried data yet. Neither may cost new credentials.
 	guessed, probing bool
 }
 
-func (c *transportChoice) canGuessLocked() bool {
-	return c.offered[transportUDP] && !c.offered[transportTCP] && !c.offered[transportTLS] && !(c.refused && c.gen == c.refusedGen)
+// guessingLocked: udp alone is offered, so tcp and tls are guesses.
+func (c *transportChoice) guessingLocked() bool {
+	return c.offered[transportUDP] && !c.offered[transportTCP] && !c.offered[transportTLS]
 }
 
-func (c *transportChoice) availableLocked(t relayTransport) bool {
-	return c.offered[t] || t == transportTCP && c.canGuessLocked()
+func (c *transportChoice) availableLocked(r rung) bool {
+	if c.guessingLocked() && r != rungUDP {
+		return !(c.refused[r] && c.gen == c.refusedGen) && !(r == rungTCPAlt && c.altSame)
+	}
+	return r != rungTCPAlt && c.offered[rungTransport[r]]
 }
 
-// effectiveLocked is the preferred transport, or the first available one when
-// the provider does not offer it.
-func (c *transportChoice) effectiveLocked() relayTransport {
+// effectiveLocked is the preferred step, or the first available one when
+// the preferred cannot be used.
+func (c *transportChoice) effectiveLocked() rung {
 	if c.availableLocked(c.cur) {
 		return c.cur
 	}
-	for t := range numTransports {
-		if c.availableLocked(t) {
-			return t
+	for r := range numRungs {
+		if c.availableLocked(r) {
+			return r
 		}
 	}
-	return transportUDP
+	return rungUDP
 }
 
 // order sorts the relays of the credentials (generation gen) for one
-// allocation: the preferred transport first, the others after it as before.
+// allocation: the preferred step first, the others after it by transport.
 // Within a transport the given order stays.
 func (c *transportChoice) order(relays []string, gen int, now time.Time) []relayAddr {
 	out := make([]relayAddr, 0, len(relays)+1)
-	for _, r := range relays {
-		out = append(out, relayAddr{uri: r, transport: transportOf(r)})
+	for _, uri := range relays {
+		out = append(out, relayAddr{uri: uri, rung: rungOf(transportOf(uri))})
 	}
 	if c.pinned {
 		return out
@@ -102,86 +134,106 @@ func (c *transportChoice) order(relays []string, gen int, now time.Time) []relay
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gen = gen
-	c.offered = [numTransports]bool{}
+	c.offered, c.altSame = [numTransports]bool{}, false
 	for _, a := range out {
-		c.offered[a.transport] = true
+		c.offered[rungTransport[a.rung]] = true
 	}
-	if c.cur != transportUDP && now.Sub(c.since) >= fallbackKeep {
+	if c.cur != rungUDP && now.Sub(c.since) >= fallbackKeep {
 		c.resetLocked() // udp again: the others are slower
 	}
-	eff := c.effectiveLocked()
-	if eff == transportTCP && !c.offered[transportTCP] {
+	// The host guesses go to is that of the first udp relay.
+	var host, port string
+	if c.guessingLocked() {
 		for _, a := range out {
-			if uri, ok := tcpGuess(a.uri); ok {
-				out = append(out, relayAddr{uri: uri, transport: transportTCP, guessed: true})
+			if h, p, ok := plainRelay(a.uri); ok {
+				host, port = h, p
 				break
 			}
 		}
+		c.altSame = port == guessAltPort
+	}
+	eff := c.effectiveLocked()
+	if c.guessingLocked() && eff != rungUDP && host != "" {
+		if uri, ok := guessURI(eff, host, port); ok {
+			out = append(out, relayAddr{uri: uri, rung: eff, guessed: true})
+		}
 	}
 	rank := func(a relayAddr) int {
-		if a.transport == eff {
+		if a.rung == eff {
 			return -1
 		}
-		return int(a.transport)
+		return int(a.rung)
 	}
 	slices.SortStableFunc(out, func(a, b relayAddr) int { return rank(a) - rank(b) })
-	probing := c.cur != transportUDP && !c.proven
+	probing := c.cur != rungUDP && !c.proven
 	for i := range out {
-		out[i].probing = probing && out[i].transport == eff
+		out[i].probing = probing && out[i].rung == eff
 	}
 	return out
 }
 
-// tcpGuess is the tcp form of a plain udp relay URI.
-func tcpGuess(relay string) (string, bool) {
+// plainRelay is the host and port of a plain udp relay URI.
+func plainRelay(relay string) (host, port string, ok bool) {
 	u, err := links.TURNURL(relay)
-	if err != nil || u.Scheme != "turn" {
-		return "", false
+	if err != nil || u.Scheme != "turn" || transportOf(relay) != transportUDP {
+		return "", "", false
 	}
-	port := u.Port()
+	port = u.Port()
 	if port == "" {
 		port = "3478"
 	}
-	uri := "turn:" + net.JoinHostPort(u.Hostname(), port) + "?transport=tcp"
+	return u.Hostname(), port, true
+}
+
+// guessURI is the address of step r at a relay host whose udp port is port.
+func guessURI(r rung, host, port string) (string, bool) {
+	uri := "turn:" + net.JoinHostPort(host, port) + "?transport=tcp"
+	switch r {
+	case rungTCPAlt:
+		uri = "turn:" + net.JoinHostPort(host, guessAltPort) + "?transport=tcp"
+	case rungTLS:
+		uri = "turns:" + net.JoinHostPort(host, guessAltPort)
+	}
 	if _, err := links.TURNURL(uri); err != nil {
 		return "", false
 	}
 	return uri, true
 }
 
-// heard notes data received over t.
-func (c *transportChoice) heard(t relayTransport, now time.Time) {
-	c.heardAt[t].Store(now.UnixNano())
+// heard notes data received over step r.
+func (c *transportChoice) heard(r rung, now time.Time) {
+	c.heardAt[r].Store(now.UnixNano())
 }
 
-// answered notes the first data of a path over t. Only the preferred
-// transport is proven by it: one address of another that answered in the same
+// answered notes the first data of a path over step r. Only the preferred
+// step is proven by it: one address of another that answered in the same
 // attempt moves nothing.
-func (c *transportChoice) answered(t relayTransport, now time.Time) {
-	c.heard(t, now)
+func (c *transportChoice) answered(r rung, now time.Time) {
+	c.heard(r, now)
 	if c.pinned {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if t != c.effectiveLocked() {
+	if r != c.effectiveLocked() {
 		return
 	}
-	if c.cur != t { // the provider offers nothing before it
-		c.cur, c.since = t, now
+	if c.cur != r { // the provider offers nothing before it
+		c.cur, c.since = r, now
 	}
 	c.proven = true
-	c.fails, c.rounds, c.holdUntil, c.tried = 0, 0, time.Time{}, [numTransports]bool{}
+	c.fails, c.rounds, c.holdUntil, c.tried = 0, 0, time.Time{}, [numRungs]bool{}
 }
 
-// healthyLocked reports data over t a moment ago.
-func (c *transportChoice) healthyLocked(t relayTransport, now time.Time) bool {
-	at := c.heardAt[t].Load()
+// healthyLocked reports data over step r a moment ago.
+func (c *transportChoice) healthyLocked(r rung, now time.Time) bool {
+	at := c.heardAt[r].Load()
 	return at != 0 && now.Sub(time.Unix(0, at)) < turnV2HeardWithin
 }
 
-// died notes a path over t, or an attempt to open one, that ended with no data.
-func (c *transportChoice) died(t relayTransport, f pathFault, now time.Time) {
+// died notes a path over step r, or an attempt to open one, that ended with
+// no data.
+func (c *transportChoice) died(r rung, f pathFault, now time.Time) {
 	switch f {
 	case faultNoData, faultTimeout, faultOpenTimeout, faultNetwork, faultRelayClosed:
 	default:
@@ -192,56 +244,59 @@ func (c *transportChoice) died(t relayTransport, f pathFault, now time.Time) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if t != c.effectiveLocked() || now.Before(c.holdUntil) {
+	if r != c.effectiveLocked() || now.Before(c.holdUntil) {
 		return
 	}
-	if c.healthyLocked(t, now) { // other paths carry data over it
+	if c.healthyLocked(r, now) { // other paths carry data over it
 		c.fails = 0
 		return
 	}
-	if heard := c.heardAt[t].Load(); c.fails == 0 || now.Sub(c.firstFail) > fallbackWindow || heard > c.firstFail.UnixNano() {
+	if heard := c.heardAt[r].Load(); c.fails == 0 || now.Sub(c.firstFail) > fallbackWindow || heard > c.firstFail.UnixNano() {
 		c.fails, c.firstFail = 0, now
 	}
 	if c.fails++; c.fails >= fallbackDeaths {
-		c.stepLocked(t, f, now)
+		c.stepLocked(r, f, now)
 	}
 }
 
-// guessFailed notes that the guessed address could not be opened.
-func (c *transportChoice) guessFailed(f pathFault, now time.Time) {
+// guessFailed notes that the guessed address of step r could not be opened.
+func (c *transportChoice) guessFailed(r rung, f pathFault, now time.Time) {
 	if f == faultNone {
 		return // stopped by this app
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	moved := c.effectiveLocked() == transportTCP
-	c.refused, c.refusedGen = true, c.gen
+	moved := c.effectiveLocked() == r
+	if c.refusedGen != c.gen {
+		c.refused, c.refusedGen = [numRungs]bool{}, c.gen
+	}
+	c.refused[r] = true
 	if moved {
-		c.stepLocked(transportTCP, f, now)
+		c.stepLocked(r, f, now)
 	}
 }
 
-// stepLocked leaves t for the next transport. After the last one the normal
+// stepLocked leaves step r for the next one. After the last one the normal
 // order returns and nothing moves for a while: a relay or exit that is down
-// answers on no transport.
-func (c *transportChoice) stepLocked(t relayTransport, f pathFault, now time.Time) {
-	c.fails, c.proven, c.tried[t] = 0, false, true
-	for next := t + 1; next < numTransports; next++ {
+// answers on no step.
+func (c *transportChoice) stepLocked(r rung, f pathFault, now time.Time) {
+	c.fails, c.proven, c.tried[r] = 0, false, true
+	for next := r + 1; next < numRungs; next++ {
 		if c.availableLocked(next) && !c.tried[next] {
 			c.cur, c.since, c.reason = next, now, f
 			c.switches++
 			return
 		}
 	}
-	c.cur, c.tried = transportUDP, [numTransports]bool{}
+	c.cur, c.tried = rungUDP, [numRungs]bool{}
 	c.rounds++
 	c.failedRounds++
 	c.holdUntil = now.Add(min(fallbackBackoffMin<<min(c.rounds-1, 10), fallbackBackoffMax))
 }
 
 func (c *transportChoice) resetLocked() {
-	c.cur, c.proven, c.fails, c.rounds = transportUDP, false, 0, 0
-	c.tried, c.holdUntil, c.since = [numTransports]bool{}, time.Time{}, time.Time{}
+	c.cur, c.proven, c.fails, c.rounds = rungUDP, false, 0, 0
+	c.tried, c.holdUntil, c.since = [numRungs]bool{}, time.Time{}, time.Time{}
 }
 
 // reset forgets what was learned, on a new network.
@@ -249,9 +304,9 @@ func (c *transportChoice) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resetLocked()
-	c.refused = false
-	for t := range c.heardAt {
-		c.heardAt[t].Store(0)
+	c.refused = [numRungs]bool{}
+	for r := range c.heardAt {
+		c.heardAt[r].Store(0)
 	}
 }
 
@@ -259,11 +314,19 @@ func (c *transportChoice) reset() {
 func (c *transportChoice) report(s *TURNProviderStats) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if t := c.effectiveLocked(); t != transportUDP {
-		s.Preferred = transportNames[t]
+	if r := c.effectiveLocked(); r != rungUDP {
+		s.Preferred = transportNames[rungTransport[r]]
+		s.PreferredAltPort = c.guessingLocked() && (r == rungTCPAlt || r == rungTLS)
 	}
 	s.Switches, s.SwitchReason = c.switches, faultNames[c.reason]
-	s.FailedRounds, s.GuessRefused = c.failedRounds, c.refused && c.gen == c.refusedGen
+	s.FailedRounds = c.failedRounds
+	if c.gen == c.refusedGen {
+		for _, refused := range c.refused {
+			if refused {
+				s.GuessesRefused++
+			}
+		}
+	}
 }
 
 // resetTransports forgets the chosen relay transports of all routes.

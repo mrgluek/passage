@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Request headers of credential providers can be set by the route; default updated.
-- Relay routes: when two paths in a row get no data over UDP, the app tries TCP, then TLS, with the same relay credentials. A transport that works is kept until the network changes, at most 6 hours. A route that names a transport is not changed.
+- Relay routes: when two paths in a row get no data over UDP, the app tries TCP, then TLS, with the same relay credentials; if only UDP is offered, it tries the same host, also on port 443. A transport that works is kept until the network changes, at most 6 hours. A route that names a transport is not changed.
 - `passage-cli`: `-mode` stays in force when a subscription adds its routes after start, instead of falling back to `auto`.
 - A legacy link no longer drops saved subscriptions, and a replace link lets them apply again on the next refresh.
 - `passage-cli`: a closed subscription in `-link-file` is skipped with a note instead of stopping every start, and its Sites and Apps rules end with it. `-subscribe-remove` takes the 8-character ID that status shows. A BOM in `-link-file` is ignored, and a malformed link no longer appears in the error.

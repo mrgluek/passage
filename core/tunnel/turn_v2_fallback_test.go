@@ -211,6 +211,118 @@ func TestTURNWorkingUDPStaysOnUDP(t *testing.T) {
 	}
 }
 
+// closingListener accepts, counts and closes: an address that does not serve.
+func closingListener(t *testing.T, addr string) (string, *atomic.Int64, error) {
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return "", nil, err
+	}
+	t.Cleanup(func() { ln.Close() })
+	n := new(atomic.Int64)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	return port, n, nil
+}
+
+func useAltPort(t *testing.T, port string) {
+	old := guessAltPort
+	guessAltPort = port
+	t.Cleanup(func() { guessAltPort = old })
+}
+
+// A udp offer only: the offered port does not serve tcp, so the other port is
+// tried, over tcp and then tls.
+func TestTURNGuessesTheOtherPort(t *testing.T) {
+	cert := httptest.NewUnstartedServer(nil)
+	cert.StartTLS()
+	defer cert.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(cert.Certificate())
+	old := probeRoots
+	probeRoots = pool
+	defer func() { probeRoots = old }()
+
+	for _, over := range []string{"tcp", "tls"} {
+		t.Run(over, func(t *testing.T) {
+			env := fallbackFixture(t, "", false)
+			e := env.client.turnV2.entries[0]
+			var port string
+			if over == "tcp" {
+				ln, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				env.conns = serveStreamTURN(t, env.stream, ln)
+				_, port, _ = net.SplitHostPort(ln.Addr().String())
+			} else {
+				addr, conns := serveTLSTURN(t, env.stream, cert.TLS.Clone())
+				env.conns = conns
+				_, port, _ = net.SplitHostPort(addr)
+				e.sni = "example.com"
+			}
+			useAltPort(t, port)
+			env.srv.mute.Store(true)
+			env.carries(t)
+			p := env.provider()
+			// The offered port refuses; with tls, tcp on the other port does too.
+			refused := 1
+			if over == "tls" {
+				refused = 2
+			}
+			if p.Preferred != over || !p.PreferredAltPort || p.GuessesRefused != refused {
+				t.Fatalf("%+v", p)
+			}
+			if n := env.fetches.calls.Load(); n != 1 {
+				t.Fatalf("%d fetches", n)
+			}
+		})
+	}
+}
+
+// Nothing serves at any guess: each address is tried once, then udp as before.
+func TestTURNGuessesAreBounded(t *testing.T) {
+	env := fallbackFixture(t, "", false)
+	_, udpPort, _ := net.SplitHostPort(env.relay)
+	_, onOffered, err := closingListener(t, "127.0.0.1:"+udpPort)
+	if err != nil {
+		t.Skip("the relay's port is taken for tcp: ", err)
+	}
+	alt, onAlt, err := closingListener(t, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useAltPort(t, alt)
+	env.srv.mute.Store(true)
+	for deadline := time.Now().Add(45 * time.Second); env.provider().FailedRounds == 0 && time.Now().Before(deadline); {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		env.client.DialContext(ctx, "tcp", "mail.example.org:443")
+		cancel()
+		time.Sleep(100 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	env.client.DialContext(ctx, "tcp", "mail.example.org:443") // after the round
+	p := env.provider()
+	if p.FailedRounds != 1 || p.GuessesRefused != 3 || p.Preferred != "" {
+		t.Fatalf("%+v", p)
+	}
+	if onOffered.Load() != 1 || onAlt.Load() != 2 {
+		t.Fatalf("%d attempts on the offered port, %d on the other", onOffered.Load(), onAlt.Load())
+	}
+	if n := env.fetches.calls.Load(); n != 1 {
+		t.Fatalf("%d fetches", n)
+	}
+}
+
 // A caller that gives up at once says nothing about the transport.
 func TestTURNShortDeadlineIsNoEvidence(t *testing.T) {
 	env := fallbackFixture(t, "tcp", false)
@@ -252,28 +364,28 @@ func TestTransportChoice(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 	// Two deaths far apart change nothing; neither do refusals.
-	c.died(transportUDP, faultNoData, now)
-	c.died(transportUDP, faultNoData, now.Add(fallbackWindow+time.Second))
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now.Add(fallbackWindow+time.Second))
 	for range 5 {
-		c.died(transportUDP, faultAuth, now)
-		c.died(transportUDP, faultAllocateRefused, now)
-		c.died(transportUDP, faultStopped, now)
+		c.died(rungUDP, faultAuth, now)
+		c.died(rungUDP, faultAllocateRefused, now)
+		c.died(rungUDP, faultStopped, now)
 	}
 	if c.switches != 0 {
 		t.Fatalf("%d switches", c.switches)
 	}
 	// Other paths carry data: one dead path, or many, change nothing.
-	c.heard(transportUDP, now)
-	c.died(transportUDP, faultNoData, now)
-	c.died(transportUDP, faultNoData, now.Add(time.Second))
+	c.heard(rungUDP, now)
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now.Add(time.Second))
 	if c.switches != 0 {
 		t.Fatal("switched with healthy paths")
 	}
 	// Data between two deaths starts the count again.
 	at := now.Add(time.Hour)
-	c.died(transportUDP, faultNoData, at)
-	c.answered(transportUDP, at.Add(time.Second))
-	c.died(transportUDP, faultNoData, at.Add(30*time.Second))
+	c.died(rungUDP, faultNoData, at)
+	c.answered(rungUDP, at.Add(time.Second))
+	c.died(rungUDP, faultNoData, at.Add(30*time.Second))
 	if c.switches != 0 {
 		t.Fatal("switched after data")
 	}
@@ -281,22 +393,22 @@ func TestTransportChoice(t *testing.T) {
 	// udp, tcp, tls, then the normal order with a growing pause.
 	c = choice()
 	at = now
-	twice := func(tr relayTransport) {
+	twice := func(tr rung) {
 		c.died(tr, faultNoData, at)
 		c.died(tr, faultNoData, at.Add(time.Second))
 	}
 	wait := fallbackBackoffMin
 	for round := 1; round <= 8; round++ {
 		c.order(all, 1, at)
-		twice(transportUDP)
+		twice(rungUDP)
 		if a := first(c, all, 1, at); a.uri != tcp || !a.probing {
 			t.Fatalf("round %d: %+v", round, a)
 		}
-		twice(transportTCP)
+		twice(rungTCP)
 		if a := first(c, all, 1, at); a.uri != tls {
 			t.Fatalf("round %d: %+v", round, a)
 		}
-		twice(transportTLS)
+		twice(rungTLS)
 		if a := first(c, all, 1, at); a.uri != udp || c.failedRounds != round {
 			t.Fatalf("round %d: %+v, %d rounds", round, a, c.failedRounds)
 		}
@@ -304,7 +416,7 @@ func TestTransportChoice(t *testing.T) {
 			t.Fatalf("round %d: pause %v", round, got)
 		}
 		n := c.switches
-		twice(transportUDP) // inside the pause
+		twice(rungUDP) // inside the pause
 		if c.switches != n {
 			t.Fatal("switched during the pause")
 		}
@@ -314,7 +426,7 @@ func TestTransportChoice(t *testing.T) {
 	// A tcp address that answered while udp is preferred moves nothing.
 	c = choice()
 	c.order(all, 1, now)
-	c.answered(transportTCP, now)
+	c.answered(rungTCP, now)
 	if a := first(c, all, 1, now); a.uri != udp {
 		t.Fatalf("%+v", a)
 	}
@@ -322,9 +434,9 @@ func TestTransportChoice(t *testing.T) {
 	// A transport that carried data is kept, then udp again.
 	c = choice()
 	c.order(all, 1, now)
-	c.died(transportUDP, faultNoData, now)
-	c.died(transportUDP, faultNoData, now)
-	c.answered(transportTCP, now)
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now)
+	c.answered(rungTCP, now)
 	if a := first(c, all, 1, now.Add(fallbackKeep-time.Minute)); a.uri != tcp || a.probing {
 		t.Fatalf("%+v", a)
 	}
@@ -332,37 +444,71 @@ func TestTransportChoice(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 
-	// The guess: once refused, not again before new credentials.
+	// Udp only: the same host over tcp on its port, then tcp and tls on the
+	// other port, then udp again. What did not open is not tried again with
+	// the same credentials.
 	c = choice()
 	only := []string{udp}
+	guesses := []string{"turn:192.0.2.1:3478?transport=tcp", "turn:192.0.2.1:443?transport=tcp", "turns:192.0.2.1:443"}
 	c.order(only, 1, now)
-	c.died(transportUDP, faultNoData, now)
-	c.died(transportUDP, faultNoData, now)
-	if a := first(c, only, 1, now); a.uri != tcp || !a.guessed {
-		t.Fatalf("%+v", a)
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now)
+	for i, want := range guesses {
+		list := c.order(only, 1, now)
+		if len(list) != 2 || list[0].uri != want || !list[0].guessed || list[1].uri != udp {
+			t.Fatalf("guess %d: %+v", i, list)
+		}
+		c.guessFailed(list[0].rung, faultNetwork, now)
 	}
-	c.guessFailed(faultNetwork, now)
+	var st TURNProviderStats
+	c.report(&st)
+	if st.Preferred != "" || st.GuessesRefused != 3 || st.FailedRounds != 1 || st.Switches != 3 {
+		t.Fatalf("%+v", st)
+	}
 	later := now.Add(time.Hour)
-	for range 2 {
+	for range 3 {
 		c.order(only, 1, later)
-		c.died(transportUDP, faultNoData, later)
-		c.died(transportUDP, faultNoData, later)
+		c.died(rungUDP, faultNoData, later)
+		c.died(rungUDP, faultNoData, later)
 		if list := c.order(only, 1, later); len(list) != 1 || list[0].guessed {
 			t.Fatalf("guessed again: %+v", list)
 		}
 		later = later.Add(time.Hour)
 	}
 	c.order(only, 2, later)
-	c.died(transportUDP, faultNoData, later)
-	c.died(transportUDP, faultNoData, later)
-	if a := first(c, only, 2, later); !a.guessed {
+	c.died(rungUDP, faultNoData, later)
+	c.died(rungUDP, faultNoData, later)
+	if a := first(c, only, 2, later); !a.guessed || a.uri != guesses[0] {
 		t.Fatalf("new credentials: %+v", a)
+	}
+	// A guess that opens and passes no data leads to the next one too.
+	c = choice()
+	c.order(only, 1, now)
+	for _, r := range []rung{rungUDP, rungTCP, rungTCPAlt} {
+		c.died(r, faultNoData, now)
+		c.died(r, faultNoData, now)
+	}
+	c.order(only, 1, now)
+	st = TURNProviderStats{}
+	c.report(&st)
+	if st.Preferred != "tls" || !st.PreferredAltPort || st.GuessesRefused != 0 {
+		t.Fatalf("%+v", st)
+	}
+	// A udp relay already on the other port is not tried there over tcp twice.
+	c = choice()
+	high := []string{"turn:192.0.2.1:443"}
+	c.order(high, 1, now)
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now)
+	c.guessFailed(rungTCP, faultNetwork, now)
+	if a := first(c, high, 1, now); a.uri != "turns:192.0.2.1:443" {
+		t.Fatalf("%+v", a)
 	}
 	// No guess while the provider offers tls.
 	c = choice()
 	c.order([]string{udp, tls}, 1, now)
-	c.died(transportUDP, faultOpenTimeout, now)
-	c.died(transportUDP, faultOpenTimeout, now)
+	c.died(rungUDP, faultOpenTimeout, now)
+	c.died(rungUDP, faultOpenTimeout, now)
 	if list := c.order([]string{udp, tls}, 1, now); len(list) != 2 || list[0].uri != tls {
 		t.Fatalf("%+v", list)
 	}
