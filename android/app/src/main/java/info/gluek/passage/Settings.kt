@@ -204,6 +204,16 @@ class Settings(context: Context) {
         get() = prefs.getString("dismissed_update", "") ?: ""
         set(v) = prefs.edit().putString("dismissed_update", v).apply()
 
+    /** [Stale.Update], encoded. */
+    var updateWatch: String
+        get() = prefs.getString("update_watch", "") ?: ""
+        set(v) = prefs.edit().putString("update_watch", v).apply()
+
+    /** The newest subscription check results seen, see [Stale.merge]. */
+    var subscriptionChecks: String
+        get() = prefs.getString("subscription_checks", "") ?: ""
+        set(v) = prefs.edit().putString("subscription_checks", v).apply()
+
     /** The newest version the user was told about, to tell them once. */
     var notifiedVersion: String
         get() = prefs.getString("notified_version", "") ?: ""

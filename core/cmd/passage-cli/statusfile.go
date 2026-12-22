@@ -27,11 +27,13 @@ type statusDoc struct {
 	PID     int       `json:"pid"`
 	Version string    `json:"version"`
 	Listen  string    `json:"listen"`
+	// RoutesStaleDays is set while routes were not refreshed for too long.
+	RoutesStaleDays int `json:"routes_stale_days,omitempty"`
 	tunnel.Status
 }
 
-func statusDocument(s tunnel.Status, now time.Time, listen string) []byte {
-	doc, _ := json.Marshal(statusDoc{Schema: statusSchema, Time: now, PID: os.Getpid(), Version: version, Listen: listen, Status: s})
+func statusDocument(s tunnel.Status, now time.Time, listen string, staleDays int) []byte {
+	doc, _ := json.Marshal(statusDoc{Schema: statusSchema, Time: now, PID: os.Getpid(), Version: version, Listen: listen, RoutesStaleDays: staleDays, Status: s})
 	return doc
 }
 

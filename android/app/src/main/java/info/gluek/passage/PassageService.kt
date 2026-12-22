@@ -97,6 +97,9 @@ class PassageService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
+    /** There was no network; touched on the main thread or the callback's. */
+    @Volatile private var offline = false
+
     // Touched on the worker thread only.
     private var lastNet: Pair<List<String>, String>? = null
     private var lastNotification: Pair<String, String>? = null
@@ -111,7 +114,9 @@ class PassageService : Service() {
                     Diagnostics.routerEvents(status)
                     updateWakeLock(status)
                     updateNotification(status)
+                    status?.let { StaleNotices.checks(this@PassageService, it) }
                     checkForUpdate()
+                    StaleNotices.notifyIfDue(this@PassageService)
                 } finally {
                     // With a Soar route, check often: its polling needs the
                     // wake lock soon after it starts carrying connections.
@@ -183,11 +188,22 @@ class PassageService : Service() {
         BootReceiver.clearNotification(this)
         Settings(this).running = true
         lastError = null
+        StaleNotices.start(this)
         updateWakeLock()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        offline = cm.activeNetwork == null
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = settle(network)
-            override fun onLost(network: Network) = settle(network)
+            override fun onAvailable(network: Network) {
+                if (offline) {
+                    offline = false
+                    bg { StaleNotices.start(this@PassageService) }
+                }
+                settle(network)
+            }
+            override fun onLost(network: Network) {
+                offline = true
+                settle(network)
+            }
             override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = settle(network)
         }
         try {

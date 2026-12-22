@@ -174,6 +174,11 @@ func (a *App) beginCheckLocked(now time.Time) {
 		cancel()
 		a.mu.Lock()
 		a.updater.cancel = nil
+		download := a.downloadAfterCheck && err == nil && offer != nil && managedBy() == ""
+		a.downloadAfterCheck = false
+		if !errors.Is(err, context.Canceled) {
+			a.checkedLocked(offer, err)
+		}
 		switch {
 		case errors.Is(err, context.Canceled):
 			a.updater.state = "cancelled"
@@ -196,6 +201,11 @@ func (a *App) beginCheckLocked(now time.Time) {
 			}
 		}
 		a.mu.Unlock()
+		if download {
+			if err := a.downloadUpdate(); err != nil {
+				a.event("update download not started: %v", err)
+			}
+		}
 		a.changed()
 	}()
 	a.changedAfter()

@@ -322,3 +322,18 @@ func TestCopyStoredBy0922IsAppliedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The installed file's date is kept, also for a copy an older release stored.
+func TestSubscriptionKeepsIssuedAt(t *testing.T) {
+	sub, _, bundle := subFixture(t)
+	bundle.IssuedAt = 1_790_000_000
+	cfg := appliedByOlderRelease(t, sub, bundle)
+	cfg.Subscriptions[0].IssuedAt = 0
+	cfg, err := ApplySubFile(cfg, cfg.Subscriptions[0], bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subscriptionStatuses(cfg)[0].IssuedAt; got != bundle.IssuedAt {
+		t.Fatalf("issued at %d", got)
+	}
+}

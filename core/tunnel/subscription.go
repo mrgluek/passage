@@ -70,6 +70,8 @@ type Subscription struct {
 	LastOK    int64         `json:"last_ok"`
 	LastTry   int64         `json:"last_try"`
 	LastError string        `json:"last_error,omitempty"`
+	// IssuedAt is when the publisher made the installed file (unix seconds).
+	IssuedAt uint64 `json:"issued_at,omitempty"`
 }
 
 // DisplayName returns the subscription name as a single line of up to 64 characters.
@@ -102,6 +104,7 @@ type SubscriptionStatus struct {
 	LastOK    int64                      `json:"last_ok"`
 	LastTry   int64                      `json:"last_try"`
 	LastError string                     `json:"last_error,omitempty"`
+	IssuedAt  uint64                     `json:"issued_at,omitempty"`
 }
 
 type SubscriptionDescription struct {
@@ -298,6 +301,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 	sub.Revision = bundle.Revision
 	sub.Schema = subscriptionSchema
 	sub.AppliedZ = z
+	sub.IssuedAt = bundle.IssuedAt
 	// The signed file carries the current name, so the owner can rename a
 	// subscription after it was installed.
 	if bundle.Name != "" && utf8.ValidString(bundle.Name) {
@@ -346,7 +350,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 7
+const subscriptionSchema = 8
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -378,6 +382,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 		} else {
 			sub.Revision, sub.RouteIDs, sub.Schema, sub.AppliedZ = old.Revision, slices.Clone(old.RouteIDs), old.Schema, old.AppliedZ
 			sub.Collided = slices.Clone(old.Collided)
+			sub.IssuedAt = old.IssuedAt
 			sub.LastOK, sub.LastTry, sub.LastError = old.LastOK, old.LastTry, old.LastError
 			sub.SourceStats = old.SourceStats
 			if sub.Invite == "" {
@@ -436,7 +441,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 func subscriptionStatuses(cfg Config) []SubscriptionStatus {
 	out := make([]SubscriptionStatus, 0, len(cfg.Subscriptions))
 	for _, s := range cfg.Subscriptions {
-		out = append(out, SubscriptionStatus{Closed: s.Closed, ID: s.ID[:min(8, len(s.ID))], Name: s.DisplayName(), Revision: s.Revision, Routes: len(s.RouteIDs), Shared: sharedRoutes(cfg, s), LastOK: s.LastOK, LastTry: s.LastTry, LastError: s.LastError, Sources: s.sourceStatuses()})
+		out = append(out, SubscriptionStatus{Closed: s.Closed, ID: s.ID[:min(8, len(s.ID))], Name: s.DisplayName(), Revision: s.Revision, Routes: len(s.RouteIDs), Shared: sharedRoutes(cfg, s), LastOK: s.LastOK, LastTry: s.LastTry, LastError: s.LastError, IssuedAt: s.IssuedAt, Sources: s.sourceStatuses()})
 	}
 	return out
 }

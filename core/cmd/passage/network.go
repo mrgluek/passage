@@ -40,6 +40,8 @@ type networkChange struct {
 	// Without state (key only) every change is a restart.
 	state, next networkState
 	has         bool
+	// offline while there is no default route; returned once one is back.
+	offline, returned bool
 	// parts names what changed in the last settled change.
 	parts []string
 }
@@ -260,6 +262,10 @@ func (n *networkChange) observeState(state networkState, ok bool, now time.Time)
 }
 
 func (n *networkChange) observeAction(state networkState, ok bool, now time.Time) netAction {
+	if ok {
+		n.returned = n.returned || n.offline && state.paths != ""
+		n.offline = state.paths == ""
+	}
 	if ok && len(state.dns) == 0 && state.paths == "" {
 		// No network at all: nothing to restart for. The next usable state is
 		// compared with the last one that was running.

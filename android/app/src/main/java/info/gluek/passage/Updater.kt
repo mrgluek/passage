@@ -51,9 +51,10 @@ object Updater {
 
     /** The newer version last found, after an app restart too. */
     fun pending(context: Context): String? =
-        Settings(context).availableVersion.takeIf { keyed && newer(it, version(context)) }
+        Settings(context).availableVersion.takeIf { canUpdate && newer(it, version(context)) }
 
-    private val keyed by lazy { enabled() }
+    /** [enabled], asked once. */
+    val canUpdate by lazy { enabled() }
 
     @Volatile
     private var cancelRequested = false
@@ -137,7 +138,7 @@ object Updater {
     }
 
     /** Compares dotted numbers; anything after them, like -beta1, is ignored. */
-    private fun newer(a: String, b: String): Boolean {
+    internal fun newer(a: String, b: String): Boolean {
         fun parts(v: String) = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
         val x = parts(a)
         val y = parts(b)
@@ -167,13 +168,20 @@ object Updater {
     fun check(context: Context): Offer? {
         val request = JSONObject().put("version", version(context)).put("target", target())
             .put("sources", linkSources(context))
-        val out = Native.json(Native.updateCheck(request.toString().toByteArray(Charsets.UTF_8)))
-        out.optString("error").takeIf { it.isNotEmpty() }?.let { throw IllegalStateException(it) }
+        val out = try {
+            Native.json(Native.updateCheck(request.toString().toByteArray(Charsets.UTF_8))).also { reply ->
+                reply.optString("error").takeIf { it.isNotEmpty() }?.let { throw IllegalStateException(it) }
+            }
+        } catch (e: Throwable) {
+            StaleNotices.checkFailed()
+            throw e
+        }
         val file = out.optJSONObject("file")
         val found = file?.let { Offer(out.getString("version"), it.getString("name"), it.getLong("size"), it.getString("sha256")) }
         if (found != offer) ready = null
         offer = found
         Settings(context).availableVersion = found?.version ?: ""
+        StaleNotices.checked(context, found?.version ?: "")
         return found
     }
 
@@ -296,6 +304,18 @@ object Updater {
 
     private fun notify(context: Context, offer: Offer) {
         val localized = AppLanguage.localizedContext(context)
+        post(context, localized.getString(R.string.update_available, offer.version), localized.getString(R.string.update_tap), quiet = false)
+    }
+
+    /** The 14-day reminder: the same channel and place, without sound. */
+    fun notifyBehind(context: Context, days: Int, version: String) {
+        val localized = AppLanguage.localizedContext(context)
+        post(context, localized.resources.getQuantityString(R.plurals.stale_behind_title, days, days),
+            localized.getString(R.string.stale_behind_text, version), quiet = true)
+    }
+
+    private fun post(context: Context, title: String, text: String, quiet: Boolean) {
+        val localized = AppLanguage.localizedContext(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (nm.getNotificationChannel(CHANNEL) == null) {
@@ -310,11 +330,20 @@ object Updater {
             context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_SHOW).addFlags(PassageTileService.OPEN_APP_FLAGS),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        nm.notify(NOTIFICATION_ID, b.setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(localized.getString(R.string.update_available, offer.version))
-            .setContentText(localized.getString(R.string.update_tap))
+        b.setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .build())
+        if (quiet) {
+            // The channel keeps its importance; a group whose summary would alert stays silent.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                b.setGroup("quiet").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            } else {
+                @Suppress("DEPRECATION")
+                b.setPriority(Notification.PRIORITY_LOW)
+            }
+        }
+        nm.notify(NOTIFICATION_ID, b.build())
     }
 }
