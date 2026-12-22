@@ -19,3 +19,19 @@ func TestStatusDotRipple(t *testing.T) {
 		}
 	}
 }
+
+// Without test sources the window has no extended diagnostics switch.
+func TestExtendedSwitchIsHiddenByDefault(t *testing.T) {
+	for _, part := range []string{
+		`<div class="ext hidden" id="extBlock">`,
+		`setHidden("extBlock", !v.extended);`,
+		`$("extended").checked = false;`,
+		`renderExtended(v);`,
+		// The cost is said before the download starts.
+		`await modal(t("ext_switch"), last.extended_confirm, t("ext_start"), t("cancel"))`,
+	} {
+		if !strings.Contains(indexHTML, part) {
+			t.Errorf("window misses %q", part)
+		}
+	}
+}

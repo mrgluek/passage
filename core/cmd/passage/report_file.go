@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/mrgluek/passage/core/internal/reporttext"
+
+	"github.com/mrgluek/passage/core/tunnel"
 )
 
 const (
@@ -80,23 +82,30 @@ func (a *App) reportFileText(report string, prefixes []netip.Prefix) string {
 // saveReport writes the report file into the Downloads folder and shows it
 // there. revealed is false when the file manager could not be started.
 func (a *App) saveReport() (path string, revealed bool, err error) {
+	path, revealed, _, err = a.saveReportWith(nil)
+	return path, revealed, err
+}
+
+// saveReportWith is saveReport with run, when set, as the network test.
+func (a *App) saveReportWith(run *tunnel.ExtendedRun) (path string, revealed bool, extended []string, err error) {
 	dir := a.downloads()
 	if dir == "" {
-		return "", false, errors.New("no Downloads folder")
+		return "", false, nil, errors.New("no Downloads folder")
 	}
 	if fi, e := os.Stat(dir); e != nil || !fi.IsDir() {
-		return "", false, errors.New("no Downloads folder")
+		return "", false, nil, errors.New("no Downloads folder")
 	}
-	text := a.reportFileText(a.report(), reportPrefixes())
+	report, extended := a.reportWith(run)
+	text := a.reportFileText(report, reportPrefixes())
 	path, err = writeNewFile(filepath.Join(dir, reportFileName(time.Now())), []byte(text))
 	if err != nil {
-		return "", false, fmt.Errorf("cannot save the report: %w", err)
+		return "", false, nil, fmt.Errorf("cannot save the report: %w", err)
 	}
 	name, args, ok := revealCommand(runtime.GOOS, path)
 	if !ok {
-		return path, false, nil
+		return path, false, extended, nil
 	}
-	return path, a.reveal(name, args...) == nil, nil
+	return path, a.reveal(name, args...) == nil, extended, nil
 }
 
 // writeNewFile creates path exclusively, with -2, -3 and so on before the

@@ -110,6 +110,17 @@ It also tests and builds the macOS app on Apple silicon and Intel runners.
 The release workflow publishes both app ZIPs alongside the macOS CLI
 archives, with checksums and first-launch instructions.
 
+## Extended diagnostics
+
+Where its files come from is never in the source or a build: a trusted
+subscription lists up to four `test_sources`, each a label and an `https`
+address (`passage-cli -ladder-url` replaces them with one). Without any, the
+apps have no extended switch. Under each address are `64k.bin`, `256k.bin`,
+`1m.bin`, `2m.bin` and `4m.bin`, each exactly that size. The direct path
+downloads from every source, a route only from the first (`ladderSources` in
+`core/tunnel`). Only labels are shown: an address must not appear in the UI,
+reports, logs or status.
+
 ## Release
 
 1. Bump `versionCode` and `versionName` in `android/app/build.gradle.kts`.

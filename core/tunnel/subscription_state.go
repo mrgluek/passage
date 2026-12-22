@@ -191,6 +191,7 @@ func RestoreSubscriptionStateFrom(cfg Config, file StateFile) (Config, error) {
 			}
 			if !trusted {
 				saved.BundleSources, saved.Canaries, saved.References, saved.RefsCleared, saved.Sites, saved.Apps = nil, nil, nil, false, nil, nil
+				saved.TestSources = nil
 			}
 			saved.SourceStats = saved.retainedSourceStats()
 			cfg.Subscriptions[j] = saved
