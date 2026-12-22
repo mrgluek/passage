@@ -2915,6 +2915,9 @@ type Status struct {
 	Health  Health    `json:"health"`
 	// Browser is set while the browser listener runs; it counts sites, never names them.
 	Browser *BrowserStatus `json:"browser,omitempty"`
+	// SiteGroups counts attempts and replies per route for each group of the
+	// site list, by group number.
+	SiteGroups []SiteRouteStats `json:"site_groups,omitempty"`
 }
 
 // GroupStatus is one group's part of Status.
@@ -3097,6 +3100,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 	s.Events = t.log.last(n)
 	s.Started = t.started.UTC()
 	s.Browser = t.browserStatus()
+	s.SiteGroups = t.siteStats()
 	s.Health = t.healthLocked(health(s, t.timeNow()), t.timeNow())
 	return s
 }

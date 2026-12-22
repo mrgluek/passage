@@ -9,6 +9,8 @@
 - Relay credentials: a paused registration or hourly limit no longer lengthens the backoff after the next real error, expired credentials are not reused when a refresh fails, and entries without registration steps get their own guest files.
 - Addresses with an IPv6 zone are not accepted as public. Saved state keeps only lists a subscription supplied, not `-canaries`, `-references` or static link settings.
 - Stall checks log one line per change instead of one per period.
+- Report, relay routes: the transport in use (UDP, TCP or TLS), how many relay addresses of each are offered, why paths ended before or after the first data, and each provider's last error. A registration pause also shows while the provider is in error.
+- Report and log, site list: the tunnel is named with its route, a connection moved to another route says which, attempts and replies are counted per route, and "refused by exit" is now "not allowed", "unreachable" or "network".
 
 ## 0.9.25
 

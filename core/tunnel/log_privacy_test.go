@@ -84,7 +84,7 @@ func TestSiteFailureLinesAreRateLimitedPerHost(t *testing.T) {
 	now.Add(61)
 	browserSocks(t, tt, "private-site.example.org", nil)
 	lines := siteLines(tt)
-	if count() != 2 || !strings.Contains(strings.Join(lines, "\n"), "(+4 suppressed)") || !strings.Contains(strings.Join(lines, "\n"), "refused by exit") {
+	if count() != 2 || !strings.Contains(strings.Join(lines, "\n"), "(+4 suppressed)") || !strings.Contains(strings.Join(lines, "\n"), "not allowed") {
 		t.Fatalf("%v", lines)
 	}
 	// Another host has its own allowance.

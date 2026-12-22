@@ -1,0 +1,127 @@
+package tunnel
+
+import (
+	"cmp"
+	"errors"
+	"net"
+	"slices"
+)
+
+// Site failure stages for an exit that refused a destination.
+const (
+	stageNotAllowed  = "not allowed" // the exit's rules (SOCKS 2)
+	stageUnreachable = "unreachable" // the exit could not connect (SOCKS 4-6)
+	stageNetwork     = "network"     // the exit has no path to that network (SOCKS 3)
+)
+
+func refusalStage(err error) string {
+	var r *stagedRefusal
+	switch {
+	case errors.As(err, &r):
+		return r.stage
+	case errors.Is(err, errNetworkUnreachable):
+		return stageNetwork
+	case errors.Is(err, errDestinationUnreachable):
+		return stageUnreachable
+	}
+	return stageNotAllowed
+}
+
+// stagedRefusal keeps what an exit answered on a pool refusal that no longer
+// says it. It is for diagnostics only: errors.Is sees the wrapped error.
+type stagedRefusal struct {
+	error
+	stage string
+}
+
+func (r *stagedRefusal) Unwrap() error { return r.error }
+
+const refusalStagesMax = 256
+
+// noteRefusalStage remembers the last answer of an exit about address.
+func (p *routePool) noteRefusalStage(address string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refusedStage == nil || len(p.refusedStage) >= refusalStagesMax {
+		p.refusedStage = map[string]string{}
+	}
+	p.refusedStage[address] = refusalStage(err)
+}
+
+// stageRefusal adds the remembered answer to a refusal of address.
+func (p *routePool) stageRefusal(address string, err error) error {
+	if !errors.Is(err, errDestinationRefused) {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if stage := p.refusedStage[address]; stage != "" {
+		return &stagedRefusal{err, stage}
+	}
+	return err
+}
+
+// wayName is the way of a site connection in log lines; the tunnel is named
+// with the route that carries c.
+func wayName(w siteWay, c net.Conn) string {
+	if w.route == RouteTunnel {
+		if id := routeIDOf(c); id != "" {
+			return "tunnel:" + id
+		}
+	}
+	return w.route.String()
+}
+
+// siteStatsMax bounds the rows of the site group statistics.
+const siteStatsMax = 128
+
+type siteStatKey struct {
+	group int
+	via   string
+	route string
+}
+
+// SiteRouteStats counts, since the app started, the connections to the sites
+// of one group of the site list on one route. Groups are numbers only.
+type SiteRouteStats struct {
+	Group    int    `json:"group"` // 1-based place of the group in the stored list
+	Via      string `json:"via"`   // smart, tunnel or tunnel-only
+	Route    string `json:"route"` // direct, smart, tunnel or tunnel:<route id>
+	Attempts int64  `json:"attempts,omitempty"`
+	Wins     int64  `json:"wins,omitempty"` // the site replied
+}
+
+func (t *Tunnel) countSite(entry *siteEntry, route string, attempts, wins int64) {
+	l := t.siteDiag()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := siteStatKey{entry.group + 1, entry.via(), route}
+	s := l.stats[key]
+	if s == nil {
+		if len(l.stats) >= siteStatsMax {
+			return
+		}
+		s = &SiteRouteStats{Group: key.group, Via: key.via, Route: key.route}
+		l.stats[key] = s
+	}
+	s.Attempts += attempts
+	s.Wins += wins
+}
+
+// siteStats are the rows for status, in a fixed order.
+func (t *Tunnel) siteStats() []SiteRouteStats {
+	if t.sites == nil || len(t.sites.entries) == 0 {
+		return nil
+	}
+	l := t.siteDiag()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []SiteRouteStats
+	for _, s := range l.stats {
+		out = append(out, *s)
+	}
+	slices.SortFunc(out, func(a, b SiteRouteStats) int {
+		return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Via, b.Via), cmp.Compare(a.Route, b.Route))
+	})
+	return out
+}

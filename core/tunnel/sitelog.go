@@ -25,11 +25,12 @@ type siteLog struct {
 	ok, failed  int
 	lines, held int // failure lines written and held back this minute
 	socksErrors map[byte]int
+	stats       map[siteStatKey]*SiteRouteStats // since the app started
 	since       time.Time
 }
 
 func newSiteLog(now time.Time) *siteLog {
-	l := &siteLog{last: map[string]time.Time{}, suppressed: map[string]int{}, socksErrors: map[byte]int{}, since: now}
+	l := &siteLog{last: map[string]time.Time{}, suppressed: map[string]int{}, socksErrors: map[byte]int{}, stats: map[siteStatKey]*SiteRouteStats{}, since: now}
 	return l
 }
 
@@ -63,7 +64,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 func siteFailStage(err error) string {
 	switch {
 	case errors.Is(err, errDestinationRefused):
-		return "refused by exit"
+		return refusalStage(err)
 	case errors.Is(err, errSiteDoT):
 		return "dot"
 	case errors.Is(err, errSiteTunnelOnly):
