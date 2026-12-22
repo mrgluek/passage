@@ -29,6 +29,7 @@ object Native {
     @JvmStatic external fun runExtendedTest(lang: ByteArray): ByteArray
     @JvmStatic external fun extendedProgress(lang: ByteArray): ByteArray
     @JvmStatic external fun stopExtendedTest()
+    @JvmStatic external fun extendedPlan(request: ByteArray): ByteArray
     @JvmStatic external fun otherAddresses(): ByteArray
     @JvmStatic external fun versions(): ByteArray
     @JvmStatic external fun about(request: ByteArray): ByteArray

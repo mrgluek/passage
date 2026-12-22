@@ -106,8 +106,7 @@ Differences: Windows builds leave out `-s -w`, and `passage.exe` is built from
 `./cmd/passage` with `-H windowsgui` after `go-winres` adds its icon and
 manifest. When the release sets `PASSAGE_UPDATE_SOURCES`, add
 `-X github.com/mrgluek/passage/core/update.ExtraSources=<value>` after the
-`NextPublicKey` flag. `PASSAGE_LADDER_URL` likewise adds
-`-X github.com/mrgluek/passage/core/tunnel.DefaultLadderURL=<value>` after it.
+`NextPublicKey` flag.
 
 Not repeatable today, or not checked: the APKs
 (Gradle, NDK and signing), the macOS app (cgo, native window), the `passage-iroh`
@@ -285,8 +284,9 @@ Then set
 the SOCKS5 proxy `127.0.0.1:18000` in the other app. `passage-cli -h` lists
 the options. Keep `passage-iroh` next to `passage-cli`: some links need it.
 `-test` runs the network test once and prints it as JSON; `-extended` adds
-extended diagnostics, which downloads files of growing size directly and
-through each route (up to about 8 MB per path and 32 MB per run).
+extended diagnostics when a subscription gives test sources: files of growing
+size are downloaded directly from every source and through each route from the
+first (about 8 MB for each, at most 48 MB per run).
 `passage-cli` keeps its subscription state, what the router learned and the
 iroh files in the user cache directory (`passage` inside it); `-state-dir
 <path>` or the `PASSAGE_STATE_DIR` environment variable chooses another

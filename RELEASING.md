@@ -34,8 +34,8 @@ force push) is for. To change the signing key, add its line to
 The release workflow and `ci.yml` read this file (`scripts/load-keys.sh`
 accepts only these names with empty or 43-character values). They no longer
 read repository variables for the keys, and there is no fallback: a change of
-a key is a commit on `main`. `PASSAGE_UPDATE_SOURCES`, `PASSAGE_LADDER_URL`
-and `PASSAGE_SIGN_REQUIRED` stay variables.
+a key is a commit on `main`. `PASSAGE_UPDATE_SOURCES` and
+`PASSAGE_SIGN_REQUIRED` stay variables.
 
 The app accepts an update manifest signed by any key in its list: the current
 key, then the next key if the build has one. A release signed by the current

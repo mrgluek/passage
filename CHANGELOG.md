@@ -9,7 +9,7 @@
 - Relay credentials: a paused registration or hourly limit no longer lengthens the backoff after the next real error, expired credentials are not reused when a refresh fails, and entries without registration steps get their own guest files.
 - Addresses with an IPv6 zone are not accepted as public. Saved state keeps only lists a subscription supplied, not `-canaries`, `-references` or static link settings.
 - Stall checks log one line per change instead of one per period.
-- Extended diagnostics, off by default: a switch next to the network test (and `passage-cli -extended`) also downloads files of growing size, directly and through each route, and shows the size each path reached. Up to about 8 MB of extra traffic per path and 32 MB per run.
+- Extended diagnostics, off by default, offered when a subscription provides test sources: a switch next to the network test (and `passage-cli -extended`) also downloads files of growing size, directly from each source and through each route, and shows what passed, how long it took and the speed of large downloads. About 8 MB of extra traffic per source and route, at most 48 MB per run; the amount is shown before the start.
 
 ## 0.9.25
 

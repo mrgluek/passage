@@ -8,8 +8,10 @@ import android.os.SystemClock
 import android.Manifest
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -70,6 +72,10 @@ class MainActivity : ThemedActivity() {
     private var testDialog: AlertDialog? = null
     private var extendedOn = false
     private var extendedOpen = false
+    private lateinit var extendedBlock: View
+    private lateinit var extendedBox: CheckBox
+    private lateinit var extendedInfo: TextView
+    private lateinit var extendedChevron: View
     private var extendedDialog: AlertDialog? = null
     private var extendedProgress: TextView? = null
     private var extendedShowsResult = false
@@ -280,7 +286,8 @@ class MainActivity : ThemedActivity() {
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL }
             })
             addView(reportInfo)
-            addView(extendedSection())
+            extendedBlock = extendedSection()
+            addView(extendedBlock)
             addView(Ui.outlinedButton(this@MainActivity, getString(R.string.home_test_report)) { sendReport() }.apply {
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 12) }
             })
@@ -309,11 +316,26 @@ class MainActivity : ThemedActivity() {
         return Ui.scroll(this, col, bottomSpacing = 24)
     }
 
+    private fun extendedPlan(): ExtendedTest.Plan =
+        ExtendedTest.plan(settings.routesConfig, settings.myRoute, resources.configuration.locales[0].language)
+
+    /** Without test sources there is no switch, and the extended mode is off. */
+    private fun renderExtended() {
+        val plan = extendedPlan()
+        extendedBlock.visibility = if (plan.available) View.VISIBLE else View.GONE
+        extendedInfo.text = plan.info
+        if (plan.available) return
+        extendedOpen = false
+        extendedBox.isChecked = false
+        extendedInfo.visibility = View.GONE
+        extendedChevron.rotation = 0f
+    }
+
     /** The switch for extended diagnostics and, behind the chevron, what it does. */
     private fun extendedSection(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) }
-        val info = Ui.hint(this@MainActivity, getString(R.string.ext_info)).apply {
+        val info = Ui.hint(this@MainActivity, "").apply {
             setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 6))
             visibility = if (extendedOpen) View.VISIBLE else View.GONE
         }
@@ -327,18 +349,22 @@ class MainActivity : ThemedActivity() {
             setOnCheckedChangeListener { _, on -> extendedOn = on }
         }
         row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(Ui.iconButton(this@MainActivity, R.drawable.ic_expand, getString(R.string.ext_more)) {}.apply {
+        val chevron = Ui.iconButton(this@MainActivity, R.drawable.ic_expand, getString(R.string.ext_more)) {}.apply {
             rotation = if (extendedOpen) 180f else 0f
             setOnClickListener {
                 extendedOpen = !extendedOpen
                 info.visibility = if (extendedOpen) View.VISIBLE else View.GONE
                 rotation = if (extendedOpen) 180f else 0f
             }
-        }, LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 44), Ui.dp(this@MainActivity, 44)).apply {
+        }
+        row.addView(chevron, LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 44), Ui.dp(this@MainActivity, 44)).apply {
             marginStart = Ui.dp(this@MainActivity, 8)
         })
         addView(row)
         addView(info)
+        extendedBox = box
+        extendedInfo = info
+        extendedChevron = chevron
     }
 
     private fun renderSetup(hasLink: Boolean = settings.hasLink) {
@@ -595,6 +621,7 @@ class MainActivity : ThemedActivity() {
         if (isFinishing || isDestroyed) return
         showNetworkTest()
         showExtendedTest()
+        renderExtended()
         updates.render()
         val active = PassageService.active
         val hasLink = settings.hasLink
@@ -808,14 +835,15 @@ class MainActivity : ThemedActivity() {
     /** Runs the network test before sharing a report. */
     private fun sendReport() {
         if (networkTest != null) return
+        val plan = if (extendedOn) extendedPlan() else ExtendedTest.NONE
+        val extended = plan.available
         if (!PassageService.active) {
-            if (extendedOn) Toast.makeText(this, R.string.ext_proxy_off, Toast.LENGTH_LONG).show()
+            if (extended) Toast.makeText(this, R.string.ext_proxy_off, Toast.LENGTH_LONG).show()
             shareReport()
             return
         }
-        if (extendedOn) {
-            ExtendedTest.start(this)
-            showExtendedTest()
+        if (extended) {
+            startExtended(plan)
             return
         }
         val test = NetworkTest()
@@ -832,6 +860,25 @@ class MainActivity : ThemedActivity() {
                 Diagnostics.redact(e.message ?: e.toString())
             }
         }
+    }
+
+    /** Starts the extended test; on a metered network only after its cost is said. */
+    private fun startExtended(plan: ExtendedTest.Plan) {
+        val start = {
+            ExtendedTest.start(this)
+            showExtendedTest()
+        }
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        if (!connectivity.isActiveNetworkMetered) {
+            start()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.ext_switch)
+            .setMessage(plan.confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.ext_start) { _, _ -> start() }
+            .showStyled(primary = true)
     }
 
     /** While the extended test runs, its progress; when it ends, its result. */

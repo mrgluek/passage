@@ -2,7 +2,6 @@ package tunnel
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -12,33 +11,31 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	links "github.com/mrgluek/passage-link/link"
 	"github.com/mrgluek/passage/core/internal/reporttext"
 )
 
 // The size ladder downloads files of growing size on each path to find the
-// size at which the path stalls or is cut. The base URL serves them as
+// size at which the path stalls or is cut. A test source serves them as
 // 64k.bin, 256k.bin, 1m.bin, 2m.bin and 4m.bin, each of exactly that size.
 var (
-	// ladderSizes is 7.7 MB per path. The apps state this and ladderBudget.
+	// ladderSizes is 7.7 MB for one climb: one path from one source.
 	ladderSizes = []int{64 << 10, 256 << 10, 1 << 20, 2 << 20, 4 << 20}
-	// ladderBudget caps the data of one run, all paths together.
-	ladderBudget = 32_000_000
+	// ladderBudget caps the data of one run. It covers three sources
+	// directly and three routes.
+	ladderBudget = 48_000_000
 	// ladderConnect bounds the dial (a route may need to start a session),
 	// ladderIdle a later wait without progress, ladderStepLimit a whole step.
 	ladderConnect   = 15 * time.Second
 	ladderIdle      = 8 * time.Second
 	ladderStepLimit = 30 * time.Second
 )
-
-// DefaultLadderURL is where the ladder files are when the config names no
-// other place. Releases set it at build time from PASSAGE_LADDER_URL; empty =
-// not configured.
-var DefaultLadderURL = ""
 
 const (
 	// DiagnoseTimeout bounds the usual network test, ExtendedTimeout a
@@ -48,43 +45,47 @@ const (
 	ExtendedTimeout = 20 * time.Minute
 )
 
-// The values of Diagnosis.LadderNote.
-const (
-	LadderNotConfigured = "ladder not configured"
-	LadderBadURL        = "ladder URL is not a plain https URL"
-)
-
 // Why a ladder ended early without a failure of its path: LadderResult.Stop.
 const (
 	LadderStopBudget      = "budget"      // the run's data limit
 	LadderStopCancelled   = "cancelled"   // the test was stopped
 	LadderStopUnavailable = "unavailable" // the server does not have the file
 	LadderStopDNS         = "dns"         // a route over DNS is left out
+	LadderStopDenied      = "denied"      // the route's exit does not allow the source
 )
+
+// ladderRateFrom is the smallest step whose speed says something.
+const ladderRateFrom = 2 << 20
 
 // ladderHeaderRoom is what a reply may take on top of the file.
 const ladderHeaderRoom = 64 << 10
 
-// LadderResult is the size ladder of one path. Sizes are in bytes.
+// LadderResult is one climb: a path from a source. Sizes are in bytes.
 type LadderResult struct {
 	Way    string `json:"way"`              // the path's name in Diagnosis.Ways
+	Source string `json:"source"`           // the source's label
 	Passed int    `json:"passed"`           // largest size that passed, 0 = none
 	Failed int    `json:"failed,omitempty"` // first size that failed, 0 = none
 	// Stop is one of the LadderStop values when the ladder ended early
 	// without a failure of the path.
-	Stop  string       `json:"stop,omitempty"`
+	Stop string `json:"stop,omitempty"`
+	// Left are the sizes the run's data limit left out.
+	Left  []int        `json:"left,omitempty"`
 	Steps []LadderStep `json:"steps,omitempty"`
 }
 
 // LadderStep is one download. Error is the failure class: http <status>,
 // size (not the expected file), stall (no progress), slow (still arriving at
-// the step limit), cut, unavailable or cancelled. When Stage is "connect" or
-// "tls" it is timeout, refused, reset, bad certificate or a short reason.
+// the step limit), cut, unavailable, denied or cancelled. When Stage is
+// "connect" or "tls" it is timeout, refused, reset, bad certificate or a
+// short reason. Bytes is what arrived of the file.
 type LadderStep struct {
-	Size  int    `json:"size"`
-	OK    bool   `json:"ok"`
-	Bytes int    `json:"bytes"`
-	MS    int64  `json:"ms"`
+	Size  int   `json:"size"`
+	OK    bool  `json:"ok"`
+	Bytes int   `json:"bytes"`
+	MS    int64 `json:"ms"`
+	// KBps is the speed after the first byte, for steps of 2 MB and more.
+	KBps  int    `json:"kbps,omitempty"`
 	Stage string `json:"stage,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -102,14 +103,94 @@ type ladderPath struct {
 // Size is 0, then one download.
 type LadderProgress struct {
 	Way         string
-	Path, Paths int // 1-based path of the paths the ladder runs on
+	Source      string
+	Path, Paths int // 1-based climb of the climbs there are
 	Size        int
 }
 
-// DiagnoseExtended is Diagnose followed by the size ladder, directly and
-// through each tunnel route, with one "ladder" row per path. It takes much
-// longer and uses up to ladderBudget of data: give ctx ExtendedTimeout.
-// Cancelling ctx stops it with what it has. progress may be nil.
+// ladderSources is the one rule of which sources a path downloads from: the
+// direct path every one of them, a route only the first, the control, so that
+// the traffic stays bounded.
+func ladderSources(direct bool, sources []links.TestSource) []links.TestSource {
+	if direct || len(sources) == 0 {
+		return sources
+	}
+	return sources[:1]
+}
+
+// LadderPlan is what an extended test of a configuration downloads at most.
+type LadderPlan struct {
+	Sources []string // the sources' labels, in order; none: no extended test
+	Routes  int      // the routes it downloads through
+	Bytes   int      // at most this much
+	Capped  bool     // the data limit of a run leaves sizes out
+}
+
+// LadderPlan counts the climbs as DiagnoseExtended makes them: every source
+// directly and the first through each route, those over DNS left out.
+func (c Config) LadderPlan() LadderPlan {
+	sources := c.TestSources()
+	var p LadderPlan
+	for _, s := range sources {
+		p.Sources = append(p.Sources, s.Label)
+	}
+	if len(sources) == 0 {
+		return p
+	}
+	for _, r := range Edited(c.Routes, c.RouteEdits) {
+		if ok, err := links.ValidateRoute(r); ok && err == nil && r.Type != "soar" {
+			p.Routes++
+		}
+	}
+	if c.My != "" {
+		p.Routes++
+	}
+	each := 0
+	for _, size := range ladderSizes {
+		each += size
+	}
+	p.Bytes = each * (len(ladderSources(true, sources)) + p.Routes*len(ladderSources(false, sources)))
+	if p.Bytes > ladderBudget {
+		p.Bytes, p.Capped = ladderBudget, true
+	}
+	return p
+}
+
+// LadderSizes are the sizes of the files, in order; LadderLimit is the most
+// data a run downloads.
+func LadderSizes() []int { return slices.Clone(ladderSizes) }
+func LadderLimit() int   { return ladderBudget }
+
+// LadderPlan is what DiagnoseExtended downloads at most on this router.
+func (t *Tunnel) LadderPlan() LadderPlan {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cfg.LadderPlan()
+}
+
+// testSources are the sources of this router, nil when there is no extended
+// test. Each address is https without user info, query or fragment.
+func (t *Tunnel) testSources() []links.TestSource {
+	t.mu.Lock()
+	sources := t.cfg.TestSources()
+	t.mu.Unlock()
+	if links.ValidateTestSources(sources) != nil {
+		return nil
+	}
+	return sources
+}
+
+// ExtendedAvailable says whether a subscription (or -ladder-url) gives test
+// sources, without which DiagnoseExtended is the usual test.
+func (t *Tunnel) ExtendedAvailable() bool {
+	return len(t.testSources()) > 0
+}
+
+// DiagnoseExtended is Diagnose followed by the size ladder, with one "ladder"
+// row per climb (see ladderSources); without test sources there is no ladder.
+// It takes much longer and uses up to ladderBudget of data: give ctx
+// ExtendedTimeout. Cancelling ctx stops it with what it has. progress may be
+// nil.
 func (t *Tunnel) DiagnoseExtended(ctx context.Context, progress func(LadderProgress)) Diagnosis {
 	if progress == nil {
 		progress = func(LadderProgress) {}
@@ -119,20 +200,13 @@ func (t *Tunnel) DiagnoseExtended(ctx context.Context, progress func(LadderProgr
 	// A router that is closed or restarted would fail every path.
 	stop := context.AfterFunc(t.ctx, cancel)
 	defer stop()
-	t.mu.Lock()
-	raw := cmp.Or(t.cfg.LadderURL, DefaultLadderURL)
-	t.mu.Unlock()
+	sources := t.testSources()
 	progress(LadderProgress{})
 	usual, done := context.WithTimeout(ctx, DiagnoseTimeout)
 	d, paths := t.diagnose(usual)
 	done()
-	switch base, err := url.Parse(raw); {
-	case raw == "":
-		d.LadderNote = LadderNotConfigured
-	case err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil:
-		d.LadderNote = LadderBadURL
-	default:
-		used := t.diagLadder(ctx, &d, base, paths, progress)
+	if len(sources) > 0 {
+		used := t.diagLadder(ctx, &d, sources, paths, progress)
 		t.log.add("size ladder: %d KB", used/1024)
 	}
 	d.Stopped = ctx.Err() != nil
@@ -176,63 +250,76 @@ func (r *ExtendedRun) Progress() LadderProgress {
 	return r.progress
 }
 
+// ladderClimb is one path downloading from one source.
+type ladderClimb struct {
+	path ladderPath
+	base *url.URL
+	res  LadderResult
+}
+
 // diagLadder appends the ladder rows and returns the bytes received. One
-// download runs at a time, so paths don't share bandwidth, and every path
-// takes a size before any takes the next, so the budget is shared fairly.
-func (t *Tunnel) diagLadder(ctx context.Context, d *Diagnosis, base *url.URL, paths []ladderPath, progress func(LadderProgress)) (used int) {
-	var run []ladderPath
-	for _, p := range paths {
-		// A colon in the host name means an IPv6 literal.
-		if p.dial != nil && (p.ipv6 || !strings.Contains(base.Hostname(), ":")) {
-			run = append(run, p)
-		}
-	}
-	res := make([]LadderResult, len(run))
+// download runs at a time, so climbs don't share the link, and every climb
+// takes a size before any takes the next, so the data limit is shared fairly.
+func (t *Tunnel) diagLadder(ctx context.Context, d *Diagnosis, sources []links.TestSource, paths []ladderPath, progress func(LadderProgress)) (used int) {
+	var climbs []*ladderClimb
 	downloading := 0
-	for i, p := range run {
-		res[i].Way = p.name
-		if p.dns {
-			res[i].Stop = LadderStopDNS
-		} else {
-			downloading++
+	for _, p := range paths {
+		if p.dial == nil {
+			continue
+		}
+		for _, source := range ladderSources(p.col == 0, sources) {
+			base, err := url.Parse(source.URL)
+			// A colon in the host name means an IPv6 literal.
+			if err != nil || !p.ipv6 && strings.Contains(base.Hostname(), ":") {
+				continue
+			}
+			c := &ladderClimb{path: p, base: base, res: LadderResult{Way: p.name, Source: source.Label}}
+			if p.dns {
+				c.res.Stop = LadderStopDNS
+			} else {
+				downloading++
+			}
+			climbs = append(climbs, c)
 		}
 	}
 	for _, size := range ladderSizes {
 		number := 0
-		for i, p := range run {
-			r := &res[i]
-			if !p.dns {
+		for _, c := range climbs {
+			r := &c.res
+			if !c.path.dns {
 				number++
 			}
 			switch {
+			case r.Stop == LadderStopBudget:
+				r.Left = append(r.Left, size)
 			case r.Failed > 0 || r.Stop != "":
 			case ctx.Err() != nil:
 				r.Stop = LadderStopCancelled
 			case used+size > ladderBudget:
-				r.Stop = LadderStopBudget
+				r.Stop, r.Left = LadderStopBudget, []int{size}
 			default:
-				progress(LadderProgress{Way: p.name, Path: number, Paths: downloading, Size: size})
+				progress(LadderProgress{Way: r.Way, Source: r.Source, Path: number, Paths: downloading, Size: size})
 				start := time.Now()
-				n, stage, class := ladderFetch(ctx, p.dial, base, size)
-				used += n
-				r.Steps = append(r.Steps, LadderStep{Size: size, OK: class == "", Bytes: n, MS: time.Since(start).Milliseconds(), Stage: stage, Error: class})
-				switch class {
+				got := ladderFetch(ctx, c.path.dial, c.base, size)
+				used += got.bytes
+				r.Steps = append(r.Steps, LadderStep{Size: size, OK: got.class == "", Bytes: got.bytes, MS: time.Since(start).Milliseconds(), KBps: got.kbps, Stage: got.stage, Error: got.class})
+				switch got.class {
 				case "":
 					r.Passed = size
-				case LadderStopCancelled, LadderStopUnavailable:
-					r.Stop = class
+				case LadderStopCancelled, LadderStopUnavailable, LadderStopDenied:
+					r.Stop = got.class
 				default:
 					r.Failed = size
 				}
 			}
 		}
 	}
-	for i, p := range run {
-		row := DiagRow{Target: "ladder " + p.name, Kind: "ladder", Results: make([]DiagResult, len(d.Ways)), Ladder: &res[i]}
+	for _, c := range climbs {
+		row := DiagRow{Target: "ladder " + c.res.Way + " " + c.res.Source, Kind: "ladder", Results: make([]DiagResult, len(d.Ways)), Ladder: &c.res}
 		for col := range row.Results {
 			row.Results[col] = DiagResult{Skip: true}
 		}
-		row.Results[p.col] = ladderSummary(res[i])
+		row.Results[c.path.col] = ladderSummary(c.res)
 		d.Rows = append(d.Rows, row)
 	}
 	return used
@@ -252,6 +339,9 @@ func ladderSummary(l LadderResult) DiagResult {
 		return out
 	case l.Stop == LadderStopDNS:
 		return DiagResult{Skip: true, Error: "not tested over DNS"}
+	case l.Stop == LadderStopDenied:
+		out.Skip, out.Error = true, "not allowed by this exit"
+		return out
 	case l.Passed == 0:
 		return DiagResult{Skip: true}
 	default:
@@ -297,11 +387,18 @@ func ladderDialError(err error, host string) string {
 	return reporttext.Addresses(masked, func(netip.Addr) bool { return true })
 }
 
+// ladderGot is one download: the bytes of the file that arrived, the stage
+// ("connect" or "tls" when it failed there), the failure class, "" when the
+// whole file arrived, and then the speed of a large one. None quotes the
+// server.
+type ladderGot struct {
+	bytes, kbps  int
+	stage, class string
+}
+
 // ladderFetch downloads the size-byte file over a new connection through
-// dial. It returns the bytes of the file received, the stage ("connect" or
-// "tls" when it failed there) and the failure class, "" when the whole file
-// arrived. Neither quotes the server.
-func ladderFetch(ctx context.Context, dial dialFunc, base *url.URL, size int) (got int, stage, class string) {
+// dial, without conditions and past any cache it can ask to.
+func ladderFetch(ctx context.Context, dial dialFunc, base *url.URL, size int) ladderGot {
 	limited, done := context.WithTimeout(ctx, ladderStepLimit)
 	defer done()
 	step, cancel := context.WithCancelCause(limited)
@@ -309,27 +406,36 @@ func ladderFetch(ctx context.Context, dial dialFunc, base *url.URL, size int) (g
 	idle := time.AfterFunc(ladderConnect, func() { cancel(errLadderStall) })
 	defer idle.Stop()
 
+	got := ladderGot{}
 	// failed names a failure after the request: the caller's cancel first,
 	// then our limits.
-	failed := func(otherwise string) (int, string, string) {
+	failed := func(otherwise string) ladderGot {
 		switch {
 		case ctx.Err() != nil:
-			return got, "", LadderStopCancelled
+			got.class = LadderStopCancelled
 		case errors.Is(context.Cause(step), errLadderStall):
-			return got, "", "stall"
+			got.class = "stall"
 		case step.Err() != nil:
-			return got, "", "slow"
+			got.class = "slow"
+		default:
+			got.class = otherwise
 		}
-		return got, "", otherwise
+		return got
 	}
-	noConnection := func(stage string, err error) (int, string, string) {
+	noConnection := func(stage string, err error) ladderGot {
 		switch {
 		case ctx.Err() != nil:
-			return got, "", LadderStopCancelled
+			got.class = LadderStopCancelled
+		// The exit's own answer: it does not allow this destination. One it
+		// merely could not reach is a failure like any other.
+		case errors.Is(err, errDestinationRefused) && !errors.Is(err, errDestinationUnreachable):
+			got.class = LadderStopDenied
 		case step.Err() != nil:
-			return got, stage, "timeout"
+			got.stage, got.class = stage, "timeout"
+		default:
+			got.stage, got.class = stage, ladderDialError(err, base.Hostname())
 		}
-		return got, stage, ladderDialError(err, base.Hostname())
+		return got
 	}
 
 	port := base.Port()
@@ -351,10 +457,7 @@ func ladderFetch(ctx context.Context, dial dialFunc, base *url.URL, size int) (g
 	}
 	idle.Reset(ladderIdle)
 	target := strings.TrimRight(base.EscapedPath(), "/") + "/" + ladderFile(size)
-	if base.RawQuery != "" {
-		target += "?" + base.RawQuery
-	}
-	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", target, base.Host); err != nil {
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nCache-Control: no-cache, no-store\r\nPragma: no-cache\r\nConnection: close\r\n\r\n", target, base.Host); err != nil {
 		return failed("cut")
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, int64(size)+ladderHeaderRoom)), nil)
@@ -371,20 +474,36 @@ func ladderFetch(ctx context.Context, dial dialFunc, base *url.URL, size int) (g
 		return failed("size")
 	}
 	buf := make([]byte, 32<<10)
+	var firstAt time.Time
+	first := 0
 	for {
 		n, err := resp.Body.Read(buf)
-		got += n
+		got.bytes += n
 		if n > 0 {
 			idle.Reset(ladderIdle)
+			if firstAt.IsZero() {
+				firstAt, first = time.Now(), n
+			}
 		}
 		switch {
-		case got > size:
+		case got.bytes > size:
 			return failed("size")
 		case err == nil:
-		case got == size:
-			return got, "", ""
+		case got.bytes == size:
+			if size >= ladderRateFrom {
+				got.kbps = ladderRate(got.bytes-first, time.Since(firstAt))
+			}
+			return got
 		default:
 			return failed("cut")
 		}
 	}
+}
+
+// ladderRate is bytes in KB/s, 0 when there is nothing to measure.
+func ladderRate(bytes int, took time.Duration) int {
+	if bytes <= 0 || took <= 0 {
+		return 0
+	}
+	return int(float64(bytes) / 1024 / took.Seconds())
 }

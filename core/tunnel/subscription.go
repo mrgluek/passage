@@ -44,8 +44,11 @@ type Subscription struct {
 	// Sites come from the trusted author's file and are replaced on every apply.
 	Sites []links.SiteGroup `json:"sites,omitempty"`
 	// Apps come from the trusted author's file too, replaced on every apply.
-	Apps    []links.AppGroup `json:"apps,omitempty"`
-	ReadKey []byte           `json:"read_key"`
+	Apps []links.AppGroup `json:"apps,omitempty"`
+	// TestSources come from the trusted author's file too, replaced on every
+	// apply. Their addresses are private: never in a status, report or log.
+	TestSources []links.TestSource `json:"test_sources,omitempty"`
+	ReadKey     []byte             `json:"read_key"`
 	// Invite is the original signed invite, kept so it can be shared. It is
 	// never logged or put into reports.
 	Invite   string `json:"invite,omitempty"`
@@ -140,6 +143,9 @@ func (s Subscription) validate() error {
 	if err := links.ValidateReferences(s.References); err != nil {
 		return err
 	}
+	if err := links.ValidateTestSources(s.TestSources); err != nil {
+		return err
+	}
 	sourcesForValidation := func(list []string) []string {
 		if !subscriptionTestHTTP {
 			return list
@@ -220,6 +226,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 		sub.Closed, sub.Revision, sub.RouteIDs, sub.Collided = true, bundle.Revision, nil, nil
 		// Nothing of a closed subscription stays in force, the rules included.
 		sub.Sites, sub.Apps, sub.Canaries, sub.References, sub.RefsCleared = nil, nil, nil, nil, false
+		sub.TestSources = nil
 		sub.LastError, sub.LastOK = "", time.Now().Unix()
 		next.Subscriptions = slices.Insert(next.Subscriptions, index, sub)
 		return next.Normalize()
@@ -238,6 +245,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 	sub.RefsCleared = current.RefsCleared
 	sub.Sites = slices.Clone(current.Sites)
 	sub.Apps = slices.Clone(current.Apps)
+	sub.TestSources = slices.Clone(current.TestSources)
 	sub.RouteIDs = slices.Clone(current.RouteIDs)
 	if len(cfg.Routes) == 0 && cfg.Zone != "" {
 		cfg.Routes = legacyRoutes(cfg)
@@ -322,7 +330,8 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 		}
 		sub.Sites = cleanSites(bundle.Sites)
 		sub.Apps = cleanApps(bundle.Apps)
-		if bundle.References != nil { // an empty list clears the stored one
+		sub.TestSources = slices.Clone(bundle.TestSources) // absent clears them
+		if bundle.References != nil {                      // an empty list clears the stored one
 			sub.References = nilIfEmpty(bundle.References)
 			sub.RefsCleared = len(bundle.References) == 0
 			cfg.References = nilIfEmpty(bundle.References)
@@ -346,7 +355,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 7
+const subscriptionSchema = 8
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -390,6 +399,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 				sub.RefsCleared = old.RefsCleared
 				sub.Sites = slices.Clone(old.Sites)
 				sub.Apps = slices.Clone(old.Apps)
+				sub.TestSources = slices.Clone(old.TestSources)
 				sub.Sources = mergeSubscriptionSources(sub.BundleSources, sub.InviteSources)
 			}
 			if slices.Equal(sub.Sources, old.Sources) && bytes.Equal(sub.ReadKey, old.ReadKey) {
@@ -612,7 +622,7 @@ func sameApplied(a, b Config, index int) bool {
 	x, y := a.Subscriptions[index], b.Subscriptions[index]
 	return slices.Equal(x.Sources, y.Sources) && slices.Equal(x.RouteIDs, y.RouteIDs) &&
 		slices.Equal(x.Canaries, y.Canaries) && slices.Equal(x.References, y.References) &&
-		x.RefsCleared == y.RefsCleared && x.Name == y.Name && sameSites(x.Sites, y.Sites) && sameApps(x.Apps, y.Apps) &&
+		x.RefsCleared == y.RefsCleared && slices.Equal(x.TestSources, y.TestSources) && x.Name == y.Name && sameSites(x.Sites, y.Sites) && sameApps(x.Apps, y.Apps) &&
 		slices.Equal(a.Canaries, b.Canaries) && slices.Equal(a.References, b.References) &&
 		slices.Equal(a.UpdateSources, b.UpdateSources) &&
 		slices.Equal(a.DoT, b.DoT) && sameJSON(a.DoH, b.DoH) &&

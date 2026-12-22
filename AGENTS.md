@@ -110,6 +110,17 @@ It also tests and builds the macOS app on Apple silicon and Intel runners.
 The release workflow publishes both app ZIPs alongside the macOS CLI
 archives, with checksums and first-launch instructions.
 
+## Extended diagnostics
+
+Where its files come from is never in the source or a build: a trusted
+subscription lists up to four `test_sources`, each a label and an `https`
+address (`passage-cli -ladder-url` replaces them with one). Without any, the
+apps have no extended switch. Under each address are `64k.bin`, `256k.bin`,
+`1m.bin`, `2m.bin` and `4m.bin`, each exactly that size. The direct path
+downloads from every source, a route only from the first (`ladderSources` in
+`core/tunnel`). Only labels are shown: an address must not appear in the UI,
+reports, logs or status.
+
 ## Release
 
 1. Bump `versionCode` and `versionName` in `android/app/build.gradle.kts`.
@@ -125,9 +136,6 @@ reads, with the `PASSAGE_UPDATE_KEY` secret of the `release` environment.
 it the app shows no updates. See RELEASING.md. Desktop builds use the same variables. The
 `PASSAGE_UPDATE_SOURCES` variable adds comma-separated sources: directories
 with `update.json`, the APKs and desktop app ZIPs, like `fdroid/repo`.
-The `PASSAGE_LADDER_URL` variable is the https directory of the extended
-diagnostics files (`64k.bin`, `256k.bin`, `1m.bin`, `2m.bin`, `4m.bin`, each
-exactly that size); without it the app says they are not set up.
 Run `python3 scripts/test-mac-update.py` in a macOS desktop session to check
 an app update and restart with isolated settings and temporary keys.
 

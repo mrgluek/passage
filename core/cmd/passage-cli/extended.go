@@ -13,9 +13,21 @@ import (
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
+// extendedAvailable says in one line when -extended has nothing to download;
+// the usual test runs then.
+func extendedAvailable(t *tunnel.Tunnel, words io.Writer) bool {
+	if t.ExtendedAvailable() {
+		return true
+	}
+	fmt.Fprintln(words, "passage-cli: the extended test is not available: no subscription gives test sources")
+	return false
+}
+
 // runExtended is -test -extended: the result goes to out as JSON; progress and
 // the ladder in words go to words. An interrupt stops it with what it has.
 func runExtended(t *tunnel.Tunnel, text statustext.Tr, out, words io.Writer) error {
+	// The cost is said before anything is downloaded.
+	fmt.Fprintln(words, statustext.LadderInfo(text, t.LadderPlan()))
 	run := tunnel.NewExtendedRun()
 	interrupted := make(chan os.Signal, 1)
 	signal.Notify(interrupted, os.Interrupt)

@@ -321,7 +321,7 @@
     <string name="home_test_report">Test network and send report to the developer</string>
     <string name="ext_switch">Extended diagnostics</string>
     <string name="ext_more">What extended diagnostics does</string>
-    <string name="ext_info">After the usual test, downloads files of 64 KB, 256 KB, 1 MB, 2 MB and 4 MB, directly and through each route, to find the size at which a connection stops. Routes over DNS are left out.\nExtra traffic: up to about 8 MB per path, at most 32 MB per run. On a slow network this takes several minutes; you can stop it.</string>
+    <string name="ext_start">Start</string>
     <string name="ext_starting">Starting…</string>
     <string name="ext_stopping">Stopping…</string>
     <string name="ext_proxy_off">The proxy is off, so the network was not tested.</string>

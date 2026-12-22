@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	links "github.com/mrgluek/passage-link/link"
 	"github.com/mrgluek/passage/core/internal/reporttext"
 )
 
@@ -193,8 +194,8 @@ func TestSizeLadder(t *testing.T) {
 			tt := ladderTunnel(t, base, plainDial, nil)
 			d := tt.DiagnoseExtended(context.Background(), nil)
 			rows := ladderRows(d)
-			if d.LadderNote != "" || len(rows) != 1 || rows[0].Target != "ladder direct" {
-				t.Fatalf("note %q, rows %+v", d.LadderNote, rows)
+			if len(rows) != 1 || rows[0].Target != "ladder direct own" || rows[0].Ladder.Source != "own" {
+				t.Fatalf("rows %+v", rows)
 			}
 			l := rows[0].Ladder
 			if l.Passed != c.passed || l.Failed != c.failed || l.Stop != c.stop || l.Way != "direct" {
@@ -252,7 +253,7 @@ func TestSizeLadderPerPath(t *testing.T) {
 	var progress []LadderProgress
 	d := tt.DiagnoseExtended(context.Background(), func(p LadderProgress) { progress = append(progress, p) })
 	rows := ladderRows(d)
-	if len(rows) != 2 || rows[1].Target != "ladder wss" || rows[1].Ladder.Way != "wss" || !slices.Equal(d.Ways, []string{"direct", "wss"}) {
+	if len(rows) != 2 || rows[1].Target != "ladder wss own" || rows[1].Ladder.Way != "wss" || !slices.Equal(d.Ways, []string{"direct", "wss"}) {
 		t.Fatalf("%v %+v", d.Ways, rows)
 	}
 	if l := rows[0].Ladder; l.Passed != 4<<20 || l.Failed != 0 {
@@ -266,7 +267,7 @@ func TestSizeLadderPerPath(t *testing.T) {
 	}
 	// The usual test, then each size on each path still climbing.
 	if len(progress) != 1+3+3+2 || progress[0] != (LadderProgress{}) ||
-		progress[2] != (LadderProgress{Way: "wss", Path: 2, Paths: 2, Size: 64 << 10}) {
+		progress[2] != (LadderProgress{Way: "wss", Source: "own", Path: 2, Paths: 2, Size: 64 << 10}) {
 		t.Fatalf("%+v", progress)
 	}
 }
@@ -474,7 +475,8 @@ func TestSizeLadderBudget(t *testing.T) {
 		t.Fatalf("%d bytes over the budget %d", total, ladderBudget)
 	}
 	for i, passed := range []int{1 << 20, 256 << 10} {
-		if l := rows[i].Ladder; l.Passed != passed || l.Failed != 0 || l.Stop != "budget" {
+		left := ladderSizes[slices.Index(ladderSizes, passed)+1:]
+		if l := rows[i].Ladder; l.Passed != passed || l.Failed != 0 || l.Stop != "budget" || !slices.Equal(l.Left, left) {
 			t.Fatalf("path %d: %+v", i, l)
 		}
 		if !rows[i].Results[i].OK {
@@ -491,8 +493,8 @@ func TestSizeLadderDefaultSizes(t *testing.T) {
 			t.Errorf("file %q for %d", ladderFile(s), s)
 		}
 	}
-	// The apps tell the user "about 8 MB per path, at most 32 MB per run".
-	if !slices.IsSorted(ladderSizes) || sum != 7_667_712 || ladderBudget != 32_000_000 {
+	// Three sources directly and three routes fit in a run.
+	if !slices.IsSorted(ladderSizes) || sum != 7_667_712 || ladderBudget != 48_000_000 || 6*sum > ladderBudget {
 		t.Fatalf("sizes %v (%d), budget %d", ladderSizes, sum, ladderBudget)
 	}
 }
@@ -542,23 +544,6 @@ func TestSizeLadderCancel(t *testing.T) {
 	}
 }
 
-func TestSizeLadderNotConfigured(t *testing.T) {
-	for base, note := range map[string]string{
-		"":                             LadderNotConfigured,
-		"http://example.org/files":     LadderBadURL,
-		"https://u:p@example.org/":     LadderBadURL,
-		"https:///files":               LadderBadURL,
-		"https://example.org/\x00file": LadderBadURL,
-	} {
-		var dials atomic.Int32
-		tt := ladderTunnel(t, base, failDialer(&dials), failDialer(&dials))
-		d := tt.DiagnoseExtended(context.Background(), nil)
-		if d.LadderNote != note || len(ladderRows(d)) != 0 || dials.Load() != 0 {
-			t.Errorf("%q: note %q, %d dials, %+v", base, d.LadderNote, dials.Load(), d.Rows)
-		}
-	}
-}
-
 // The ordinary test is the same with a ladder URL set or not, and the
 // extended one only adds the ladder to it.
 func TestSizeLadderOffByDefault(t *testing.T) {
@@ -587,7 +572,6 @@ func TestSizeLadderOffByDefault(t *testing.T) {
 		if extended && url != "" {
 			d.Rows = slices.DeleteFunc(d.Rows, func(r DiagRow) bool { return r.Kind == "ladder" })
 		}
-		d.LadderNote = ""
 		b, err := json.Marshal(d)
 		if err != nil {
 			t.Fatal(err)
@@ -608,5 +592,143 @@ func TestSizeLadderOffByDefault(t *testing.T) {
 	}
 	if requests.Load() == 0 {
 		t.Fatal("the extended test made no requests")
+	}
+}
+
+// The direct path downloads from every source, a route only from the first,
+// one download at a time, every climb taking a size before any takes the next.
+func TestSizeLadderSources(t *testing.T) {
+	first, firstRequests := ladderSite(t, nil)
+	second, secondRequests := ladderSite(t, nil)
+	var open, early atomic.Int32
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if open.Load() != 0 {
+			early.Add(1)
+		}
+		c, err := plainDial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		open.Add(1)
+		return &openConn{Conn: c, open: &open}, nil
+	}
+	tt := ladderTunnel(t, "", dial, dial)
+	tt.cfg.Subscriptions = []Subscription{{ID: strings.Repeat("01", 16), TestSources: []links.TestSource{{Label: "cdn", URL: first}, {Label: "cf", URL: second}}}}
+	var order []string
+	rows := ladderRows(tt.DiagnoseExtended(context.Background(), func(p LadderProgress) {
+		if p.Size == 64<<10 {
+			order = append(order, p.Way+" "+p.Source)
+		}
+	}))
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.Ladder.Way+" "+r.Ladder.Source)
+		if r.Ladder.Passed != 4<<20 {
+			t.Errorf("%+v", r.Ladder)
+		}
+	}
+	want := []string{"direct cdn", "direct cf", "wss cdn"}
+	if !slices.Equal(got, want) || !slices.Equal(order, want) {
+		t.Fatalf("rows %v, order %v", got, order)
+	}
+	// Two climbs from the first source, one from the second.
+	if n := len(ladderSizes); int(firstRequests.Load()) != 2*n || int(secondRequests.Load()) != n || early.Load() != 0 || open.Load() != 0 {
+		t.Fatalf("%d and %d requests, %d while one was open, %d open", firstRequests.Load(), secondRequests.Load(), early.Load(), open.Load())
+	}
+}
+
+// Large steps have a speed after the first byte, small ones only a time, and a
+// failed step says how much arrived.
+func TestSizeLadderSpeed(t *testing.T) {
+	const wait = 100 * time.Millisecond
+	base, _ := ladderSite(t, func(w http.ResponseWriter, _ *http.Request, size int, _ <-chan struct{}) bool {
+		w.Header().Set("Content-Length", strconv.Itoa(size))
+		w.Write(make([]byte, 64<<10))
+		if size == 64<<10 {
+			return true
+		}
+		w.(http.Flusher).Flush()
+		time.Sleep(wait)
+		if size == 4<<20 {
+			w.Write(make([]byte, 100<<10)) // and cut
+			return true
+		}
+		w.Write(make([]byte, size-64<<10))
+		return true
+	})
+	tt := ladderTunnel(t, base, plainDial, nil)
+	l := ladderRows(tt.DiagnoseExtended(context.Background(), nil))[0].Ladder
+	for _, s := range l.Steps {
+		if (s.KBps > 0) != (s.Size == 2<<20) {
+			t.Errorf("speed of %d: %d", s.Size, s.KBps)
+		}
+	}
+	// About 2 MB in the wait or a little longer.
+	if s := l.Steps[3]; s.KBps > 21_000 || s.KBps < 1_000 {
+		t.Errorf("%d KB/s", s.KBps)
+	}
+	if s := l.Steps[4]; s.OK || s.Error != "cut" || s.Bytes != 164<<10 || s.KBps != 0 {
+		t.Errorf("%+v", s)
+	}
+	if ladderRate(1<<20, time.Second) != 1024 || ladderRate(0, time.Second) != 0 || ladderRate(1, 0) != 0 {
+		t.Error("rate")
+	}
+}
+
+// An exit that does not allow the source's host is not a blocked path: the
+// route says so and tries nothing larger. One that cannot reach it failed.
+func TestSizeLadderRefusedByTheExit(t *testing.T) {
+	base, _ := ladderSite(t, nil)
+	for name, c := range map[string]struct {
+		err         error
+		stop, class string
+		failed      int
+		tries       int32
+	}{
+		"not allowed": {errDestinationRefused, LadderStopDenied, "denied", 0, 1},
+		"wrapped":     {failed(errDestinationRefused, errDestinationRefused), LadderStopDenied, "denied", 0, 1},
+		"unreachable": {errDestinationUnreachable, "", "refused", 64 << 10, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var tries atomic.Int32
+			route := func(context.Context, string, string) (net.Conn, error) {
+				tries.Add(1)
+				return nil, c.err
+			}
+			tt := ladderTunnel(t, base, plainDial, route)
+			rows := ladderRows(tt.DiagnoseExtended(context.Background(), nil))
+			l := rows[1].Ladder
+			if l.Stop != c.stop || l.Failed != c.failed || len(l.Steps) != 1 || l.Steps[0].Error != c.class || tries.Load() != c.tries {
+				t.Fatalf("%d tries, %+v", tries.Load(), l)
+			}
+			if cell := rows[1].Results[1]; c.stop == LadderStopDenied && (!cell.Skip || cell.Error != "not allowed by this exit") {
+				t.Fatalf("%+v", cell)
+			}
+			// The direct path is its own.
+			if rows[0].Ladder.Passed != 4<<20 {
+				t.Fatalf("%+v", rows[0].Ladder)
+			}
+		})
+	}
+}
+
+// Every step is a full request: no condition and no cached copy asked for.
+func TestSizeLadderAsksPastCaches(t *testing.T) {
+	var bad, requests atomic.Int32
+	base, _ := ladderSite(t, func(w http.ResponseWriter, r *http.Request, _ int, _ <-chan struct{}) bool {
+		requests.Add(1)
+		if r.Header.Get("Cache-Control") != "no-cache, no-store" || r.Header.Get("If-None-Match") != "" ||
+			r.Header.Get("If-Modified-Since") != "" || r.Header.Get("Range") != "" || r.URL.RawQuery != "" || !r.Close {
+			bad.Add(1)
+		}
+		w.Header().Set("ETag", `"one"`)
+		return false
+	})
+	tt := ladderTunnel(t, base, plainDial, nil)
+	for range 2 {
+		tt.DiagnoseExtended(context.Background(), nil)
+	}
+	if n := int32(2 * len(ladderSizes)); requests.Load() != n || bad.Load() != 0 {
+		t.Fatalf("%d requests, %d with conditions", requests.Load(), bad.Load())
 	}
 }

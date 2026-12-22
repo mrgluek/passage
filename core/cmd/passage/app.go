@@ -539,19 +539,25 @@ func captionTitle(t tr, key string) string {
 type view struct {
 	SubscriptionsEmpty string `json:"subscriptions_empty"`
 	// SubscriptionHint shows on the home screen until a subscription exists.
-	SubscriptionHint   string            `json:"subscription_hint"`
-	Subscriptions      []subscriptionRow `json:"subscriptions"`
-	SubscriptionNotice string            `json:"subscription_notice"`
-	Update             updateView        `json:"update"`
-	AutostartOffer     bool              `json:"autostart_offer"`
-	Running            bool              `json:"running"`
-	Title              string            `json:"title"`
-	Caption            string            `json:"caption"`
-	Channels           string            `json:"channels"`
-	Limited            bool              `json:"limited"`
-	Head               string            `json:"head"`
-	Line               string            `json:"line"`
-	Full               string            `json:"full"`
+	SubscriptionHint string            `json:"subscription_hint"`
+	Subscriptions    []subscriptionRow `json:"subscriptions"`
+	// Extended: a subscription gives test sources, so the window shows the
+	// extended diagnostics switch, with what the test costs and what to ask
+	// before it.
+	Extended           bool       `json:"extended"`
+	ExtendedInfo       string     `json:"extended_info"`
+	ExtendedConfirm    string     `json:"extended_confirm"`
+	SubscriptionNotice string     `json:"subscription_notice"`
+	Update             updateView `json:"update"`
+	AutostartOffer     bool       `json:"autostart_offer"`
+	Running            bool       `json:"running"`
+	Title              string     `json:"title"`
+	Caption            string     `json:"caption"`
+	Channels           string     `json:"channels"`
+	Limited            bool       `json:"limited"`
+	Head               string     `json:"head"`
+	Line               string     `json:"line"`
+	Full               string     `json:"full"`
 	// LocalTest is the last network test with site names: shown in the
 	// window, never copied or sent (Full is what "copy" takes).
 	LocalTest string `json:"local_test,omitempty"`
@@ -683,6 +689,11 @@ func (a *App) viewLocked() (view, bool) {
 		full += "\n" + a.t.F("app_events") + "\n" + events
 	}
 	v.Subscriptions = a.subscriptionRowsLocked()
+	if plan := a.ladderPlanLocked(); len(plan.Sources) > 0 {
+		v.Extended = true
+		v.ExtendedInfo = statustext.LadderInfo(a.t, plan)
+		v.ExtendedConfirm = statustext.LadderConfirm(a.t, plan, false)
+	}
 	if len(v.Subscriptions) == 0 {
 		v.SubscriptionsEmpty = a.t.F("subscriptions_empty")
 		v.SubscriptionHint = a.t.F("sub_none_hint")
@@ -1084,6 +1095,23 @@ func (a *App) reportWith(run *tunnel.ExtendedRun) (report string, extended []str
 	return string(b), extended
 }
 
+// ladderPlanLocked is what an extended test would download with the routes
+// and subscriptions there are.
+func (a *App) ladderPlanLocked() tunnel.LadderPlan {
+	cfg := a.linkCfg
+	cfg.My = a.settings.My
+	return cfg.LadderPlan()
+}
+
+// extendedAvailable says whether a subscription gives test sources. The
+// switch is only shown then; a request that comes after they went away runs
+// the usual test.
+func (a *App) extendedAvailable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.linkCfg.TestSources()) > 0
+}
+
 // startExtended makes the one extended test there may be at a time.
 func (a *App) startExtended() (*tunnel.ExtendedRun, error) {
 	a.mu.Lock()
@@ -1266,7 +1294,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return true, a.os.open(link)
 	// The argument of report and saveReport is the extended diagnostics switch.
 	case "report":
-		if !flag() {
+		if !flag() || !a.extendedAvailable() {
 			return nil, a.os.copyText(a.report())
 		}
 		run, err := a.startExtended()
@@ -1282,7 +1310,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return out, nil
 	case "saveReport":
 		var run *tunnel.ExtendedRun
-		if flag() {
+		if flag() && a.extendedAvailable() {
 			var err error
 			if run, err = a.startExtended(); err != nil {
 				return nil, err

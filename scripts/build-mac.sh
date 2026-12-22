@@ -40,10 +40,6 @@ if [[ -n "${PASSAGE_UPDATE_SOURCES:-}" ]]; then
   [[ "$PASSAGE_UPDATE_SOURCES" =~ ^[^[:space:]\'\"]+$ ]] || { echo "invalid update sources" >&2; exit 1; }
   link_flags+=" -X github.com/mrgluek/passage/core/update.ExtraSources=$PASSAGE_UPDATE_SOURCES"
 fi
-if [[ -n "${PASSAGE_LADDER_URL:-}" ]]; then
-  [[ "$PASSAGE_LADDER_URL" =~ ^https://[^[:space:]\'\"]+$ ]] || { echo "invalid ladder URL" >&2; exit 1; }
-  link_flags+=" -X github.com/mrgluek/passage/core/tunnel.DefaultLadderURL=$PASSAGE_LADDER_URL"
-fi
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
 cd "$root/core"

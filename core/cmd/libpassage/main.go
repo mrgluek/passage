@@ -342,6 +342,34 @@ func Java_info_gluek_passage_Native_extendedProgress(env *C.JNIEnv, cls C.jclass
 	return result(env, map[string]string{"text": statustext.LadderProgressText(statustext.Table(goString(env, lang)), run.Progress())})
 }
 
+// extendedPlan takes {"config": <the saved config as text>, "my": <own
+// route>, "lang"} and returns {"available", "info", "confirm"}: whether a
+// subscription gives test sources, what the extended test then does and
+// costs, and what to ask before it on a metered network.
+//
+//export Java_info_gluek_passage_Native_extendedPlan
+func Java_info_gluek_passage_Native_extendedPlan(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
+	var in struct {
+		Config string `json:"config"`
+		My     string `json:"my"`
+		Lang   string `json:"lang"`
+	}
+	var cfg tunnel.Config
+	if err := json.Unmarshal([]byte(goString(env, request)), &in); err != nil {
+		return fail(env, err)
+	}
+	if err := json.Unmarshal([]byte(in.Config), &cfg); err != nil {
+		return result(env, map[string]any{"available": false})
+	}
+	cfg.My = in.My
+	plan, text := cfg.LadderPlan(), statustext.Tr(statustext.Table(in.Lang))
+	return result(env, map[string]any{
+		"available": len(plan.Sources) > 0,
+		"info":      statustext.LadderInfo(text, plan),
+		"confirm":   statustext.LadderConfirm(text, plan, true),
+	})
+}
+
 //export Java_info_gluek_passage_Native_stopExtendedTest
 func Java_info_gluek_passage_Native_stopExtendedTest(env *C.JNIEnv, cls C.jclass) {
 	mu.Lock()

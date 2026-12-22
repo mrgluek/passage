@@ -98,6 +98,9 @@ type Bundle struct {
 	// before the built-in public ones; old apps ignore the keys.
 	DoT []string    `json:"dot,omitempty" cbor:"dot,omitempty"`
 	DoH []DoHServer `json:"doh,omitempty" cbor:"doh,omitempty"`
+	// TestSources are where the apps' extended network test downloads its
+	// files from, in order. Old apps ignore the field.
+	TestSources []TestSource `json:"test_sources,omitempty" cbor:"test_sources,omitempty"`
 }
 type Decoded struct {
 	Bundle      Bundle   `json:"bundle"`
@@ -721,7 +724,7 @@ func (b Bundle) validate(maxSites int) ([]string, error) {
 	} else if b.Revision != 0 {
 		return nil, errors.New("revision requires subscription id")
 	}
-	if b.Closed && (b.Sub == nil || b.Mode != "replace" || len(b.Routes) != 0 || len(b.Updates) != 0 || len(b.Sources) != 0 || len(b.Canaries) != 0 || len(b.References) != 0 || len(b.Sites) != 0 || len(b.Apps) != 0 || len(b.DoT) != 0 || len(b.DoH) != 0) {
+	if b.Closed && (b.Sub == nil || b.Mode != "replace" || len(b.Routes) != 0 || len(b.Updates) != 0 || len(b.Sources) != 0 || len(b.Canaries) != 0 || len(b.References) != 0 || len(b.Sites) != 0 || len(b.Apps) != 0 || len(b.DoT) != 0 || len(b.DoH) != 0 || len(b.TestSources) != 0) {
 		return nil, errors.New("invalid closed subscription")
 	}
 	if b.V != 2 || b.Kind != "routes" || b.Mode != "merge" && b.Mode != "replace" || len(b.Name) > 128 || !b.Closed && len(b.Routes) < 1 || len(b.Routes) > limit {
@@ -752,6 +755,9 @@ func (b Bundle) validate(maxSites int) ([]string, error) {
 		return nil, err
 	}
 	if err := ValidateDoH(b.DoH); err != nil {
+		return nil, err
+	}
+	if err := ValidateTestSources(b.TestSources); err != nil {
 		return nil, err
 	}
 	ids := map[string]bool{}

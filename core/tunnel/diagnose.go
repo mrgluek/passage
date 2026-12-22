@@ -30,8 +30,6 @@ type Diagnosis struct {
 	RelayPaths []string `json:"relay_paths,omitempty"`
 	// SitesNotTested counts listed sites beyond diagSiteRows.
 	SitesNotTested int `json:"sites_not_tested,omitempty"`
-	// LadderNote says why DiagnoseExtended ran no size ladder.
-	LadderNote string `json:"ladder_note,omitempty"`
 	// Stopped: DiagnoseExtended was cancelled, the results are incomplete.
 	Stopped bool `json:"stopped,omitempty"`
 }

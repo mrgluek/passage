@@ -201,12 +201,12 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <p class="hint" data-t="h_report_what"></p>
     <button class="textbtn" id="reportInfoBtn" data-t="h_report_link"></button>
     <p class="hint hidden" id="reportInfo" data-t="h_report_not"></p>
-    <div class="ext">
+    <div class="ext hidden" id="extBlock">
       <div class="extRow">
         <label class="check"><input type="checkbox" id="extended"><span data-t="ext_switch"></span></label>
         <button type="button" class="icon" id="extendedMore" aria-expanded="false" aria-controls="extendedInfo"><svg viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg></button>
       </div>
-      <p class="hint hidden" id="extendedInfo" data-t="ext_info"></p>
+      <p class="hint hidden" id="extendedInfo"></p>
     </div>
     <button class="wide" id="report" data-t="h_report_btn"></button>
     <button class="wide" id="saveReport" data-t="h_save_report_btn"></button>
@@ -522,6 +522,7 @@ function render(v) {
     segments($("settingsRoutes"), v);
   }
   renderHome(v);
+  renderExtended(v);
   renderWhatsApp($("whatsappSettings"), v, false);
   renderBrowser(v);
   $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "") + (v.local_other ? "\n" + v.local_other : "");
@@ -1002,6 +1003,15 @@ $("extendedMore").onclick = () => {
   const open = $("extendedInfo").classList.toggle("hidden") === false;
   $("extendedMore").setAttribute("aria-expanded", open);
 };
+// Without test sources there is no switch, and the extended mode is off.
+function renderExtended(v) {
+  setHidden("extBlock", !v.extended);
+  $("extendedInfo").textContent = v.extended_info;
+  if (v.extended) return;
+  $("extended").checked = false;
+  $("extendedInfo").classList.add("hidden");
+  $("extendedMore").setAttribute("aria-expanded", "false");
+}
 // The extended test reports what it is doing, can be stopped, and its
 // progress window stays until it ends.
 let progressTimer = null;
@@ -1042,10 +1052,17 @@ function showResult(lines, note, path) {
   if (path) add(path, () => copy(path, t("ext_copied")));
 }
 let reporting = false;
-function makeReport(method, done) {
+async function makeReport(method, done) {
   if (reporting) return;
   reporting = true;
   const extended = $("extended").checked;
+  // The cost is said before anything is downloaded.
+  if (extended && last && last.running) {
+    if (!await modal(t("ext_switch"), last.extended_confirm, t("ext_start"), t("cancel"))) {
+      reporting = false;
+      return;
+    }
+  }
   if (last && last.running) {
     if (extended) showProgress();
     else modal(t("send_report"), t("testing_network"), t("close"));
@@ -1055,13 +1072,14 @@ function makeReport(method, done) {
     done(r, extended);
   }, e => { endProgress(); fail(e); }).finally(() => { reporting = false; refresh(); });
 }
+// r has no lines when the usual test ran instead.
 $("saveReport").onclick = () => makeReport("saveReport", (r, extended) => {
-  if (extended) showResult(r.lines, t("report_saved"), r.revealed ? "" : r.path);
+  if (extended && r.lines) showResult(r.lines, t("report_saved"), r.revealed ? "" : r.path);
   else if (r.revealed) toast(t("report_saved"));
   else modal(t("report_saved"), r.path, t("close"));
 });
 $("report").onclick = () => makeReport("report", (r, extended) => {
-  if (extended) showResult(r.lines, r.copy_error || t("report_copied"));
+  if (extended && r) showResult(r.lines, r.copy_error || t("report_copied"));
   else toast(t("report_copied"));
 });
 

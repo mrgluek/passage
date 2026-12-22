@@ -2,6 +2,7 @@ package info.gluek.passage
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,5 +23,17 @@ class ExtendedDiagnosticsTest {
     fun ladderWordsComeFromTheCore() {
         assertEquals(listOf("Extended diagnostics, by path:", "Direct: nothing passed"), StatusText.ladderLines(diagnosis))
         assertTrue(StatusText.ladderLines(JSONObject("""{"rows":[]}""")).isEmpty())
+    }
+
+    @Test
+    fun theSwitchNeedsTestSources() {
+        val none = ExtendedTest.parsePlan(JSONObject("""{"available":false,"info":"x"}"""))
+        assertFalse(none.available)
+        assertEquals("", none.info)
+        assertFalse(ExtendedTest.parsePlan(JSONObject("""{"error":"no"}""")).available)
+        val some = ExtendedTest.parsePlan(JSONObject("""{"available":true,"info":"What it costs","confirm":"Metered"}"""))
+        assertTrue(some.available)
+        assertEquals("What it costs", some.info)
+        assertEquals("Metered", some.confirm)
     }
 }
