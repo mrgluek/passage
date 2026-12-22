@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"github.com/mrgluek/passage/core/internal/stale"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -46,6 +48,8 @@ type Settings struct {
 	AutoUpdate        bool
 	NextUpdate        time.Time
 	DismissedUpdate   string
+	// Watch is what the update reminder remembers across restarts.
+	Watch stale.Update
 	// AutostartDismissed hides the home screen offer to start at sign-in.
 	AutostartDismissed bool
 	RoutesNotice       string
@@ -210,6 +214,10 @@ func loadSettings(path string) (Settings, bool, error) {
 			s.NextUpdate, _ = time.Parse(time.RFC3339, v)
 		case "dismissed_update":
 			s.DismissedUpdate = v
+		case "update_watch":
+			if json.Unmarshal([]byte(v), &s.Watch) != nil {
+				s.Watch = stale.Update{}
+			}
 		case "autostart_dismissed":
 			s.AutostartDismissed = v == "true" || v == "1"
 		case "running":
@@ -337,6 +345,9 @@ smart_off=%t
 `, s.Port, s.User, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed, s.SmartOff)
 	if s.StoreLost {
 		text += "store_lost=true\n"
+	}
+	if watch, err := json.Marshal(s.Watch); err == nil {
+		text += "update_watch=" + string(watch) + "\n"
 	}
 	if s.plainPass {
 		text += "pass=" + s.Pass + "\n"

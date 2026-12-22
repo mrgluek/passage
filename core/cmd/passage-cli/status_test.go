@@ -15,7 +15,7 @@ func TestStatusConnectionEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line := string(statusJSON(status))
+	line := string(statusJSON(status, 0))
 	if !strings.Contains(line, `"last_conn":"2026-01-01T00:00:00Z"`) || !strings.Contains(line, `"last_conn_result":{"outcome":"ok","route":"direct"}`) {
 		t.Fatal(line)
 	}
@@ -23,7 +23,7 @@ func TestStatusConnectionEvidence(t *testing.T) {
 
 func TestStatusWithoutConnectionEvidence(t *testing.T) {
 	status := tunnel.Status{Groups: map[string]tunnel.GroupStatus{"relay.example.org": {Route: "direct", State: "unknown", Targets: []string{}}}}
-	line := string(statusJSON(status))
+	line := string(statusJSON(status, 0))
 	want := `{"active":null,"groups":{"relay.example.org":{"route":"direct","state":"unknown","targets":[]}},"route":"","state":"","stats":null}`
 	if line != want {
 		t.Fatalf("got %s, want %s", line, want)

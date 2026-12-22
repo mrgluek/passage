@@ -70,6 +70,7 @@ type viewInfo struct {
 	Version string
 	Listen  string
 	Now     time.Time // zero: no clock in the header
+	Stale   string    // routes not refreshed, empty when that is not so
 }
 
 const (
@@ -92,6 +93,9 @@ func render(s tunnel.Status, t statustext.Tr, in viewInfo, m viewMode) []string 
 		title += " · " + v
 	}
 	rows := []row{{t.F("cli_status"), title}}
+	if in.Stale != "" {
+		rows = append(rows, row{t.F("cli_stale"), in.Stale})
+	}
 	if v := routesText(t, s, in.Now); v != "" {
 		rows = append(rows, row{t.F("cli_routes"), v})
 	}

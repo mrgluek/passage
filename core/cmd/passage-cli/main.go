@@ -261,6 +261,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "passage-cli:", err)
 		os.Exit(1)
 	}
+	noticePath := ""
+	if dirErr == nil {
+		noticePath = filepath.Join(stateDir, noticeFileName)
+	}
+	notice := newRoutesNotice(noticePath, time.Now(), cfg)
 	logger.Info(fmt.Sprintf("Passage %s: SOCKS5 on %s, mode %s, %d resolvers (%d system, %d from the link)",
 		version, t.Addr(), cfg.Mode, len(cfg.Effective()), len(cfg.SystemResolvers), len(cfg.Resolvers)))
 
@@ -323,7 +328,7 @@ func main() {
 		tk := time.NewTicker(fileEvery)
 		defer tk.Stop()
 		fileTick = tk.C
-		statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
+		statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr(), notice.days()))
 	}
 	if logger.file != nil {
 		tk := time.NewTicker(logEvery)
@@ -357,7 +362,7 @@ func main() {
 		}
 		now := time.Now()
 		if view.JSON {
-			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", now.Format("15:04:05"), statusJSON(s), s.Session)
+			fmt.Fprintf(os.Stderr, "%s status %s session=%v\n", now.Format("15:04:05"), statusJSON(s, notice.days()), s.Session)
 			if showPaths {
 				for _, p := range s.Paths {
 					fmt.Fprintln(os.Stderr, pathLine(p))
@@ -365,7 +370,7 @@ func main() {
 			}
 			return
 		}
-		lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, view)
+		lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now, Stale: notice.short(words)}, view)
 		if showPaths {
 			for _, p := range s.Paths {
 				lines = append(lines, cut(pathLine(p), view.Width))
@@ -380,10 +385,10 @@ func main() {
 		logEvents(s)
 		if now := time.Now(); now.Sub(loggedStatus) >= cmp.Or(*every, time.Minute) {
 			loggedStatus = now
-			lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}, viewMode{})
+			lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now, Stale: notice.short(words)}, viewMode{})
 			logger.File(now, "status "+strings.Join(strings.Fields(strings.Join(lines[1:], " | ")), " "))
 			if *verbose {
-				logger.File(now, fmt.Sprintf("status %s session=%v", statusJSON(s), s.Session))
+				logger.File(now, fmt.Sprintf("status %s session=%v", statusJSON(s, notice.days()), s.Session))
 			}
 		}
 	}
@@ -393,8 +398,22 @@ func main() {
 	if termOn && view.Redraw && !*quiet {
 		show()
 	}
+	noticeTick := time.NewTicker(noticeEvery)
+	defer noticeTick.Stop()
+	checkNotice := func() {
+		terminal, file := notice.observe(time.Now(), t.Status(0).Subscriptions)
+		if terminal {
+			out.Line(notice.line(words))
+		}
+		if file {
+			logger.File(time.Now(), notice.logLine())
+		}
+	}
+	checkNotice()
 	for {
 		select {
+		case <-noticeTick.C:
+			checkNotice()
 		case <-sig:
 			t.Close()
 			return
@@ -421,8 +440,9 @@ func main() {
 				printed.reset()
 				logged.reset()
 			}
+			checkNotice()
 		case <-fileTick:
-			statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr()))
+			statusFile.write(statusDocument(t.Status(50), time.Now(), t.Addr(), notice.days()))
 		case <-tick:
 			show()
 		case <-logTick:
@@ -586,7 +606,7 @@ func loadSubscriptions(file tunnel.StateFile) (tunnel.Config, bool, error) {
 	return normalized, true, nil
 }
 
-func statusJSON(s tunnel.Status) []byte {
+func statusJSON(s tunnel.Status, staleDays int) []byte {
 	groups := map[string]any{}
 	for name, g := range s.Groups {
 		row := map[string]any{"route": g.Route, "state": g.State, "targets": g.Targets}
@@ -602,6 +622,9 @@ func statusJSON(s tunnel.Status) []byte {
 	}
 	if len(s.Subscriptions) > 0 {
 		status["subscriptions"] = s.Subscriptions
+	}
+	if staleDays > 0 {
+		status["routes_stale_days"] = staleDays
 	}
 	line, _ := json.Marshal(status)
 	return line

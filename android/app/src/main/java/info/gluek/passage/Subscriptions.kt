@@ -2,6 +2,9 @@ package info.gluek.passage
 
 import android.content.Context
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Subscription display uses only public metadata. */
 object Subscriptions {
@@ -132,6 +135,11 @@ object Subscriptions {
         }
     }
 
+    /** [row] with the newest check results known, see [Stale.merge]. */
+    fun withCheck(row: JSONObject, check: Stale.Check?): JSONObject = if (check == null) row else
+        JSONObject(row.toString()).put("last_ok", check.lastOk).put("last_try", check.lastTry)
+            .put("last_error", check.lastError).put("issued_at", check.issuedAt)
+
     fun detail(context: Context, sub: JSONObject, now: Long = System.currentTimeMillis() / 1000, all: List<JSONObject> = emptyList()): String {
         if (isClosed(sub)) return context.getString(R.string.sub_closed)
         val count = if (sub.has("routes")) sub.optInt("routes") else sub.optJSONArray("route_ids")?.length() ?: 0
@@ -141,17 +149,23 @@ object Subscriptions {
         val last = sub.optLong("last_ok")
         val fresh = freshNetworkFailure(code, last, now)
         val shared = sharedRoutes(sub, all)
-        if (shared > 0) return heading + "\n" + context.resources.getQuantityString(R.plurals.sub_shared, shared, shared)
-        if (error != null && !fresh) return heading + "\n" + context.getString(error)
-        if (last <= 0) return heading
+        val lines = mutableListOf(heading)
+        if (shared > 0) lines += context.resources.getQuantityString(R.plurals.sub_shared, shared, shared)
+        else if (error != null && !fresh) lines += context.getString(error)
+        // The last successful check and the installed file's date always show.
         val minutes = ((now - last).coerceAtLeast(0) / 60)
         val time = when {
+            last <= 0 -> context.getString(R.string.sub_never)
             minutes < 1 -> context.getString(R.string.sub_just_now)
             minutes < 60 -> context.getString(R.string.sub_minutes, minutes)
             minutes < 1440 -> context.getString(R.string.sub_hours, minutes / 60)
             else -> context.resources.getQuantityString(R.plurals.sub_days, (minutes / 1440).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), minutes / 1440)
         }
-        return if (fresh) "$heading\n$time, ${context.getString(R.string.sub_check_failed)}" else "$heading\n$time"
+        lines += if (fresh) "$time, ${context.getString(R.string.sub_check_failed)}" else time
+        val issued = sub.optLong("issued_at")
+        if (issued > 0) lines += context.getString(R.string.sub_issued,
+            SimpleDateFormat(context.getString(R.string.date_pattern), Locale.ROOT).format(Date(issued * 1000)))
+        return lines.joinToString("\n")
     }
 
     fun request(config: String): JSONObject = JSONObject().put("existing", if (config.isEmpty()) JSONObject() else JSONObject(config))

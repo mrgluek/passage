@@ -204,15 +204,52 @@
         <item quantity="other">%1$d маршрута предоставляет другая подписка</item>
     </plurals>
     <string name="sub_check_failed">последняя проверка не удалась</string>
-    <string name="sub_just_now">обновлено только что</string>
-    <string name="sub_minutes">обновлено %1$d мин. назад</string>
-    <string name="sub_hours">обновлено %1$d ч. назад</string>
+    <string name="sub_just_now">последняя успешная проверка только что</string>
+    <string name="sub_minutes">последняя успешная проверка %1$d мин. назад</string>
+    <string name="sub_hours">последняя успешная проверка %1$d ч. назад</string>
     <plurals name="sub_days">
-        <item quantity="one">обновлено %1$d дн. назад</item>
-        <item quantity="few">обновлено %1$d дн. назад</item>
-        <item quantity="many">обновлено %1$d дн. назад</item>
-        <item quantity="other">обновлено %1$d дн. назад</item>
+        <item quantity="one">последняя успешная проверка %1$d дн. назад</item>
+        <item quantity="few">последняя успешная проверка %1$d дн. назад</item>
+        <item quantity="many">последняя успешная проверка %1$d дн. назад</item>
+        <item quantity="other">последняя успешная проверка %1$d дн. назад</item>
     </plurals>
+    <string name="sub_never">успешных проверок ещё не было</string>
+    <string name="sub_issued">установленный список маршрутов от %1$s</string>
+    <string name="date_pattern">dd.MM.yyyy</string>
+    <plurals name="stale_routes">
+        <item quantity="one">Маршруты не обновлялись %1$d день. Проверьте подключение и нажмите «Обновить сейчас». Если не поможет, напишите тому, кто дал вам подписку.</item>
+        <item quantity="few">Маршруты не обновлялись %1$d дня. Проверьте подключение и нажмите «Обновить сейчас». Если не поможет, напишите тому, кто дал вам подписку.</item>
+        <item quantity="many">Маршруты не обновлялись %1$d дней. Проверьте подключение и нажмите «Обновить сейчас». Если не поможет, напишите тому, кто дал вам подписку.</item>
+        <item quantity="other">Маршруты не обновлялись %1$d дня. Проверьте подключение и нажмите «Обновить сейчас». Если не поможет, напишите тому, кто дал вам подписку.</item>
+    </plurals>
+    <string name="stale_routes_named">Маршруты не обновлялись: %1$s. Проверьте подключение и нажмите «Обновить сейчас». Если не поможет, напишите тому, кто дал вам подписку.</string>
+    <plurals name="stale_sub">
+        <item quantity="one">%1$s — %2$d день</item>
+        <item quantity="few">%1$s — %2$d дня</item>
+        <item quantity="many">%1$s — %2$d дней</item>
+        <item quantity="other">%1$s — %2$d дня</item>
+    </plurals>
+    <plurals name="stale_behind">
+        <item quantity="one">Ваша версия Passage отстаёт на %1$d день. Новая версия: %2$s.</item>
+        <item quantity="few">Ваша версия Passage отстаёт на %1$d дня. Новая версия: %2$s.</item>
+        <item quantity="many">Ваша версия Passage отстаёт на %1$d дней. Новая версия: %2$s.</item>
+        <item quantity="other">Ваша версия Passage отстаёт на %1$d дня. Новая версия: %2$s.</item>
+    </plurals>
+    <plurals name="stale_nocheck">
+        <item quantity="one">Passage не может проверить обновления уже %1$d день.</item>
+        <item quantity="few">Passage не может проверить обновления уже %1$d дня.</item>
+        <item quantity="many">Passage не может проверить обновления уже %1$d дней.</item>
+        <item quantity="other">Passage не может проверить обновления уже %1$d дня.</item>
+    </plurals>
+    <plurals name="stale_behind_title">
+        <item quantity="one">Passage отстаёт на %1$d день</item>
+        <item quantity="few">Passage отстаёт на %1$d дня</item>
+        <item quantity="many">Passage отстаёт на %1$d дней</item>
+        <item quantity="other">Passage отстаёт на %1$d дня</item>
+    </plurals>
+    <string name="stale_behind_text">Доступна новая версия %1$s. Нажмите, чтобы обновить.</string>
+    <string name="stale_update">Обновить</string>
+    <string name="stale_later">Напомнить позже</string>
     <string name="sub_refresh">Обновить сейчас</string>
     <string name="sub_refreshing">Обновление…</string>
     <string name="sub_remove">Удалить</string>
