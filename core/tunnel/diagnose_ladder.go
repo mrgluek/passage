@@ -36,7 +36,8 @@ var (
 )
 
 // DefaultLadderURL is where the ladder files are when the config names no
-// other place; empty = not configured.
+// other place. Releases set it at build time from PASSAGE_LADDER_URL; empty =
+// not configured.
 var DefaultLadderURL = ""
 
 const (

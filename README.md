@@ -106,7 +106,8 @@ Differences: Windows builds leave out `-s -w`, and `passage.exe` is built from
 `./cmd/passage` with `-H windowsgui` after `go-winres` adds its icon and
 manifest. When the release sets `PASSAGE_UPDATE_SOURCES`, add
 `-X github.com/mrgluek/passage/core/update.ExtraSources=<value>` after the
-`NextPublicKey` flag.
+`NextPublicKey` flag. `PASSAGE_LADDER_URL` likewise adds
+`-X github.com/mrgluek/passage/core/tunnel.DefaultLadderURL=<value>` after it.
 
 Not repeatable today, or not checked: the APKs
 (Gradle, NDK and signing), the macOS app (cgo, native window), the `passage-iroh`

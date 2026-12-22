@@ -125,6 +125,9 @@ reads, with the `PASSAGE_UPDATE_KEY` secret of the `release` environment.
 it the app shows no updates. See RELEASING.md. Desktop builds use the same variables. The
 `PASSAGE_UPDATE_SOURCES` variable adds comma-separated sources: directories
 with `update.json`, the APKs and desktop app ZIPs, like `fdroid/repo`.
+The `PASSAGE_LADDER_URL` variable is the https directory of the extended
+diagnostics files (`64k.bin`, `256k.bin`, `1m.bin`, `2m.bin`, `4m.bin`, each
+exactly that size); without it the app says they are not set up.
 Run `python3 scripts/test-mac-update.py` in a macOS desktop session to check
 an app update and restart with isolated settings and temporary keys.
 

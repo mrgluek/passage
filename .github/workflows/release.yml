@@ -78,6 +78,7 @@ jobs:
       - name: Build passage-cli
         env:
           PASSAGE_UPDATE_SOURCES: ${{ vars.PASSAGE_UPDATE_SOURCES }}
+          PASSAGE_LADDER_URL: ${{ vars.PASSAGE_LADDER_URL }}
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
           TAG: ${{ github.ref_name }}
         run: scripts/build-cli.sh "${TAG#v}" dist ${{ matrix.targets }}
@@ -86,6 +87,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           PASSAGE_UPDATE_SOURCES: ${{ vars.PASSAGE_UPDATE_SOURCES }}
+          PASSAGE_LADDER_URL: ${{ vars.PASSAGE_LADDER_URL }}
           TAG: ${{ github.ref_name }}
           ARCH: ${{ matrix.arch }}
         run: |
@@ -155,6 +157,7 @@ jobs:
       - name: Build libpassage.so
         env:
           PASSAGE_UPDATE_SOURCES: ${{ vars.PASSAGE_UPDATE_SOURCES }}
+          PASSAGE_LADDER_URL: ${{ vars.PASSAGE_LADDER_URL }}
         run: scripts/build-native.sh
 
       - name: Build signed APK
