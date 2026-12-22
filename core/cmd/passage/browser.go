@@ -176,6 +176,9 @@ func (a *App) setSystemPAC(on bool) error {
 	defer a.mu.Unlock()
 	a.settings.SysPending = false
 	wanted := a.browserWantedLocked()
+	if !on {
+		a.pacLost, a.pacError = false, ""
+	}
 	switch {
 	case on && err != nil:
 		a.sysNotice, a.sysError = noticeKey(err), noticeArg(err)
@@ -185,6 +188,9 @@ func (a *App) setSystemPAC(on bool) error {
 		a.saveSettings()
 		return nil
 	case on:
+		if !b.Active || b.Ours != url {
+			a.pacLost, a.pacError = false, "" // freshly written
+		}
 		a.settings.SystemPAC, a.settings.SysBackup = true, nb
 		a.event("system proxy: auto-config set")
 	case err != nil:

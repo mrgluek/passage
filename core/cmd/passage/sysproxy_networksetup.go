@@ -84,6 +84,55 @@ func parseManualProxy(out string) (bool, string) {
 	return f["Enabled"] == "Yes", server
 }
 
+// parseEffectivePAC reads `scutil --proxy`: the auto-config address in use,
+// or "". Only the top level counts: __SCOPED__ repeats keys per interface.
+func parseEffectivePAC(out string) string {
+	var url string
+	var on bool
+	for _, line := range strings.Split(out, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "  ")
+		if !ok || strings.HasPrefix(rest, " ") {
+			continue
+		}
+		switch k, v, _ := strings.Cut(rest, " : "); k {
+		case "ProxyAutoConfigEnable":
+			on = v == "1"
+		case "ProxyAutoConfigURLString":
+			url = v
+		}
+	}
+	if !on {
+		return ""
+	}
+	return url
+}
+
+// macHasPAC says whether url is still set. One scutil call answers while the
+// settings in effect have it. Only otherwise the services Passage set are
+// read, one networksetup call each: a VPN may have become the primary service
+// without anything having been changed.
+func macHasPAC(url string, services []string, effective func() (string, error), networksetup func(...string) (string, error)) (bool, error) {
+	out, err := effective()
+	if err != nil {
+		return false, err
+	}
+	if parseEffectivePAC(out) == url {
+		return true, nil
+	}
+	var unread error
+	for _, name := range services {
+		out, err := networksetup("-getautoproxyurl", name)
+		if err != nil {
+			unread = err
+			continue
+		}
+		if u, on := parseAutoProxy(out); !on || u != url {
+			return false, nil
+		}
+	}
+	return unread == nil, unread
+}
+
 // managedProxy names the setting in a property list (XML) that manages
 // proxies, or "": a ProxyType other than None (network payloads write None
 // when they leave proxies alone), or the global proxy payload.

@@ -44,6 +44,20 @@ func (registryProxy) Read() (proxyState, error) {
 	return st, nil
 }
 
+// HasPAC reads one registry value.
+func (registryProxy) HasPAC(url string, _ []string) (bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue("AutoConfigURL")
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	return v == url, err
+}
+
 // policyPresent returns the name of the first policy value that manages the
 // proxy, or "". The decision is policyBlocks; this only reads the values.
 func policyPresent() string {

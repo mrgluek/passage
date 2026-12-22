@@ -76,6 +76,20 @@ func (networksetupProxy) ReadServices(names []string) ([]proxyService, []string,
 	return found, missing, errors.Join(errs...)
 }
 
+func (networksetupProxy) HasPAC(url string, services []string) (bool, error) {
+	return macHasPAC(url, services, scutilProxy, networksetup)
+}
+
+// scutilProxy prints the proxy settings in effect.
+func scutilProxy() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), macCallTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/sbin/scutil", "--proxy")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	return string(out), err
+}
+
 // readServices reads services in parallel; a service that fails is left out.
 func readServices(names []string) ([]proxyService, []error) {
 	services := make([]proxyService, len(names))

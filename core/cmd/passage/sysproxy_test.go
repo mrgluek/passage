@@ -26,9 +26,25 @@ type fakeProxy struct {
 	readErr error
 	setErr  error
 	failOn  string // a service whose writes fail
+	reads   int    // full reads
+	checks  int    // HasPAC calls
+}
+
+func (f *fakeProxy) HasPAC(url string, names []string) (bool, error) {
+	f.checks++
+	if f.readErr != nil {
+		return false, f.readErr
+	}
+	for _, s := range f.st.Services {
+		if slices.Contains(names, s.Name) && !s.ours(url) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (f *fakeProxy) Read() (proxyState, error) {
+	f.reads++
 	st := f.st
 	st.Services = slices.Clone(f.st.Services)
 	return st, f.readErr

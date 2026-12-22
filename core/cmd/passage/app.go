@@ -95,6 +95,8 @@ type App struct {
 	sysProxy               systemProxy // nil: no system switch on this platform
 	sysNotice, sysError    string
 	sysMu                  sync.Mutex // held while the system proxy settings change
+	pacLost                bool       // another program replaced or removed our address
+	pacError               string     // why the notice's restore failed
 	portFree               func(int) bool
 	wslFn                  func() bool // WSL detector; read once
 	wslOnce                sync.Once
@@ -338,7 +340,10 @@ func (a *App) networkChangedLocked(now time.Time) bool {
 		a.tun.NetworkChanged()
 		return true
 	}
-	go a.extendSystemPAC("network change")
+	go func() {
+		a.extendSystemPAC("network change")
+		a.checkSystemPAC()
+	}()
 	a.startLocked("restart on network change")
 	return true
 }
@@ -397,6 +402,8 @@ func (a *App) run(ctx context.Context) {
 	a.changed()
 	tk := time.NewTicker(tickEvery)
 	defer tk.Stop()
+	pac := time.NewTicker(pacCheckEvery)
+	defer pac.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -416,6 +423,8 @@ func (a *App) run(ctx context.Context) {
 			a.tick()
 			a.updateTick(time.Now())
 			go a.changed()
+		case <-pac.C:
+			go a.checkSystemPAC()
 		}
 	}
 }
@@ -566,6 +575,7 @@ type view struct {
 	SubscriptionNotice string           `json:"subscription_notice"`
 	StaleRoutes        *staleRoutesView `json:"stale_routes"`
 	StaleUpdate        *staleUpdateView `json:"stale_update"`
+	PACNotice          *pacNoticeView   `json:"pac_notice"`
 	Update             updateView       `json:"update"`
 	AutostartOffer     bool             `json:"autostart_offer"`
 	Running            bool             `json:"running"`
@@ -662,6 +672,7 @@ func (a *App) viewLocked() (view, bool) {
 	default:
 		v.Head = a.t.F("proxy_stopped")
 	}
+	v.PACNotice = a.pacNoticeLocked()
 	v.Title = a.t.F(a.trayTitleKey())
 	v.Caption = captionTitle(a.t, a.trayTitleKey())
 	v.StartHint = startHint(a.t, v.Running, len(v.Routes))
@@ -1278,6 +1289,8 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		a.confirmBrowser(flag())
 	case "setSystemPAC":
 		return nil, a.setSystemPAC(flag())
+	case "restorePAC":
+		return nil, a.restorePAC()
 	case "setAuth":
 		a.setAuth(flag())
 	case "newAccess":
