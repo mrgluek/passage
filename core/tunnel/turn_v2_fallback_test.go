@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -511,5 +513,208 @@ func TestTransportChoice(t *testing.T) {
 	c.died(rungUDP, faultOpenTimeout, now)
 	if list := c.order([]string{udp, tls}, 1, now); len(list) != 2 || list[0].uri != tls {
 		t.Fatalf("%+v", list)
+	}
+}
+
+// blockedUDP gives the route one udp address where nothing gets through,
+// "silent" or "refused", while tcp on the same port works.
+func blockedUDP(t *testing.T, env *fallbackEnv, mode string) {
+	t.Helper()
+	hole, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(hole.LocalAddr().String())
+	if mode == "refused" {
+		hole.Close()
+	} else {
+		t.Cleanup(func() { hole.Close() })
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:"+port)
+	if err != nil {
+		t.Skip("the port is taken for tcp: ", err)
+	}
+	env.conns = serveStreamTURN(t, env.stream, ln)
+	user, pass := turnSecretCredentials(turnTestSecret, time.Now().Add(2*time.Hour))
+	env.fetches.result = func(int64) (Credentials, error) {
+		return Credentials{Relays: []string{"turn:turn.example.com:" + port}, Username: user, Credential: pass}, nil
+	}
+}
+
+func dialFallback(env *fallbackEnv, wait time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	return env.client.DialContext(ctx, "tcp", "mail.example.org:443")
+}
+
+// A sole udp address that does not open is tried twice at once, and the same
+// dial goes on to tcp: no wait for the relay cooldown or a second dial.
+func TestTURNSoleBlockedUDPSwitchesWithinOneDial(t *testing.T) {
+	for mode, limit := range map[string]time.Duration{"silent": 17 * time.Second, "refused": 4 * time.Second} {
+		t.Run(mode, func(t *testing.T) {
+			env := fallbackFixture(t, "", false)
+			blockedUDP(t, env, mode)
+			start := time.Now()
+			conn, err := dialFallback(env, 30*time.Second)
+			took := time.Since(start)
+			if err != nil {
+				t.Fatalf("%v after %v: %+v", err, took, env.provider())
+			}
+			defer conn.Close()
+			t.Logf("carried after %v", took.Round(100*time.Millisecond))
+			s := env.client.turnV2.snapshot("r", time.Now())
+			if p := s.Providers[0]; took > limit || p.Preferred != "tcp" || p.Switches != 1 || s.Transports["udp"].DiedEarly != 2 {
+				t.Fatalf("after %v: %+v %+v", took, p, s.Transports)
+			}
+			if n := env.fetches.calls.Load(); n != 1 {
+				t.Fatalf("%d fetches", n)
+			}
+		})
+	}
+}
+
+// A caller that has no time for the second attempt makes it in its next dial,
+// which the relay cooldown does not delay.
+func TestTURNSoleBlockedUDPWithShortDials(t *testing.T) {
+	env := fallbackFixture(t, "", false)
+	blockedUDP(t, env, "silent")
+	start := time.Now()
+	if conn, err := dialFallback(env, 8*time.Second); err == nil {
+		conn.Close()
+		t.Fatal("a dial with no time for a second attempt succeeded")
+	}
+	time.Sleep(turnV2RetryEvery + 500*time.Millisecond) // the provider's own hold
+	conn, err := dialFallback(env, 8*time.Second)
+	if err != nil {
+		t.Fatalf("second dial: %v %+v", err, env.provider())
+	}
+	defer conn.Close()
+	t.Logf("carried after %v, two dials of 8 s", time.Since(start).Round(100*time.Millisecond))
+	if p := env.provider(); p.Preferred != "tcp" || p.Switches != 1 {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestTURNPinnedSoleAddressIsNotRetried(t *testing.T) {
+	env := fallbackFixture(t, "", false)
+	blockedUDP(t, env, "refused")
+	env.client.turnV2.entries[0].choice = newTransportChoice(links.ProviderEntry{Cfg: map[string]string{"relay_transport": "udp"}})
+	if conn, err := dialFallback(env, 10*time.Second); err == nil {
+		conn.Close()
+		t.Fatal("dial over a refused address")
+	}
+	s := env.client.turnV2.snapshot("r", time.Now())
+	if s.Transports["udp"].DiedEarly != 1 || s.Providers[0].Switches != 0 || env.conns.Load() != 0 {
+		t.Fatalf("%+v %+v", s.Providers[0], s.Transports)
+	}
+}
+
+// While names do not resolve there is no network: nothing is held against a
+// transport, and udp is used again when it returns.
+func TestTURNNetworkOutageIsNoEvidence(t *testing.T) {
+	env := fallbackFixture(t, "tcp", false)
+	e := env.client.turnV2.entries[0]
+	address := e.dialIP
+	e.dialIP = "outage.invalid"
+	ready := func() {
+		e.mu.Lock()
+		clear(e.cooldown)
+		e.fails, e.holdOff = 0, time.Time{}
+		e.mu.Unlock()
+	}
+	for range 3 * fallbackDeaths {
+		ready()
+		if conn, err := dialFallback(env, 10*time.Second); err == nil {
+			conn.Close()
+			t.Fatal("dial without a network")
+		}
+	}
+	if p := env.provider(); p.Switches != 0 || p.Preferred != "" || p.GuessesRefused != 0 {
+		t.Fatalf("%+v", p)
+	}
+	e.dialIP = address
+	ready()
+	env.carries(t)
+	if p := env.provider(); p.Switches != 0 || env.conns.Load() != 0 {
+		t.Fatalf("%+v, %d stream connections", p, env.conns.Load())
+	}
+}
+
+func TestNoNetworkErrors(t *testing.T) {
+	dial := func(errno syscall.Errno) error {
+		return &net.OpError{Op: "dial", Net: "udp", Err: os.NewSyscallError("connect", errno)}
+	}
+	for _, err := range []error{dial(syscall.ENETUNREACH), dial(syscall.ENETDOWN), dial(syscall.EADDRNOTAVAIL),
+		&net.OpError{Op: "dial", Net: "udp", Err: &net.DNSError{Err: "no such host", Name: "turn.example.com"}}} {
+		if !noNetwork(err) {
+			t.Errorf("%v counts against a transport", err)
+		}
+	}
+	// A block in the way of one transport does count.
+	for _, err := range []error{dial(syscall.EHOSTUNREACH), dial(syscall.ECONNREFUSED), errTURNTimeout, io.EOF} {
+		if noNetwork(err) {
+			t.Errorf("%v taken for no network", err)
+		}
+	}
+}
+
+func TestTransportChoiceSparseAndSilent(t *testing.T) {
+	const udp, tcp = "turn:192.0.2.1:3478", "turn:192.0.2.1:3478?transport=tcp"
+	both := []string{udp, tcp}
+	now := time.Now()
+	lead := func(c *transportChoice, at time.Time) string { return c.order(both, 1, at)[0].uri }
+
+	// Attempts minutes apart, as when another route usually wins.
+	for _, apart := range []time.Duration{2 * time.Minute, 5 * time.Minute, fallbackWindow} {
+		c := &transportChoice{}
+		c.order(both, 1, now)
+		c.died(rungUDP, faultNoData, now)
+		c.died(rungUDP, faultNoData, now.Add(apart))
+		if got := lead(c, now.Add(apart)); got != tcp {
+			t.Fatalf("%v apart: %s", apart, got)
+		}
+	}
+	c := &transportChoice{}
+	c.order(both, 1, now)
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now.Add(fallbackWindow+time.Second))
+	if got := lead(c, now.Add(fallbackWindow+time.Second)); got != udp {
+		t.Fatalf("too far apart: %s", got)
+	}
+
+	// Addresses that did not open may mean the network was down: a step that
+	// has carried nothing is preferred for a short while only.
+	c = &transportChoice{}
+	c.order(both, 1, now)
+	c.died(rungUDP, faultOpenTimeout, now)
+	c.died(rungUDP, faultOpenTimeout, now)
+	if got := lead(c, now.Add(fallbackUnproven-time.Second)); got != tcp {
+		t.Fatalf("at once: %s", got)
+	}
+	later := now.Add(fallbackUnproven)
+	if got := lead(c, later); got != udp {
+		t.Fatalf("unproven for %v: %s", fallbackUnproven, got)
+	}
+	c.died(rungUDP, faultOpenTimeout, later) // still blocked: one is enough
+	if got := lead(c, later); got != tcp {
+		t.Fatalf("still blocked: %s", got)
+	}
+	c.answered(rungTCP, later)
+	if got := lead(c, later.Add(time.Hour)); got != tcp {
+		t.Fatalf("proven: %s", got)
+	}
+
+	// A guess that met silence is not remembered as refused.
+	c = &transportChoice{}
+	only := []string{udp}
+	c.order(only, 1, now)
+	c.died(rungUDP, faultOpenTimeout, now)
+	c.died(rungUDP, faultOpenTimeout, now)
+	c.order(only, 1, now)
+	c.guessFailed(rungTCP, faultOpenTimeout, now)
+	var st TURNProviderStats
+	c.report(&st)
+	if st.GuessesRefused != 0 || st.Switches != 2 {
+		t.Fatalf("%+v", st)
 	}
 }

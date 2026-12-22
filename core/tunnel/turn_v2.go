@@ -346,15 +346,24 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	for i := range rotated {
 		rotated[i] = creds.Relays[(start+i)%len(creds.Relays)]
 	}
-	order := e.choice.order(rotated, gen, time.Now())
-	e.mu.Lock()
-	order = slices.DeleteFunc(order, func(a relayAddr) bool { return !time.Now().After(e.cooldown[a.uri]) })
-	e.mu.Unlock()
+	tried := map[string]bool{}
+	next := func() []relayAddr {
+		order := e.choice.order(rotated, gen, time.Now())
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return slices.DeleteFunc(order, func(a relayAddr) bool { return tried[a.uri] || !time.Now().After(e.cooldown[a.uri]) })
+	}
+	order := next()
 	if len(order) == 0 {
 		return nil, relayAddr{}, errRelayUnreachable
 	}
 	var last error
-	for _, a := range order {
+	retried := false
+	for len(order) > 0 {
+		a := order[0]
+		order = order[1:]
+		tried[a.uri] = true
+		lead := e.choice.lead()
 		relay, transport := a.uri, rungTransport[a.rung]
 		started := time.Now()
 		octx, cancel := ctx, context.CancelFunc(func() {})
@@ -372,11 +381,13 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 		}
 		v.diag.noteOpenFailed(transport, fault)
 		switch {
+		case noNetwork(err):
 		case a.guessed:
 			e.choice.guessFailed(a.rung, fault, time.Now())
 		default:
 			e.choice.died(a.rung, fault, time.Now())
 		}
+		took := time.Since(started)
 		err = relayError(err)
 		// An address this client chose to try must not make the provider
 		// hand out new credentials.
@@ -386,10 +397,24 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 		if errors.Is(err, errTURNAuth) || ctx.Err() != nil {
 			return nil, relayAddr{}, err
 		}
+		last = err
+		// The only address of the preferred step is tried once more at once,
+		// if there is time for it, rather than after its cooldown; without
+		// time it stays free for the next dial.
+		if !a.guessed && !slices.ContainsFunc(order, func(o relayAddr) bool { return o.rung == a.rung }) && e.choice.wantsMore(a.rung, time.Now()) {
+			if dl, ok := ctx.Deadline(); !retried && (!ok || time.Until(dl) > took) {
+				retried = true
+				order = append([]relayAddr{a}, order...)
+			}
+			continue
+		}
 		e.mu.Lock()
 		e.cooldown[relay] = time.Now().Add(relayCooldown)
 		e.mu.Unlock()
-		last = err
+		// The failure moved the choice: go on with the new step in this dial.
+		if e.choice.lead() != lead {
+			order = next()
+		}
 	}
 	return nil, relayAddr{}, last
 }

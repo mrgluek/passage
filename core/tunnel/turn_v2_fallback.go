@@ -18,8 +18,14 @@ import (
 // used: it asks the provider for nothing and opens no allocation of its own.
 
 const (
-	fallbackDeaths     = 2           // paths in a row without data
-	fallbackWindow     = time.Minute // the deaths must be this close
+	fallbackDeaths = 2 // paths in a row without data
+	// fallbackWindow is how far apart those may be: a route that is tried
+	// rarely gives evidence rarely.
+	fallbackWindow = 30 * time.Minute
+	// fallbackUnproven is how long a step taken because addresses did not open
+	// stays preferred before it has carried data: the network may have been
+	// down.
+	fallbackUnproven   = time.Minute
 	fallbackKeep       = 6 * time.Hour
 	fallbackBackoffMin = time.Minute // after a full round without data
 	fallbackBackoffMax = 30 * time.Minute
@@ -120,6 +126,24 @@ func (c *transportChoice) effectiveLocked() rung {
 	return rungUDP
 }
 
+// lead is the step new allocations start with.
+func (c *transportChoice) lead() rung {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.effectiveLocked()
+}
+
+// wantsMore reports that step r has failed once and one more failure would
+// decide: its only address is then not put aside for a while.
+func (c *transportChoice) wantsMore(r rung, now time.Time) bool {
+	if c.pinned {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return r == c.effectiveLocked() && c.fails > 0 && !now.Before(c.holdUntil) && !c.healthyLocked(r, now)
+}
+
 // order sorts the relays of the credentials (generation gen) for one
 // allocation: the preferred step first, the others after it by transport.
 // Within a transport the given order stays.
@@ -140,6 +164,11 @@ func (c *transportChoice) order(relays []string, gen int, now time.Time) []relay
 	}
 	if c.cur != rungUDP && now.Sub(c.since) >= fallbackKeep {
 		c.resetLocked() // udp again: the others are slower
+	}
+	if c.cur != rungUDP && !c.proven && (c.reason == faultOpenTimeout || c.reason == faultNetwork) && now.Sub(c.since) >= fallbackUnproven {
+		// udp first again, and one more failure moves on as before.
+		c.cur, c.tried = rungUDP, [numRungs]bool{}
+		c.fails, c.firstFail = fallbackDeaths-1, now
 	}
 	// The host guesses go to is that of the first udp relay.
 	var host, port string
@@ -267,10 +296,13 @@ func (c *transportChoice) guessFailed(r rung, f pathFault, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	moved := c.effectiveLocked() == r
-	if c.refusedGen != c.gen {
-		c.refused, c.refusedGen = [numRungs]bool{}, c.gen
+	// Silence may be the network's: only an answer, even "no", is remembered.
+	if f != faultOpenTimeout {
+		if c.refusedGen != c.gen {
+			c.refused, c.refusedGen = [numRungs]bool{}, c.gen
+		}
+		c.refused[r] = true
 	}
-	c.refused[r] = true
 	if moved {
 		c.stepLocked(r, f, now)
 	}
