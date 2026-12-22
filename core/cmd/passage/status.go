@@ -149,6 +149,9 @@ func diagnosisLocal(t tr, d tunnel.Diagnosis) string { return diagnosisTable(t, 
 func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 	rows := [][]string{append([]string{t.F("test_target")}, d.Ways...)}
 	for _, r := range d.Rows {
+		if r.Ladder != nil {
+			continue // in plain words below the table
+		}
 		target := r.Target
 		if r.Site > 0 {
 			target = t.F("test_site", r.Site, r.Via)
@@ -194,6 +197,9 @@ func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 	if d.SitesNotTested > 0 {
 		b.WriteString(t.F("test_sites_not_tested", d.SitesNotTested) + "\n")
 	}
+	if lines := statustext.LadderLines(t, d); lines != nil {
+		b.WriteString("\n" + strings.Join(lines, "\n") + "\n")
+	}
 	return b.String()
 }
 
@@ -201,6 +207,9 @@ func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 func diagnosisSummary(d tunnel.Diagnosis) string {
 	ok, failed := 0, 0
 	for _, r := range d.Rows {
+		if r.Ladder != nil {
+			continue
+		}
 		for _, x := range r.Results {
 			switch {
 			case x.Skip:

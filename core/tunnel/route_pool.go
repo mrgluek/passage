@@ -845,6 +845,7 @@ func (p *routePool) irohPathLines() []string {
 
 // tunnelWay is one tunnel route as a column of the network test.
 type tunnelWay struct {
+	kind   string // route type
 	exit   string
 	name   string
 	dial   dialFunc
@@ -864,7 +865,7 @@ func (p *routePool) ways() []tunnelWay {
 		if count[name] > 1 {
 			name = p.ids[i]
 		}
-		out[i] = tunnelWay{name: name, dial: c.DialContext, ipv6: p.ipv6[i]}
+		out[i] = tunnelWay{name: name, kind: p.kinds[i], dial: c.DialContext, ipv6: p.ipv6[i]}
 		if ic, ok := c.(*irohClient); ok {
 			out[i].dial = ic.testDial
 		}

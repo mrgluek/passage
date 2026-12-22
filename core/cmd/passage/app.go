@@ -74,7 +74,8 @@ type App struct {
 	settings               Settings
 	tun                    *tunnel.Tunnel
 	lastErr                string
-	lastTest               tunnel.Diagnosis // the last network test, for the details
+	lastTest               tunnel.Diagnosis    // the last network test, for the details
+	extRun                 *tunnel.ExtendedRun // the extended test in progress
 	browserPort            *tunnel.BrowserPort
 	linkStamp              fileStamp
 	linkCfg                tunnel.Config
@@ -554,21 +555,27 @@ func captionTitle(t tr, key string) string {
 type view struct {
 	SubscriptionsEmpty string `json:"subscriptions_empty"`
 	// SubscriptionHint shows on the home screen until a subscription exists.
-	SubscriptionHint   string            `json:"subscription_hint"`
-	Subscriptions      []subscriptionRow `json:"subscriptions"`
-	SubscriptionNotice string            `json:"subscription_notice"`
-	StaleRoutes        *staleRoutesView  `json:"stale_routes"`
-	StaleUpdate        *staleUpdateView  `json:"stale_update"`
-	Update             updateView        `json:"update"`
-	AutostartOffer     bool              `json:"autostart_offer"`
-	Running            bool              `json:"running"`
-	Title              string            `json:"title"`
-	Caption            string            `json:"caption"`
-	Channels           string            `json:"channels"`
-	Limited            bool              `json:"limited"`
-	Head               string            `json:"head"`
-	Line               string            `json:"line"`
-	Full               string            `json:"full"`
+	SubscriptionHint string            `json:"subscription_hint"`
+	Subscriptions    []subscriptionRow `json:"subscriptions"`
+	// Extended: a subscription gives test sources, so the window shows the
+	// extended diagnostics switch, with what the test costs and what to ask
+	// before it.
+	Extended           bool             `json:"extended"`
+	ExtendedInfo       string           `json:"extended_info"`
+	ExtendedConfirm    string           `json:"extended_confirm"`
+	SubscriptionNotice string           `json:"subscription_notice"`
+	StaleRoutes        *staleRoutesView `json:"stale_routes"`
+	StaleUpdate        *staleUpdateView `json:"stale_update"`
+	Update             updateView       `json:"update"`
+	AutostartOffer     bool             `json:"autostart_offer"`
+	Running            bool             `json:"running"`
+	Title              string           `json:"title"`
+	Caption            string           `json:"caption"`
+	Channels           string           `json:"channels"`
+	Limited            bool             `json:"limited"`
+	Head               string           `json:"head"`
+	Line               string           `json:"line"`
+	Full               string           `json:"full"`
 	// LocalTest is the last network test with site names: shown in the
 	// window, never copied or sent (Full is what "copy" takes).
 	LocalTest string `json:"local_test,omitempty"`
@@ -700,6 +707,11 @@ func (a *App) viewLocked() (view, bool) {
 		full += "\n" + a.t.F("app_events") + "\n" + events
 	}
 	v.Subscriptions = a.subscriptionRowsLocked()
+	if plan := a.ladderPlanLocked(); len(plan.Sources) > 0 {
+		v.Extended = true
+		v.ExtendedInfo = statustext.LadderInfo(a.t, plan)
+		v.ExtendedConfirm = statustext.LadderConfirm(a.t, plan, false)
+	}
 	if len(v.Subscriptions) == 0 {
 		v.SubscriptionsEmpty = a.t.F("subscriptions_empty")
 		v.SubscriptionHint = a.t.F("sub_none_hint")
@@ -1021,17 +1033,33 @@ func (a *App) aboutRows() []about.Row {
 // report is the status for a bug report, with a network test when the
 // proxy runs. It leaves out the tunnel zone, like everything the link carries.
 func (a *App) report() string {
+	text, _ := a.reportWith(nil)
+	return text
+}
+
+// reportWith is report with run, when set, as its network test. extended is
+// what that test found, in the window's language.
+func (a *App) reportWith(run *tunnel.ExtendedRun) (report string, extended []string) {
 	a.mu.Lock()
 	t := a.tun
 	text := a.t
 	irohPath := a.iroh
 	a.mu.Unlock()
 	var test []string
+	if t == nil && run != nil {
+		extended = []string{text.F("ext_proxy_off")}
+	}
 	if t != nil {
-		// Listed sites are checked way by way: about (2 + strategies) * 6 s.
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		d := t.Diagnose(ctx)
-		cancel()
+		var d tunnel.Diagnosis
+		if run != nil {
+			d = run.Run(t)
+			extended = statustext.LadderLines(text, d)
+		} else {
+			// Listed sites are checked way by way: about (2 + strategies) * 6 s.
+			ctx, cancel := context.WithTimeout(context.Background(), tunnel.DiagnoseTimeout)
+			d = t.Diagnose(ctx)
+			cancel()
+		}
 		a.mu.Lock()
 		a.event("network test: %s", diagnosisSummary(d))
 		a.mu.Unlock()
@@ -1086,7 +1114,59 @@ func (a *App) report() string {
 	}
 	maskReportAddresses(r, reportPrefixes())
 	b, _ := json.MarshalIndent(r, "", "  ")
-	return string(b)
+	return string(b), extended
+}
+
+// ladderPlanLocked is what an extended test would download with the routes
+// and subscriptions there are.
+func (a *App) ladderPlanLocked() tunnel.LadderPlan {
+	cfg := a.linkCfg
+	cfg.My = a.settings.My
+	return cfg.LadderPlan()
+}
+
+// extendedAvailable says whether a subscription gives test sources. The
+// switch is only shown then; a request that comes after they went away runs
+// the usual test.
+func (a *App) extendedAvailable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.ladderPlanLocked().Sources) > 0
+}
+
+// startExtended makes the one extended test there may be at a time.
+func (a *App) startExtended() (*tunnel.ExtendedRun, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.extRun != nil {
+		return nil, errors.New(a.t.F("ext_busy"))
+	}
+	a.extRun = tunnel.NewExtendedRun()
+	return a.extRun, nil
+}
+
+func (a *App) endExtended() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.extRun = nil
+}
+
+// testProgress is what the running extended test is doing, "" when none runs.
+func (a *App) testProgress() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.extRun == nil {
+		return ""
+	}
+	return statustext.LadderProgressText(a.t, a.extRun.Progress())
+}
+
+func (a *App) stopTest() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.extRun != nil {
+		a.extRun.Stop()
+	}
 }
 
 // call is the window's API: one method name and its JSON argument.
@@ -1238,15 +1318,40 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		link := a.settings.proxyLink("tg://socks")
 		a.mu.Unlock()
 		return true, a.os.open(link)
+	// The argument of report and saveReport is the extended diagnostics switch.
 	case "report":
-		text := a.report()
-		return nil, a.os.copyText(text)
-	case "saveReport":
-		path, revealed, err := a.saveReport()
+		if !flag() || !a.extendedAvailable() {
+			return nil, a.os.copyText(a.report())
+		}
+		run, err := a.startExtended()
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"path": path, "revealed": revealed}, nil
+		defer a.endExtended()
+		text, lines := a.reportWith(run)
+		out := map[string]any{"lines": lines}
+		if err := a.os.copyText(text); err != nil {
+			out["copy_error"] = err.Error() // the result is still worth showing
+		}
+		return out, nil
+	case "saveReport":
+		var run *tunnel.ExtendedRun
+		if flag() && a.extendedAvailable() {
+			var err error
+			if run, err = a.startExtended(); err != nil {
+				return nil, err
+			}
+			defer a.endExtended()
+		}
+		path, revealed, lines, err := a.saveReportWith(run)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"path": path, "revealed": revealed, "lines": lines}, nil
+	case "testProgress":
+		return map[string]any{"text": a.testProgress()}, nil
+	case "stopTest":
+		a.stopTest()
 	case "licenses":
 		return licenses, nil
 	default:

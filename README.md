@@ -283,6 +283,10 @@ are added to the saved subscriptions, and one run imports all the ones given.
 Then set
 the SOCKS5 proxy `127.0.0.1:18000` in the other app. `passage-cli -h` lists
 the options. Keep `passage-iroh` next to `passage-cli`: some links need it.
+`-test` runs the network test once and prints it as JSON; `-extended` adds
+extended diagnostics when a subscription gives test sources: files of growing
+size are downloaded directly from every source and through each route from the
+first (about 8 MB for each, at most 48 MB per run).
 `passage-cli` keeps its subscription state, what the router learned and the
 iroh files in the user cache directory (`passage` inside it); `-state-dir
 <path>` or the `PASSAGE_STATE_DIR` environment variable chooses another

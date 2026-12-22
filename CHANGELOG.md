@@ -21,6 +21,7 @@
 - `passage-cli`: a link given at every start no longer stops it when a subscription holds a route with the same id; the subscription's route is kept.
 - Report, relay routes: the transport in use (UDP, TCP or TLS), how many relay addresses of each are offered, why paths ended before or after the first data, and each provider's last error. A registration pause also shows while the provider is in error.
 - Report and log, site list: the tunnel is named with its route, a connection moved to another route says which, attempts and replies are counted per route, and "refused by exit" is now "not allowed", "unreachable" or "network".
+- Extended diagnostics, off by default, offered when a subscription provides test sources: a switch next to the network test (and `passage-cli -extended`) also downloads files of growing size, directly from each source and through each route, and shows what passed, how long it took and the speed of large downloads. About 8 MB of extra traffic per source and route, at most 48 MB per run; the amount is shown before the start.
 
 ## 0.9.25
 

@@ -128,7 +128,9 @@ object StatusText {
         var failed = 0
         val list = d.optJSONArray("rows") ?: JSONArray()
         for (i in 0 until list.length()) {
-            val res = list.getJSONObject(i).optJSONArray("results") ?: continue
+            val row = list.getJSONObject(i)
+            if (row.optString("kind") == "ladder") continue
+            val res = row.optJSONArray("results") ?: continue
             for (j in 0 until res.length()) {
                 val x = res.getJSONObject(j)
                 when {
@@ -150,6 +152,7 @@ object StatusText {
         val list = d.optJSONArray("rows") ?: JSONArray()
         for (i in 0 until list.length()) {
             val r = list.getJSONObject(i)
+            if (r.optString("kind") == "ladder") continue // in words below the table
             val res = r.optJSONArray("results") ?: JSONArray()
             rows += listOf(r.optString("target").take(32)) + (0 until res.length()).map { j ->
                 val x = res.getJSONObject(j)
@@ -166,7 +169,14 @@ object StatusText {
             sb.append(row.mapIndexed { col, cell -> cell.padEnd(widths[col]) }.joinToString("  ").trimEnd()).append('\n')
         }
         routeChecks(d)?.let { sb.append('\n').append(it) }
+        ladderLines(d).takeIf { it.isNotEmpty() }?.let { sb.append('\n').append(it.joinToString("\n")).append('\n') }
         return sb.toString()
+    }
+
+    /** The extended diagnostics in words, from the core; empty for a usual test. */
+    fun ladderLines(d: JSONObject): List<String> {
+        val lines = d.optJSONArray("ladder_text") ?: return emptyList()
+        return (0 until lines.length()).map { lines.getString(it) }
     }
 
     /** Each route's stages (tunnel.RouteCheck), one line per route. */

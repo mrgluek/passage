@@ -113,6 +113,28 @@ type Config struct {
 	// BrowserPort, when set, is used instead of opening BrowserListen: the
 	// caller keeps it open across router restarts.
 	BrowserPort *BrowserPort `json:"-"`
+	// LadderURL replaces the subscriptions' test sources with one of the
+	// user's own (passage-cli -ladder-url). It is never stored.
+	LadderURL string `json:"-"`
+}
+
+// ownSourceLabel names the source of passage-cli -ladder-url.
+const ownSourceLabel = "own"
+
+// TestSources is where the extended network test downloads its files from:
+// the override, else the list of the first subscription that has one. None
+// means there is no extended test. Only the labels are ever shown; the
+// addresses never appear in the window, a report, a log or the status.
+func (c Config) TestSources() []links.TestSource {
+	if c.LadderURL != "" {
+		return []links.TestSource{{Label: ownSourceLabel, URL: c.LadderURL}}
+	}
+	for _, s := range c.Subscriptions {
+		if !s.Closed && len(s.TestSources) > 0 {
+			return slices.Clone(s.TestSources)
+		}
+	}
+	return nil
 }
 
 // LinkHost and LinkPath give the web form of links:

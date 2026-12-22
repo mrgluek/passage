@@ -128,6 +128,13 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .rrow button { margin: 0; padding: 1px 10px; }
 .rrow input[type=text] { width: 64px; text-align: center; font: inherit; padding: 2px 4px; }
 .hidden { display: none !important; }
+.ext { margin: 14px 0 6px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.extRow { display: flex; align-items: center; gap: 12px; }
+.extRow label.check { flex: 1; min-width: 0; margin: 0; min-height: 36px; }
+.extRow button.icon { flex: none; }
+.extRow button.icon svg { transition: transform .15s; }
+.extRow button.icon[aria-expanded="true"] svg { transform: rotate(180deg); }
+#extendedInfo { margin: 6px 0 4px; }
 #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 90%;
   background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s;
   pointer-events: none; z-index: 5; }
@@ -140,6 +147,10 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 #modalExtra { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 #modalExtra canvas { background: #fff; border-radius: 6px; width: 220px; height: 220px; image-rendering: pixelated; }
 #modal .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+#modal.single .buttons { margin-top: 16px; }
+#modal.single .buttons button.primary { flex: 1; padding: 11px 14px; border-radius: 22px; }
+#modal.single #modalExtra { align-items: stretch; gap: 10px; margin-top: 12px; }
+#modalBody.copyable { cursor: pointer; background: var(--shade); border-radius: 8px; padding: 10px 12px; }
 </style>
 </head>
 <body>
@@ -203,6 +214,13 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <p class="hint" data-t="h_report_what"></p>
     <button class="textbtn" id="reportInfoBtn" data-t="h_report_link"></button>
     <p class="hint hidden" id="reportInfo" data-t="h_report_not"></p>
+    <div class="ext hidden" id="extBlock">
+      <div class="extRow">
+        <label class="check"><input type="checkbox" id="extended"><span data-t="ext_switch"></span></label>
+        <button type="button" class="icon" id="extendedMore" aria-expanded="false" aria-controls="extendedInfo"><svg viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg></button>
+      </div>
+      <p class="hint hidden" id="extendedInfo"></p>
+    </div>
     <button class="wide" id="report" data-t="h_report_btn"></button>
     <button class="wide" id="saveReport" data-t="h_save_report_btn"></button>
     <div class="drow" id="detailsRow"><div class="grow"><div data-t="h_details"></div><div class="hint" data-t="h_details_sub"></div></div><span class="chev">&rsaquo;</span></div>
@@ -354,7 +372,14 @@ function toast(text) {
 }
 const fail = e => toast(e.message || String(e));
 
-function hideModal() { $("modal").classList.add("hidden"); $("modalExtra").textContent = ""; }
+function hideModal() {
+  $("modal").classList.add("hidden");
+  $("modal").classList.remove("single");
+  $("modalBody").classList.remove("copyable");
+  $("modalBody").onclick = null;
+  $("modalOk").disabled = false;
+  $("modalExtra").textContent = "";
+}
 function modal(title, body, ok, cancel) {
   return new Promise(resolve => {
     $("modalExtra").textContent = "";
@@ -511,6 +536,7 @@ function render(v) {
     segments($("settingsRoutes"), v);
   }
   renderHome(v);
+  renderExtended(v);
   renderWhatsApp($("whatsappSettings"), v, false);
   renderBrowser(v);
   $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "") + (v.local_other ? "\n" + v.local_other : "");
@@ -1013,26 +1039,89 @@ $("checkNow").onclick = () => {
 };
 $("copyStatus").onclick = () => last && copy(last.full, t("status_copied"));
 $("backBtn").onclick = () => page("home");
+$("extendedMore").onclick = () => {
+  const open = $("extendedInfo").classList.toggle("hidden") === false;
+  $("extendedMore").setAttribute("aria-expanded", open);
+};
+// Without test sources there is no switch, and the extended mode is off.
+function renderExtended(v) {
+  setHidden("extBlock", !v.extended);
+  $("extendedInfo").textContent = v.extended_info;
+  if (v.extended) return;
+  $("extended").checked = false;
+  $("extendedInfo").classList.add("hidden");
+  $("extendedMore").setAttribute("aria-expanded", "false");
+}
+// The extended test reports what it is doing, can be stopped, and its
+// progress window stays until it ends.
+let progressTimer = null;
+function showProgress() {
+  if (progressTimer) return;
+  modal(t("ext_switch"), t("ext_starting"), t("ext_stop"));
+  $("modal").classList.add("single");
+  $("modalOk").onclick = () => {
+    $("modalOk").disabled = true;
+    $("modalOk").textContent = t("ext_stopping");
+    call("stopTest").catch(fail);
+  };
+  progressTimer = setInterval(() => call("testProgress").then(p => {
+    if (progressTimer && p.text) $("modalBody").textContent = p.text;
+  }), 500);
+}
+function endProgress() {
+  clearInterval(progressTimer);
+  progressTimer = null;
+  hideModal();
+}
+// showResult shows the extended result by path; a tap copies it.
+function showResult(lines, note, path) {
+  const text = (lines || []).join("\n");
+  modal(t("ext_switch"), (lines || []).join("\n\n"), t("close"));
+  $("modal").classList.add("single");
+  $("modalBody").classList.add("copyable");
+  $("modalBody").onclick = () => copy(text, t("ext_copied"));
+  const add = (value, onclick) => {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = value;
+    if (onclick) { p.style.cursor = "pointer"; p.onclick = onclick; }
+    $("modalExtra").append(p);
+  };
+  add(t("ext_tap_copy"));
+  add(note);
+  if (path) add(path, () => copy(path, t("ext_copied")));
+}
 let reporting = false;
-$("saveReport").onclick = () => {
+async function makeReport(method, done) {
   if (reporting) return;
   reporting = true;
-  if (last && last.running) modal(t("send_report"), t("testing_network"), t("close"));
-  call("saveReport").then(r => {
-    hideModal();
-    if (r.revealed) toast(t("report_saved"));
-    else modal(t("report_saved"), r.path, t("close"));
-  }, e => { hideModal(); fail(e); }).finally(() => { reporting = false; refresh(); });
-};
-$("report").onclick = () => {
-  if (reporting) return;
-  reporting = true;
-  if (last && last.running) modal(t("send_report"), t("testing_network"), t("close"));
-  call("report").then(() => {
-    hideModal();
-    toast(t("report_copied"));
-  }, e => { hideModal(); fail(e); }).finally(() => { reporting = false; refresh(); });
-};
+  const extended = $("extended").checked;
+  // The cost is said before anything is downloaded.
+  if (extended && last && last.running) {
+    if (!await modal(t("ext_switch"), last.extended_confirm, t("ext_start"), t("cancel"))) {
+      reporting = false;
+      return;
+    }
+  }
+  if (last && last.running) {
+    if (extended) showProgress();
+    else modal(t("send_report"), t("testing_network"), t("close"));
+  }
+  call(method, extended).then(r => {
+    endProgress();
+    done(r, extended);
+  }, e => { endProgress(); fail(e); }).finally(() => { reporting = false; refresh(); });
+}
+// r has no lines when the usual test ran instead.
+$("saveReport").onclick = () => makeReport("saveReport", (r, extended) => {
+  if (extended && r.lines) showResult(r.lines, t("report_saved"), r.revealed ? "" : r.path);
+  else if (r.revealed) toast(t("report_saved"));
+  else modal(t("report_saved"), r.path, t("close"));
+});
+$("report").onclick = () => makeReport("report", (r, extended) => {
+  if (extended && r) showResult(r.lines, r.copy_error || t("report_copied"));
+  else toast(t("report_copied"));
+});
 
 $("changeLink").onclick = () => showLink(true).then(() => $("linkText").focus());
 async function importLink(text) {
@@ -1091,7 +1180,8 @@ function renderAbout(rows) {
   }
 }
 document.addEventListener("keydown", e => {
-  if (e.key !== "Escape" || $("modal").classList.contains("hidden")) return;
+  // Escape never stops a running test by accident.
+  if (e.key !== "Escape" || progressTimer || $("modal").classList.contains("hidden")) return;
   ($("modalCancel").classList.contains("hidden") ? $("modalOk") : $("modalCancel")).click();
 });
 
@@ -1106,6 +1196,7 @@ function applyStrings(i) {
   tip("settingsBtn", "settings");
   tip("backBtn", "back");
   tip("myClear", "clear");
+  tip("extendedMore", "ext_more");
 }
 function renderLang() {
   const box = $("langSeg"), cur = (last && last.lang) || "";
@@ -1127,8 +1218,23 @@ document.addEventListener("visibilitychange", () => {
   document.documentElement.classList.toggle("window-hidden", document.hidden);
 });
 document.documentElement.classList.toggle("window-hidden", document.hidden);
+// A window opened while a test runs shows it, so that it can be stopped.
+function resumeProgress() {
+  call("testProgress").then(p => {
+    if (!p.text) return;
+    reporting = true;
+    showProgress();
+    const wait = setInterval(() => call("testProgress").then(now => {
+      if (now.text) return;
+      clearInterval(wait);
+      reporting = false;
+      endProgress();
+    }), 1000);
+  });
+}
 const initialized = call("init").then(i => {
   applyStrings(i);
+  resumeProgress();
   page("home");
   refresh().then(renderLang);
   // Only while the window is visible, as the app polls only on screen.
