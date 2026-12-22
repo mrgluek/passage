@@ -2,7 +2,9 @@ package tunnel
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"runtime"
@@ -11,8 +13,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/mrgluek/passage/core/internal/reporttext"
 )
 
 var ladderTestSizes = map[string]int{"64k.bin": 64 << 10, "256k.bin": 256 << 10, "1m.bin": 1 << 20, "2m.bin": 2 << 20, "4m.bin": 4 << 20}
@@ -41,10 +46,13 @@ func ladderSite(t *testing.T, spoil func(w http.ResponseWriter, r *http.Request,
 }
 
 // ladderTunnel has no ordinary targets, so a test sees the ladder alone. Its
-// paths are direct and, when tun is set, the soar route.
-func ladderTunnel(t *testing.T, base string, direct, tun dialFunc) *Tunnel {
+// paths are direct and, when route is set, a WSS route.
+func ladderTunnel(t *testing.T, base string, direct, route dialFunc) *Tunnel {
 	t.Helper()
-	tt := newTestTunnel(t, ModeAuto, direct, tun)
+	tt := newTestTunnel(t, ModeAuto, direct, nil)
+	if route != nil {
+		tt.client = &routePool{clients: []soarClient{&poolFixture{dial: route}}, ipv6: []bool{false}, kinds: []string{"wss"}, ids: []string{"first"}}
+	}
 	tt.cfg.Canaries, tt.cfg.References, tt.cfg.LadderURL = nil, nil, base
 	saved := diagTelegramDCs
 	diagTelegramDCs = nil
@@ -85,7 +93,7 @@ func TestSizeLadder(t *testing.T) {
 		step  time.Duration
 
 		passed, failed int
-		class          string
+		stop, class    string
 		bytes          int // of the failed step
 	}{
 		{name: "all sizes pass", passed: 4 << 20},
@@ -141,9 +149,22 @@ func TestSizeLadder(t *testing.T) {
 					}
 				}
 			}},
-		{name: "not found", failed: 64 << 10, class: "http 404",
+		{name: "no files", stop: LadderStopUnavailable, class: "unavailable",
 			spoil: func(w http.ResponseWriter, r *http.Request, _ int, _ <-chan struct{}) bool {
 				http.NotFound(w, r)
+				return true
+			}},
+		{name: "larger files missing", passed: 256 << 10, stop: LadderStopUnavailable, class: "unavailable",
+			spoil: func(w http.ResponseWriter, r *http.Request, size int, _ <-chan struct{}) bool {
+				if size < at {
+					return false
+				}
+				w.WriteHeader(http.StatusGone)
+				return true
+			}},
+		{name: "server error", failed: 64 << 10, class: "http 500",
+			spoil: func(w http.ResponseWriter, _ *http.Request, _ int, _ <-chan struct{}) bool {
+				w.WriteHeader(http.StatusInternalServerError)
 				return true
 			}},
 		{name: "another file", failed: 64 << 10, class: "size",
@@ -170,18 +191,21 @@ func TestSizeLadder(t *testing.T) {
 			ladderVars(t, idle, step, ladderBudget)
 			base, requests := ladderSite(t, c.spoil)
 			tt := ladderTunnel(t, base, plainDial, nil)
-			d := tt.DiagnoseExtended(context.Background())
+			d := tt.DiagnoseExtended(context.Background(), nil)
 			rows := ladderRows(d)
 			if d.LadderNote != "" || len(rows) != 1 || rows[0].Target != "ladder direct" {
 				t.Fatalf("note %q, rows %+v", d.LadderNote, rows)
 			}
 			l := rows[0].Ladder
-			if l.Passed != c.passed || l.Failed != c.failed || l.Stop != "" {
+			if l.Passed != c.passed || l.Failed != c.failed || l.Stop != c.stop || l.Way != "direct" {
 				t.Fatalf("%+v", l)
 			}
 			tried := len(ladderSizes)
-			if c.failed > 0 {
+			switch {
+			case c.failed > 0:
 				tried = slices.Index(ladderSizes, c.failed) + 1
+			case c.stop != "":
+				tried = slices.Index(ladderSizes, c.passed) + 2
 			}
 			// Nothing is tried after the first failure.
 			if len(l.Steps) != tried || int(requests.Load()) != tried {
@@ -190,6 +214,13 @@ func TestSizeLadder(t *testing.T) {
 			last, cell := l.Steps[tried-1], rows[0].Results[0]
 			if last.Error != c.class || last.OK != (c.class == "") {
 				t.Fatalf("%+v", last)
+			}
+			if c.stop != "" {
+				// Missing files are not a blocked path.
+				if !cell.Skip || cell.Error != "test files not available" {
+					t.Fatalf("%+v", cell)
+				}
+				return
 			}
 			if c.class == "" {
 				if last.Bytes != last.Size || !cell.OK || cell.KB != c.passed/1024 {
@@ -210,17 +241,18 @@ func TestSizeLadder(t *testing.T) {
 // Each path has its own row and column, and a path's failure is its own.
 func TestSizeLadderPerPath(t *testing.T) {
 	base, _ := ladderSite(t, nil)
-	tun := func(ctx context.Context, network, addr string) (net.Conn, error) {
+	route := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := plainDial(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
 		return &cutConn{Conn: c, left: 600 << 10}, nil
 	}
-	tt := ladderTunnel(t, base, plainDial, tun)
-	d := tt.DiagnoseExtended(context.Background())
+	tt := ladderTunnel(t, base, plainDial, route)
+	var progress []LadderProgress
+	d := tt.DiagnoseExtended(context.Background(), func(p LadderProgress) { progress = append(progress, p) })
 	rows := ladderRows(d)
-	if len(rows) != 2 || rows[1].Target != "ladder soar" || !slices.Equal(d.Ways, []string{"direct", "soar"}) {
+	if len(rows) != 2 || rows[1].Target != "ladder wss" || rows[1].Ladder.Way != "wss" || !slices.Equal(d.Ways, []string{"direct", "wss"}) {
 		t.Fatalf("%v %+v", d.Ways, rows)
 	}
 	if l := rows[0].Ladder; l.Passed != 4<<20 || l.Failed != 0 {
@@ -231,6 +263,11 @@ func TestSizeLadderPerPath(t *testing.T) {
 	}
 	if !rows[0].Results[1].Skip || !rows[1].Results[0].Skip || rows[1].Results[1].Error != "cut at 1024KB, passed 256KB" {
 		t.Fatalf("%+v %+v", rows[0].Results, rows[1].Results)
+	}
+	// The usual test, then each size on each path still climbing.
+	if len(progress) != 1+3+3+2 || progress[0] != (LadderProgress{}) ||
+		progress[2] != (LadderProgress{Way: "wss", Path: 2, Paths: 2, Size: 64 << 10}) {
+		t.Fatalf("%+v", progress)
 	}
 }
 
@@ -253,9 +290,170 @@ func (c *cutConn) Read(b []byte) (int, error) {
 func TestSizeLadderConnectFails(t *testing.T) {
 	base, requests := ladderSite(t, nil)
 	tt := ladderTunnel(t, base, failDialer(new(atomic.Int32)), nil)
-	l := ladderRows(tt.DiagnoseExtended(context.Background()))[0].Ladder
-	if l.Passed != 0 || l.Failed != 64<<10 || l.Steps[0].Error != "connect" || requests.Load() != 0 {
+	l := ladderRows(tt.DiagnoseExtended(context.Background(), nil))[0].Ladder
+	if l.Passed != 0 || l.Failed != 64<<10 || l.Steps[0].Stage != "connect" || l.Steps[0].Error != "filtered" || requests.Load() != 0 {
 		t.Fatalf("%+v", l)
+	}
+}
+
+// A failed connect or handshake says what happened and never names the server.
+func TestSizeLadderConnectionErrors(t *testing.T) {
+	ladderVars(t, 300*time.Millisecond, 5*time.Second, ladderBudget)
+	connect := ladderConnect
+	ladderConnect = 300 * time.Millisecond
+	t.Cleanup(func() { ladderConnect = connect })
+	errDial := func(err error) dialFunc {
+		return func(context.Context, string, string) (net.Conn, error) { return nil, err }
+	}
+	// The other end of the pipe answers the hello with answer.
+	answering := func(answer func(net.Conn)) dialFunc {
+		return func(context.Context, string, string) (net.Conn, error) {
+			a, b := net.Pipe()
+			go func() {
+				b.Read(make([]byte, 4096))
+				answer(b)
+			}()
+			t.Cleanup(func() { b.Close() })
+			return a, nil
+		}
+	}
+	for name, c := range map[string]struct {
+		dial         dialFunc
+		stage, class string
+	}{
+		"refused":         {errDial(errors.New("dial tcp 192.0.2.1:443: connect: connection refused")), "connect", "refused"},
+		"reset":           {errDial(errors.New("read tcp: connection reset by peer")), "connect", "reset"},
+		"timeout":         {errDial(context.DeadlineExceeded), "connect", "timeout"},
+		"a route's cause": {errDial(failed(errWSSUpgrade, syscall.ECONNREFUSED)), "connect", "refused"},
+		"an address":      {errDial(errors.New("no path to 192.0.2.7")), "connect", "no path to " + reporttext.Address},
+		"a hanging dial": {func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, "connect", "timeout"},
+		"a silent handshake": {answering(func(net.Conn) {}), "tls", "timeout"},
+		"a closed handshake": {answering(func(c net.Conn) { c.Close() }), "tls", "EOF"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt := ladderTunnel(t, "https://files.example.org/x", c.dial, nil)
+			l := ladderRows(tt.DiagnoseExtended(context.Background(), nil))[0].Ladder
+			if s := l.Steps[0]; s.Stage != c.stage || s.Error != c.class || l.Failed != 64<<10 {
+				t.Fatalf("%+v", s)
+			}
+		})
+	}
+	// A certificate nobody vouches for.
+	base, _ := ladderSite(t, nil)
+	probeRoots = x509.NewCertPool()
+	tt := ladderTunnel(t, base, plainDial, nil)
+	l := ladderRows(tt.DiagnoseExtended(context.Background(), nil))[0].Ladder
+	if s := l.Steps[0]; s.Stage != "tls" || s.Error != "bad certificate" {
+		t.Fatalf("%+v", s)
+	}
+	// The name in a lookup error is masked.
+	got := ladderDialError(errors.New("lookup files.example.org: broken"), "files.example.org")
+	if strings.Contains(got, "example.org") {
+		t.Fatal(got)
+	}
+}
+
+// openConn notes that it was closed.
+type openConn struct {
+	net.Conn
+	open *atomic.Int32
+	once sync.Once
+}
+
+func (c *openConn) Close() error {
+	c.once.Do(func() { c.open.Add(-1) })
+	return c.Conn.Close()
+}
+
+// Every step closes its connection before the next one dials.
+func TestSizeLadderClosesEachConnection(t *testing.T) {
+	const at = 1 << 20
+	base, _ := ladderSite(t, func(w http.ResponseWriter, _ *http.Request, size int, _ <-chan struct{}) bool {
+		if size < at {
+			return false
+		}
+		shortBody(w, size)
+		return true
+	})
+	var open, dials, early atomic.Int32
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if open.Load() != 0 {
+			early.Add(1)
+		}
+		c, err := plainDial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		dials.Add(1)
+		open.Add(1)
+		return &openConn{Conn: c, open: &open}, nil
+	}
+	tt := ladderTunnel(t, base, dial, dial)
+	tt.DiagnoseExtended(context.Background(), nil)
+	if dials.Load() != 6 || early.Load() != 0 || open.Load() != 0 {
+		t.Fatalf("%d dials, %d while one was open, %d left open", dials.Load(), early.Load(), open.Load())
+	}
+}
+
+// A route over DNS is listed and never downloaded through.
+func TestSizeLadderLeavesOutDNSRoutes(t *testing.T) {
+	base, requests := ladderSite(t, nil)
+	var dials atomic.Int32
+	tt := ladderTunnel(t, base, plainDial, nil)
+	tt.ways[RouteTunnel] = way{failDialer(&dials), time.Second} // the soar way
+	d := tt.DiagnoseExtended(context.Background(), nil)
+	rows := ladderRows(d)
+	if len(rows) != 2 || dials.Load() != 0 || int(requests.Load()) != len(ladderSizes) {
+		t.Fatalf("%d dials, %d requests, %+v", dials.Load(), requests.Load(), rows)
+	}
+	if l := rows[1].Ladder; l.Way != "soar" || l.Stop != LadderStopDNS || len(l.Steps) != 0 || !rows[1].Results[1].Skip {
+		t.Fatalf("%+v %+v", l, rows[1].Results)
+	}
+}
+
+// A run can be stopped from outside, before it starts too, and ends when the
+// router is closed.
+func TestExtendedRunStops(t *testing.T) {
+	held := func(w http.ResponseWriter, r *http.Request, _ int, release <-chan struct{}) bool {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+		return true
+	}
+	for name, stop := range map[string]func(*ExtendedRun, *Tunnel){
+		"stop":  func(r *ExtendedRun, _ *Tunnel) { r.Stop() },
+		"close": func(_ *ExtendedRun, tt *Tunnel) { tt.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := ladderSite(t, held)
+			tt := ladderTunnel(t, base, plainDial, nil)
+			run := NewExtendedRun()
+			done := make(chan Diagnosis, 1)
+			go func() { done <- run.Run(tt) }()
+			for run.Progress().Size == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			stop(run, tt)
+			select {
+			case d := <-done:
+				if l := ladderRows(d)[0].Ladder; !d.Stopped || l.Stop != LadderStopCancelled || l.Failed != 0 {
+					t.Fatalf("%v %+v", d.Stopped, l)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("did not stop")
+			}
+		})
+	}
+	base, requests := ladderSite(t, nil)
+	tt := ladderTunnel(t, base, plainDial, nil)
+	run := NewExtendedRun()
+	run.Stop()
+	if d := run.Run(tt); !d.Stopped || requests.Load() != 0 {
+		t.Fatalf("%v, %d requests", d.Stopped, requests.Load())
 	}
 }
 
@@ -265,7 +463,7 @@ func TestSizeLadderBudget(t *testing.T) {
 	ladderVars(t, ladderIdle, ladderStepLimit, 2*(64<<10+256<<10)+1<<20)
 	base, _ := ladderSite(t, nil)
 	tt := ladderTunnel(t, base, plainDial, plainDial)
-	rows := ladderRows(tt.DiagnoseExtended(context.Background()))
+	rows := ladderRows(tt.DiagnoseExtended(context.Background(), nil))
 	total := 0
 	for _, r := range rows {
 		for _, s := range r.Ladder.Steps {
@@ -293,7 +491,8 @@ func TestSizeLadderDefaultSizes(t *testing.T) {
 			t.Errorf("file %q for %d", ladderFile(s), s)
 		}
 	}
-	if !slices.IsSorted(ladderSizes) || sum > 8<<20 || ladderBudget > 32<<20 {
+	// The apps tell the user "about 8 MB per path, at most 32 MB per run".
+	if !slices.IsSorted(ladderSizes) || sum != 7_667_712 || ladderBudget != 32_000_000 {
 		t.Fatalf("sizes %v (%d), budget %d", ladderSizes, sum, ladderBudget)
 	}
 }
@@ -323,7 +522,7 @@ func TestSizeLadderCancel(t *testing.T) {
 		cancel()
 	}()
 	start := time.Now()
-	rows := ladderRows(tt.DiagnoseExtended(ctx))
+	rows := ladderRows(tt.DiagnoseExtended(ctx, nil))
 	if took := time.Since(start); took > 4*time.Second {
 		t.Fatalf("returned after %v", took)
 	}
@@ -345,15 +544,15 @@ func TestSizeLadderCancel(t *testing.T) {
 
 func TestSizeLadderNotConfigured(t *testing.T) {
 	for base, note := range map[string]string{
-		"":                             "ladder not configured",
-		"http://example.org/files":     "ladder URL is not a plain https URL",
-		"https://u:p@example.org/":     "ladder URL is not a plain https URL",
-		"https:///files":               "ladder URL is not a plain https URL",
-		"https://example.org/\x00file": "ladder URL is not a plain https URL",
+		"":                             LadderNotConfigured,
+		"http://example.org/files":     LadderBadURL,
+		"https://u:p@example.org/":     LadderBadURL,
+		"https:///files":               LadderBadURL,
+		"https://example.org/\x00file": LadderBadURL,
 	} {
 		var dials atomic.Int32
 		tt := ladderTunnel(t, base, failDialer(&dials), failDialer(&dials))
-		d := tt.DiagnoseExtended(context.Background())
+		d := tt.DiagnoseExtended(context.Background(), nil)
 		if d.LadderNote != note || len(ladderRows(d)) != 0 || dials.Load() != 0 {
 			t.Errorf("%q: note %q, %d dials, %+v", base, d.LadderNote, dials.Load(), d.Rows)
 		}
@@ -371,7 +570,7 @@ func TestSizeLadderOffByDefault(t *testing.T) {
 		tt.probeMT = func(context.Context, string) error { return nil }
 		test := tt.Diagnose
 		if extended {
-			test = tt.DiagnoseExtended
+			test = func(ctx context.Context) Diagnosis { return tt.DiagnoseExtended(ctx, nil) }
 		}
 		d := test(context.Background())
 		d.Time = time.Time{}

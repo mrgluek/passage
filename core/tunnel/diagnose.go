@@ -32,6 +32,8 @@ type Diagnosis struct {
 	SitesNotTested int `json:"sites_not_tested,omitempty"`
 	// LadderNote says why DiagnoseExtended ran no size ladder.
 	LadderNote string `json:"ladder_note,omitempty"`
+	// Stopped: DiagnoseExtended was cancelled, the results are incomplete.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // DiagRow is one target's results, in the order of Diagnosis.Ways.
@@ -107,7 +109,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	if pool != nil {
 		tunnels = pool.ways()
 	} else if dial := t.ways[RouteTunnel].dial; dial != nil {
-		tunnels = []tunnelWay{{name: "soar", dial: dial, ipv6: t.cfg.TunnelIPv6}}
+		tunnels = []tunnelWay{{name: "soar", kind: "soar", dial: dial, ipv6: t.cfg.TunnelIPv6}}
 	}
 	direct, directMT := t.probeTLS, t.probeMT
 	directDial := t.ways[RouteDirect].dial
@@ -218,7 +220,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	t.log.add("network test: %d targets, %d ways", len(d.Rows), len(d.Ways))
 	paths := []ladderPath{{col: 0, name: "direct", dial: directDial, ipv6: ipv6}}
 	for k, w := range tunnels {
-		paths = append(paths, ladderPath{col: tunnelCol + k, name: w.name, dial: w.dial, ipv6: w.ipv6})
+		paths = append(paths, ladderPath{col: tunnelCol + k, name: w.name, dial: w.dial, ipv6: w.ipv6, dns: w.kind == "soar"})
 	}
 	return d, paths
 }
