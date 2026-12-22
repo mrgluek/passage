@@ -423,6 +423,7 @@ func (a *App) setRunning(on bool) {
 	a.mu.Lock()
 	if on && !a.settings.Running {
 		a.runningSince = time.Now()
+		a.staleRestartLocked(a.now())
 	}
 	if !on {
 		a.runningSince = time.Time{}
@@ -711,6 +712,7 @@ func (a *App) viewLocked() (view, bool) {
 	v.Tabs = homeTabs(v.Browser.Sites > 0)
 	v.ConnectDone = connectDone(v.AppSeen, v.Browser.Sites > 0, v.Browser.On, v.Browser.Confirmed)
 	v.Update = a.updateViewLocked()
+	a.wokeLocked(a.now()) // the window may ask before the next tick
 	v.StaleRoutes = a.staleRoutesLocked(a.now())
 	v.StaleUpdate = a.staleUpdateLocked(a.now(), v.Update.HomeVisible)
 	v.Full = full

@@ -109,5 +109,5 @@ func (n *routesNotice) line(t statustext.Tr) string {
 // logLine is the log file's: days only, no names.
 func (n *routesNotice) logLine() string {
 	days := int64(n.days())
-	return "passage-cli: routes " + statustext.CLITable("en").Quantity("cli_stale_days", days, days)
+	return "passage-cli: " + statustext.CLITable("en").Quantity("cli_stale_days", days, days)
 }

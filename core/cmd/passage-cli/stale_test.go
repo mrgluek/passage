@@ -29,7 +29,7 @@ func TestRoutesNotice(t *testing.T) {
 	if term, file := n.observe(now, status(now, "network")); !term || !file {
 		t.Fatalf("first failed try: terminal %v file %v", term, file)
 	}
-	if got := n.short(words); got != "not refreshed for 9 days" || n.days() != 9 || !strings.Contains(n.line(words), got) {
+	if got := n.short(words); got != "routes not refreshed for 9 days" || n.days() != 9 || !strings.Contains(n.line(words), got) {
 		t.Fatalf("%q %d", got, n.days())
 	}
 	if got := n.logLine(); got != "passage-cli: routes not refreshed for 9 days" {
@@ -56,10 +56,10 @@ func TestRoutesNotice(t *testing.T) {
 	}
 	two := append(status(wake.Add(2*time.Minute), "network"), tunnel.SubscriptionStatus{ID: "other", Name: "Second"})
 	again.observe(wake.Add(2*time.Minute), two)
-	if got := again.short(words); got != "not refreshed: Example for 10 days" {
+	if got := again.short(words); got != "routes not refreshed: Example for 10 days" {
 		t.Fatal(got)
 	}
-	if got := again.short(statustext.CLITable("ru")); got != "не обновлялись: Example — 10 дней" {
+	if got := again.short(statustext.CLITable("ru")); got != "маршруты не обновлялись: Example — 10 дней" {
 		t.Fatal(got)
 	}
 	again.observe(wake.Add(3*time.Minute), status(wake.Add(3*time.Minute), "unchanged"))
