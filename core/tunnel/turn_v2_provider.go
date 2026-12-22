@@ -155,7 +155,8 @@ type credManager struct {
 	failures int
 	until    time.Time // no fetch before this
 	lastErr  error
-	gen      int // successful fetches so far
+	fault    providerFault // the last error, kept after a success
+	gen      int           // successful fetches so far
 }
 type credFlight struct {
 	done chan struct{}
@@ -339,6 +340,7 @@ func (m *credManager) fetch(f *credFlight) {
 			m.say("credentials refreshed")
 		}
 	} else {
+		m.noteFaultLocked(err, now)
 		class, _ := providerClassOf(err)
 		lo, hi, outcome := errorBackoffMin, errorBackoffMax, "error"
 		var wait time.Duration
@@ -417,13 +419,14 @@ type pacer interface {
 }
 
 // Paced says what keeps the provider from being asked and for how long; empty
-// unless the last outcome was a local pause.
+// unless the last outcome was a local pause, or a failure with a saved
+// registration pause behind it.
 func (m *credManager) Paced() (what string, next time.Duration) {
 	m.mu.Lock()
 	outcome, until, p := m.outcome, m.until, m.p
 	now := m.now()
 	m.mu.Unlock()
-	if outcome != "paced" {
+	if outcome == "none" || outcome == "ok" {
 		return "", 0
 	}
 	pc, ok := p.(pacer)
@@ -431,7 +434,7 @@ func (m *credManager) Paced() (what string, next time.Duration) {
 		return "", 0
 	}
 	what, at := pc.paced(now)
-	if what == "" {
+	if what == "" || outcome != "paced" && what != "registration" {
 		return "", 0
 	}
 	if until.After(at) {

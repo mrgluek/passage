@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	links "github.com/mrgluek/passage-link/link"
@@ -141,7 +142,8 @@ type turnWire struct {
 	username, password, realm, nonce string
 	key                              []byte
 	peer                             string
-	maxData                          int // largest ChannelData payload accepted; 0 means 1200
+	maxData                          int          // largest ChannelData payload accepted; 0 means 1200
+	fault                            atomic.Int32 // pathFault that ended the read loop
 }
 
 func (w *turnWire) close() { w.once.Do(func() { close(w.done); w.conn.Close() }) }
@@ -171,12 +173,19 @@ func (w *turnWire) send(data []byte) error {
 	return w.write(b)
 }
 func (w *turnWire) readLoop() {
-	defer w.close()
+	var readErr error
+	defer func() {
+		if readErr != nil {
+			w.fault.Store(int32(readFault(readErr))) // before close: readers of done see it
+		}
+		w.close()
+	}()
 	for {
 		var b []byte
 		if w.stream {
 			h := make([]byte, 4)
 			if _, err := io.ReadFull(w.conn, h); err != nil {
+				readErr = err
 				return
 			}
 			n := int(binary.BigEndian.Uint16(h[2:]))
@@ -188,6 +197,7 @@ func (w *turnWire) readLoop() {
 			}
 			body := make([]byte, (n+3)&^3)
 			if _, err := io.ReadFull(w.conn, body); err != nil {
+				readErr = err
 				return
 			}
 			b = append(h, body[:n]...)
@@ -195,6 +205,7 @@ func (w *turnWire) readLoop() {
 			b = make([]byte, 65536)
 			n, err := w.conn.Read(b)
 			if err != nil {
+				readErr = err
 				return
 			}
 			b = b[:n]
@@ -263,7 +274,7 @@ func (w *turnWire) request(ctx context.Context, kind uint16, attrs []turnAttr, a
 					return nil, net.ErrClosed
 				}
 			}
-			return nil, errors.New("TURN request timeout")
+			return nil, errTURNTimeout
 		}()
 		if err != nil {
 			return nil, err
@@ -295,6 +306,8 @@ func (w *turnWire) request(ctx context.Context, kind uint16, attrs []turnAttr, a
 	}
 	return nil, errors.New("TURN stale nonce")
 }
+
+var errTURNTimeout = errors.New("TURN request timeout")
 
 // errTURNAuth means the relay rejected the credentials, not a stale nonce.
 var errTURNAuth = errors.New("TURN credentials rejected")

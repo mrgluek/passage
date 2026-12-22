@@ -355,6 +355,7 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 	r.mu.Unlock()
 	t, entry := r.t, r.entry
 	t.noteFreeze("site", w.route.String(), kb, c, w.route == RouteTunnel)
+	name := wayName(w, c)
 	if w.route == RouteTunnel {
 		entry.forgetExit(routeIDOf(c)) // frozen: not preferred for this site again
 	}
@@ -367,7 +368,7 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 			t.siteNote(entry, "tunnel-only", "%s uses the tunnel for 24 h after a freeze on %s", entry.label(), w)
 		}
 	} else {
-		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB (not marked)", entry.label(), w, kb)
+		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB (not marked)", entry.label(), name, kb)
 	}
 	r.dropRemote(c)
 }
@@ -462,6 +463,9 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 	entry = entry.forHost(host, started) // memory per host, not per listed entry
 	remote, route, strat, tried, err := t.dialSiteWay(base, entry, addr)
 	if err != nil {
+		for _, x := range tried {
+			t.countSite(entry, x.String(), 1, 0)
+		}
 		t.siteFailed(entry, host, siteFailStage(err), tried, t.timeNow().Sub(started))
 		if socks {
 			socksReply(c, repHostUnreachable)
@@ -493,9 +497,11 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 	for _, x := range tried {
 		if x != route {
 			names = append(names, x.String())
+			t.countSite(entry, x.String(), 1, 0)
 		}
 	}
-	names = append(names, first.String())
+	names = append(names, wayName(first, remote))
+	t.countSite(entry, names[len(names)-1], 1, 0)
 	if siteSetupHook != nil {
 		siteSetupHook()
 	}
@@ -531,7 +537,8 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 				continue
 			}
 			if ev.answered {
-				_, w, _ := r.current()
+				cur, w, _ := r.current()
+				t.countSite(entry, wayName(w, cur), 0, 1)
 				entry.clear(w.route)
 				exit := ""
 				if w.route == RouteTunnel {
@@ -598,8 +605,10 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 				t.siteFailed(entry, host, siteNoReply, nil, t.timeNow().Sub(started), names...)
 				return
 			}
-			t.siteNote(entry, "fallthrough", "%s dropped by a tunnel exit before a reply, trying the next", entry.label())
-			names = append(names, "tunnel")
+			dropped, next := wayName(siteWay{route: RouteTunnel}, cur), wayName(siteWay{route: RouteTunnel}, nc)
+			t.siteNote(entry, "fallthrough", "%s dropped by %s before a reply, trying %s", entry.label(), dropped, next)
+			names = append(names, next)
+			t.countSite(entry, next, 1, 0)
 			r.setRemote(nc, siteWay{route: RouteTunnel})
 			if !r.replay(nc, siteWay{route: RouteTunnel}, upEnded) {
 				return
@@ -640,9 +649,10 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			r.mu.Lock()
 			r.canSwitch = len(next) > 0
 			r.mu.Unlock()
-			names = append(names, nw.String())
 			conn, err := t.dialWay(base, entry, nw, addr)
 			if err != nil {
+				names = append(names, nw.String())
+				t.countSite(entry, nw.route.String(), 1, 0)
 				t.siteDialFailed(entry, nw.route, err, t.timeNow())
 				var dnsErr *net.DNSError
 				if nw.route == RouteSmart && !errors.Is(err, errSiteDoT) && !errors.Is(err, errDestinationRefused) && !errors.As(err, &dnsErr) {
@@ -651,6 +661,8 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 				continue
 			}
 			nc = conn
+			names = append(names, wayName(nw, nc))
+			t.countSite(entry, names[len(names)-1], 1, 0)
 			r.setRemote(nc, nw)
 			if !r.replay(nc, nw, upEnded) {
 				return
@@ -688,6 +700,7 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 		waiting := r.requestWaiting && !r.frozen
 		stalled := waiting && time.Since(r.lastUp) >= wait
 		got := r.downTotal
+		cur := r.cur
 		r.mu.Unlock()
 		if stalled {
 			// A stall on the tunnel, or a late one, is noted only.
@@ -702,7 +715,7 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 					r.t.siteNote(entry, "tunnel-only", "%s uses the tunnel for 24 h after a stall on %s", entry.label(), w)
 				}
 			} else {
-				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB (not marked)", entry.label(), w, got/1024)
+				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB (not marked)", entry.label(), wayName(w, cur), got/1024)
 			}
 			return
 		}

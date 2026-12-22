@@ -115,6 +115,7 @@ type turnV2 struct {
 	entries []*turnV2Entry
 	log     func(string)
 	events  turnV2Events
+	diag    turnDiag
 	live    atomic.Int64                  // paths up now, over all sessions
 	cur     atomic.Pointer[turnV2Session] // the newest session
 	bytes   atomic.Int64                  // framed bytes sent and received
@@ -204,6 +205,9 @@ type turnPath struct {
 	idleSince time.Time
 	holdUntil time.Time // pooled but not handed out before this time
 	once      sync.Once
+	transport relayTransport
+	answered  atomic.Bool  // the exit sent something on it
+	fault     atomic.Int32 // pathFault already known, such as a failed refresh
 }
 
 // release gives the allocation back to the relay (a refresh with lifetime 0,
@@ -305,7 +309,7 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 			return nil, err
 		}
 		actx, cancel := context.WithTimeout(ctx, turnV2OpenWait)
-		w, err := v.allocate(actx, e, creds)
+		w, transport, err := v.allocate(actx, e, creds)
 		cancel()
 		if errors.Is(err, errTURNAuth) {
 			e.creds.Invalidate(gen)
@@ -322,15 +326,16 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 			w.close()
 			return nil, err
 		}
-		p := &turnPath{wire: w, cloak: cloak, gen: gen, e: e, v: v}
+		p := &turnPath{wire: w, cloak: cloak, gen: gen, e: e, v: v, transport: transport}
 		p.refreshed.Store(time.Now().UnixNano())
 		v.events.opened.Add(1)
+		v.diag.noteOpened(transport)
 		return p, nil
 	}
 	return nil, last
 }
 
-func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials) (*turnWire, error) {
+func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials) (*turnWire, relayTransport, error) {
 	e.mu.Lock()
 	start := e.next
 	e.next++
@@ -343,24 +348,26 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	}
 	e.mu.Unlock()
 	if len(order) == 0 {
-		return nil, errRelayUnreachable
+		return nil, 0, errRelayUnreachable
 	}
 	var last error
 	for _, relay := range order {
 		w, err := openTURNTarget(ctx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData, PublicOnly: e.publicOnly})
+		transport := transportOf(relay)
 		if err == nil {
-			return w, nil
+			return w, transport, nil
 		}
+		v.diag.noteOpenFailed(transport, openFault(err, transport))
 		err = relayError(err)
 		if errors.Is(err, errTURNAuth) || ctx.Err() != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		e.mu.Lock()
 		e.cooldown[relay] = time.Now().Add(relayCooldown)
 		e.mu.Unlock()
 		last = err
 	}
-	return nil, last
+	return nil, 0, last
 }
 
 // takeIdle returns a healthy idle allocation of e, newest first, or nil. One
@@ -501,6 +508,7 @@ type turnLease struct {
 	stop     chan struct{}
 	once     sync.Once
 	heard    atomic.Int64 // unix nanoseconds of the last packet from the exit; 0 before the first
+	since    time.Time    // when the session took the path
 	dropped  atomic.Bool  // closed on purpose by the session, not lost
 	retiring atomic.Bool  // a replacement is being opened or is up
 	out      chan []byte  // stream relays (TLS): writes must not block the session
@@ -527,6 +535,9 @@ func (l *turnLease) Read(b []byte) (int, error) {
 			default:
 			}
 			l.heard.Store(time.Now().UnixNano())
+			if !l.p.answered.Load() && l.p.answered.CompareAndSwap(false, true) {
+				l.p.v.diag.noteAnswered(l.p.transport)
+			}
 			l.p.v.bytes.Add(int64(len(d)))
 			l.s.agg.n.Add(int64(len(d)))
 			return copy(b, inner), nil
@@ -591,6 +602,7 @@ func (l *turnLease) Close() error {
 		s.mu.Unlock()
 		l.p.e.live.Add(-1)
 		l.p.v.live.Add(-1)
+		l.p.v.diag.noteUp(l.p.transport, -1)
 		if !l.dropped.Load() && !ended {
 			l.p.v.events.lost.Add(1)
 		}
@@ -601,6 +613,10 @@ func (l *turnLease) Close() error {
 		if l.heard.Load() != 0 && recent && (l.dropped.Load() || ended) && !l.p.stale.Load() {
 			l.p.v.putIdle(l.p, l.dropped.Load() && !ended)
 		} else {
+			// Given up: count why, unless the route itself is closing.
+			if !l.p.v.closed.Load() {
+				l.p.v.diag.noteDeath(l.p.transport, l.deathOf(ended), l.p.answered.Load())
+			}
 			l.p.release()
 		}
 	})
@@ -724,7 +740,7 @@ func (s *turnV2Session) dial(ctx context.Context) (mpath.Path, error) {
 }
 
 func (s *turnV2Session) lease(p *turnPath) *turnLease {
-	l := &turnLease{p: p, s: s, stop: make(chan struct{})}
+	l := &turnLease{p: p, s: s, stop: make(chan struct{}), since: time.Now()}
 	if p.wire.stream {
 		l.out = make(chan []byte, 64)
 		go l.writer()
@@ -739,6 +755,7 @@ func (s *turnV2Session) lease(p *turnPath) *turnLease {
 	s.mu.Unlock()
 	p.e.live.Add(1)
 	s.v.live.Add(1)
+	s.v.diag.noteUp(p.transport, 1)
 	return l
 }
 
@@ -861,8 +878,16 @@ func (s *turnV2Session) maintain() {
 				if err == nil {
 					continue
 				}
-				if errors.Is(err, errTURNAuth) {
+				fault := faultTimeout
+				switch {
+				case errors.Is(err, errTURNAuth):
 					l.p.e.creds.Invalidate(l.p.gen)
+					fault = faultAuth
+				case !errors.Is(err, errTURNTimeout) && !errors.Is(err, context.DeadlineExceeded):
+					fault = openFault(err, l.p.transport)
+				}
+				if s.ctx.Err() == nil {
+					l.p.fault.Store(int32(fault))
 				}
 				l.p.stale.Store(true)
 				go s.replace(l, true)
@@ -1013,6 +1038,11 @@ type TURNProviderStats struct {
 	Idle     int    `json:"idle"`             // allocations kept for the next session
 	Paced    string `json:"paced,omitempty"`  // registration or flows: why the provider is not asked
 	NextS    int    `json:"next_s,omitempty"` // seconds until it may be asked again
+	// The last error of the provider since the app started: its class, the
+	// step it happened at and how long ago.
+	Error     string `json:"error,omitempty"`
+	ErrorStep string `json:"error_step,omitempty"`
+	ErrorAgeS *int   `json:"error_age_s,omitempty"`
 }
 
 // TURNPathEvents counts what happened to the paths since the app started.
@@ -1038,7 +1068,12 @@ type TURNPathStats struct {
 	Provider  string              `json:"provider"`    // last outcome, one word per provider: none, ok, refused, error, paced
 	Providers []TURNProviderStats `json:"providers"`
 	Events    TURNPathEvents      `json:"events"`
-	Line      string              `json:"line"` // "relay route <id>: 4/4 paths, 780 KB/s, 0.2% resent, credentials 5-15 min, provider ok"
+	// Transport is how the paths reach their relays now ("udp", "tcp", "tls",
+	// joined by "+" when mixed), or of the last attempt when none is up.
+	Transport  string                        `json:"transport,omitempty"`
+	Transports map[string]TURNTransportStats `json:"transports,omitempty"`
+	Deaths     *TURNPathDeaths               `json:"deaths,omitempty"`
+	Line       string                        `json:"line"` // "relay route <id>: 4/4 paths, 780 KB/s, 0.2% resent, credentials 5-15 min, provider ok"
 }
 
 func credAgeBucket(age time.Duration, have bool) string {
@@ -1074,7 +1109,9 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	haveAny := false
 	var outcomes []string
 	var pacedNotes []string
+	var offered [numTransports]int
 	for _, e := range v.entries {
+		e.creds.offered(&offered)
 		age, have, outcome := e.creds.Snapshot()
 		if have {
 			haveAny = true
@@ -1100,6 +1137,10 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 			ps.Paced, ps.NextS = what, int(next.Seconds())
 			pacedNotes = append(pacedNotes, " ("+pacedText(what, next)+")")
 		}
+		if class, step, ago := e.creds.lastFault(); class != "" {
+			secs := int(ago.Seconds())
+			ps.Error, ps.ErrorStep, ps.ErrorAgeS = class, step, &secs
+		}
 		s.Providers = append(s.Providers, ps)
 	}
 	s.Creds, s.Provider = credAgeBucket(oldest, haveAny), strings.Join(outcomes, ",")
@@ -1118,6 +1159,7 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 	if sent > 0 {
 		s.ResentPct = float64(int(float64(resent)*1000/float64(sent)+0.5)) / 10
 	}
+	v.diag.report(s, offered, now)
 	ev := &v.events
 	s.Events = TURNPathEvents{Opened: ev.opened.Load(), Reused: ev.reused.Load(), Lost: ev.lost.Load(), Rejoins: ev.rejoins.Load(), GraceEnded: ev.graceEnded.Load(), Resets: ev.resets.Load()}
 	word := "provider"
