@@ -50,7 +50,6 @@ const (
 	extReadTimeout  = 15 * time.Second
 	extMaxRelays    = 8
 	extFilePrefix   = "relay-ext-"
-	extDefaultUA    = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 )
 
 type extProvider struct {
@@ -119,13 +118,14 @@ func newExtProvider(cfg map[string]string, dir ...string) (*extProvider, error) 
 	return p, nil
 }
 
-// userAgent is the browser string both requests of a flow send: the entry's
-// "ua" setting, or a common desktop browser's.
-func (p *extProvider) userAgent() string {
+// headers are what one request of a flow sends: the defaults, with the
+// entry's "ua" setting as the browser string if it has one.
+func (p *extProvider) headers(mode, origin string, target *url.URL) http.Header {
+	h := defaultHeaders(mode, origin, target)
 	if p.ua != "" {
-		return p.ua
+		h.Set("User-Agent", p.ua)
 	}
-	return extDefaultUA
+	return h
 }
 
 func (p *extProvider) Kind() string { return "external-services" }
@@ -249,9 +249,13 @@ func (p *extProvider) flow(ctx context.Context) (Credentials, time.Time, error) 
 	if err := p.pace(ctx); err != nil {
 		return Credentials{}, time.Time{}, fail("socket", classNetwork)
 	}
-	hdr := http.Header{}
-	hdr.Set("Origin", cu.Scheme+"://"+cu.Host)
-	hdr.Set("User-Agent", p.userAgent())
+	wu, err := url.Parse(wsURL)
+	if err != nil {
+		return Credentials{}, time.Time{}, fail("socket", classRejected)
+	}
+	origin := cu.Scheme + "://" + cu.Host
+	hdr := p.headers("websocket", origin, wu)
+	hdr.Set("Origin", origin)
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	wc, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{Subprotocols: []string{"xmpp"}, HTTPHeader: hdr, HTTPClient: p.wsClient})
@@ -317,7 +321,7 @@ func (p *extProvider) getConfig(ctx context.Context, u *url.URL) (string, error)
 	if err != nil {
 		return "", fail(classConfig)
 	}
-	req.Header.Set("User-Agent", p.userAgent())
+	req.Header = p.headers("cors", "", u)
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return "", fail(classNetwork)

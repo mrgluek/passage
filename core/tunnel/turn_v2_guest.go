@@ -38,7 +38,8 @@ import (
 // on every fetch; each is one JSON step. Every other key is a text variable
 // for {name} placeholders. Built-in placeholders: {uuid} (new each time),
 // {now} (Unix seconds) and {device} (a random identifier kept with the guest).
-// "ua", "origin" and "referer" set those headers on every request;
+// "ua", "origin" and "referer" set those headers on every request, and
+// "headers" (a JSON object, see parseRouteHeaders) adds a few more;
 // "relay_transport" ("auto", the default, "udp", "tcp" or "turns") keeps the
 // scheme and transport the service offered, or forces one;
 // "refuse_words" adds comma-separated words that mark a refusal.
@@ -101,6 +102,7 @@ type guestProvider struct {
 	reg, call   []guestStep
 	cfg         map[string]string
 	refuseWords []string
+	headers     http.Header // the route's "headers" setting
 	dir         string
 	file        string // name of the guest file in dir; differs per provider entry
 	client      *http.Client
@@ -170,6 +172,12 @@ func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider,
 	for k, v := range cfg {
 		switch {
 		case guestStepKey.MatchString(k):
+		case k == "headers":
+			h, ok := parseRouteHeaders(v)
+			if !ok {
+				return nil, bad
+			}
+			g.headers = h
 		case k == "refuse_words":
 			for _, w := range strings.Split(v, ",") {
 				if w = strings.ToLower(strings.TrimSpace(w)); w != "" {
@@ -554,6 +562,10 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return fail(classConfig)
+	}
+	req.Header = defaultHeaders("cors", r.g.cfg["origin"], u)
+	for k, v := range r.g.headers {
+		req.Header[k] = v
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
