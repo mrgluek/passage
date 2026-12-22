@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -109,11 +111,13 @@ type guestProvider struct {
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) error
 
-	mu       sync.Mutex // one flow at a time
-	guest    *guestRecord
-	loaded   bool
-	lastAt   time.Time
-	flows    []time.Time
+	mu     sync.Mutex // one flow at a time
+	guest  *guestRecord
+	loaded bool
+	lastAt time.Time
+	flows  []time.Time
+	// reached: the flow under way got a connection to the service.
+	reached  atomic.Bool
 	regAt    time.Time // last registration attempt the service answered
 	regFails int       // failed attempts in a row where the service answered
 	// regNetFails counts failed attempts in a row that got no reply, the last
@@ -295,8 +299,9 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 		return Credentials{}, &providerError{class: classPaced}
 	}
 	g.flows = append(g.flows, now)
-
 	g.saveState()
+	g.reached.Store(false)
+	defer g.settleFlow()
 	fresh := false
 	if g.guest == nil {
 		if err := g.register(ctx); err != nil {
@@ -321,6 +326,17 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 		}
 	}
 	return c, err
+}
+
+// settleFlow gives back the hourly slot of a flow that never connected to the
+// service: the cap is there to spare the service, and a network outage must
+// not use it up. The caller's backoff spaces such attempts.
+func (g *guestProvider) settleFlow() {
+	if g.reached.Load() || len(g.flows) == 0 {
+		return
+	}
+	g.flows = g.flows[:len(g.flows)-1]
+	g.saveState()
 }
 
 // registerPaced reports a registration that must wait: attempts are spaced
@@ -565,8 +581,13 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 		}
 		req.Header.Set(k, v)
 	}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { r.g.reached.Store(true) },
+	}))
 	resp, err := r.g.client.Do(req)
 	if err != nil {
+		// A kept connection that no longer answers must not serve the next flow.
+		r.g.client.CloseIdleConnections()
 		// The error text holds the address: never keep it.
 		return &providerError{step: label, class: classNetwork, transport: !stopped(ctx), cancelled: stopped(ctx)}
 	}
