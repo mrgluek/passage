@@ -694,7 +694,7 @@ func collectLinks(args []string, fileText string, fromFile bool) ([]linkItem, er
 // is skipped with a note, so a stale line cannot stop every start.
 func importLinks(cfg tunnel.Config, items []linkItem, warn io.Writer) (tunnel.Config, error) {
 	for _, item := range items {
-		next, err := importLinkItem(cfg, item.text, len(items) > 1)
+		next, held, err := importLinkItem(cfg, item.text, len(items) > 1)
 		if errors.Is(err, tunnel.ErrSubscriptionClosed) {
 			fmt.Fprintf(warn, "passage-cli: %s: subscription is closed, skipped (remove the line, or use -subscribe-remove)\n", item.label)
 			continue
@@ -702,26 +702,30 @@ func importLinks(cfg tunnel.Config, items []linkItem, warn io.Writer) (tunnel.Co
 		if err != nil {
 			return cfg, fmt.Errorf("%s: %w", item.label, err)
 		}
+		if len(held) > 0 {
+			fmt.Fprintf(warn, "passage-cli: %s: route %s is kept from the subscription\n", item.label, strings.Join(held, ", "))
+		}
 		cfg = next
 	}
 	return cfg, nil
 }
 
 // importLinkItem adds one link to cfg. A link that replaces the saved routes
-// is refused when several links are given.
-func importLinkItem(cfg tunnel.Config, text string, several bool) (tunnel.Config, error) {
-	result, err := tunnel.ImportLink(cfg, text, false)
+// is refused when several links are given. The second result names the link's
+// routes that a trusted subscription holds and keeps.
+func importLinkItem(cfg tunnel.Config, text string, several bool) (tunnel.Config, []string, error) {
+	result, err := tunnel.ImportStartupLink(cfg, text)
 	if err == nil && result.Mode == "subscribe" {
 		result, err = tunnel.SubscribeLink(cfg, text, false)
 	}
 	if err != nil {
-		return cfg, err
+		return cfg, nil, err
 	}
 	if result.Collision {
-		return cfg, errors.New("route id or signer collision; remove the old subscription first")
+		return cfg, nil, errors.New("route id or signer collision; remove the old subscription first")
 	}
 	if several && result.Mode == "replace" {
-		return cfg, errors.New("replaces the saved routes; use it as the only link")
+		return cfg, nil, errors.New("replaces the saved routes; use it as the only link")
 	}
-	return result.Config, nil
+	return result.Config, result.Held, nil
 }

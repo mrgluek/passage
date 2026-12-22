@@ -9,6 +9,12 @@
 - Relay credentials: a paused registration or hourly limit no longer lengthens the backoff after the next real error, expired credentials are not reused when a refresh fails, and entries without registration steps get their own guest files.
 - Addresses with an IPv6 zone are not accepted as public. Saved state keeps only lists a subscription supplied, not `-canaries`, `-references` or static link settings.
 - Stall checks log one line per change instead of one per period.
+- Relay credentials: attempts that never connect to the external call service no longer use up the hourly limit, so the route is back soon after the network is. Refreshing credentials that still work no longer makes a connection wait.
+- A reserve route is tried when a regular route fails in a browser connection, is busy or is still waiting for credentials.
+- Your own proxy (`my`) is not paused after an attempt that was only cancelled because another route was faster.
+- A destination that one route refuses while another route is down no longer marks every route as failed.
+- An upload that gets stuck is noticed after about 40 seconds on a plain TCP connection (Android, Linux, macOS).
+- `passage-cli`: a link given at every start no longer stops it when a subscription holds a route with the same id; the subscription's route is kept.
 - Report, relay routes: the transport in use (UDP, TCP or TLS), how many relay addresses of each are offered, why paths ended before or after the first data, and each provider's last error. A registration pause also shows while the provider is in error.
 - Report and log, site list: the tunnel is named with its route, a connection moved to another route says which, attempts and replies are counted per route, and "refused by exit" is now "not allowed", "unreachable" or "network".
 

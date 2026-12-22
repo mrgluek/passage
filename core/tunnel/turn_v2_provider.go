@@ -216,10 +216,20 @@ func (m *credManager) Gen() int {
 	return m.gen
 }
 
-// Get returns usable credentials: the cached ones while they are fresh, a new
-// fetch when they are old or were rejected. A failed proactive fetch keeps
-// the cached ones.
+// Get returns usable credentials without waiting while the cached ones still
+// work: a refresh then runs in the background. It waits for a fetch only when
+// there are none, or they were rejected or have expired.
 func (m *credManager) Get(ctx context.Context) (Credentials, int, error) {
+	return m.get(ctx, false)
+}
+
+// Renew is Get for upkeep that is in no hurry: it waits for a due fetch, so
+// the new credentials are used at once. A failed one keeps the cached ones.
+func (m *credManager) Renew(ctx context.Context) (Credentials, int, error) {
+	return m.get(ctx, true)
+}
+
+func (m *credManager) get(ctx context.Context, wait bool) (Credentials, int, error) {
 	m.mu.Lock()
 	now := m.now()
 	if !m.due(now) {
@@ -227,15 +237,24 @@ func (m *credManager) Get(ctx context.Context) (Credentials, int, error) {
 		m.mu.Unlock()
 		return c, gen, nil
 	}
+	// cached is set when the caller need not wait for the fetch.
+	var cached *Credentials
+	gen := m.gen
+	if !wait && m.usableLocked(now) {
+		c := *m.cur
+		cached = &c
+	}
 	if f := m.flight; f != nil {
 		m.mu.Unlock()
+		if cached != nil {
+			return *cached, gen, nil
+		}
 		return m.wait(ctx, f)
 	}
 	if now.Before(m.until) {
 		err := m.lastErr
 		have := m.usableLocked(now)
 		var c Credentials
-		gen := m.gen
 		if have {
 			c = *m.cur
 		}
@@ -250,6 +269,9 @@ func (m *credManager) Get(ctx context.Context) (Credentials, int, error) {
 	m.attempt = now
 	m.mu.Unlock()
 	go m.fetch(f)
+	if cached != nil {
+		return *cached, gen, nil
+	}
 	return m.wait(ctx, f)
 }
 

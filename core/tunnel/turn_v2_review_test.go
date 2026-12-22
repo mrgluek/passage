@@ -118,7 +118,7 @@ func TestCredentialsAnsweredFromACacheDoNotRotatePaths(t *testing.T) {
 		t.Fatalf("%d %v", gen, err)
 	}
 	now = now.Add(credRefetchAge + time.Minute)
-	_, gen, err := m.Get(context.Background())
+	_, gen, err := m.Renew(context.Background())
 	if err != nil || gen != 1 || p.calls.Load() != 2 {
 		t.Fatalf("gen %d, %d fetches, %v: unchanged credentials started a new generation", gen, p.calls.Load(), err)
 	}
