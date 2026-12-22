@@ -368,8 +368,13 @@ var errLadderStall = errors.New("stall")
 func ladderDialError(err error, host string) string {
 	said := []string{shortError(err)}
 	var route *routeFailure
-	if errors.As(err, &route) && route.cause != nil {
-		said = []string{shortError(route.cause), said[0]} // the cause says more
+	if errors.As(err, &route) {
+		if route.stage == "dns" { // the lookup of the route's own server
+			return "no such host"
+		}
+		if route.cause != nil {
+			said = []string{shortError(route.cause), said[0]} // the cause says more
+		}
 	}
 	for _, s := range said {
 		switch {
@@ -381,6 +386,8 @@ func ladderDialError(err error, host string) string {
 			return "reset"
 		case strings.Contains(s, "certificate"), strings.Contains(s, "untrusted"):
 			return "bad certificate"
+		case strings.Contains(s, "no such host"):
+			return "no such host"
 		}
 	}
 	masked := strings.ReplaceAll(shortError(err), host, "server")

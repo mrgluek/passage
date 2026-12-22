@@ -322,11 +322,12 @@ func TestSizeLadderConnectionErrors(t *testing.T) {
 		dial         dialFunc
 		stage, class string
 	}{
-		"refused":         {errDial(errors.New("dial tcp 192.0.2.1:443: connect: connection refused")), "connect", "refused"},
-		"reset":           {errDial(errors.New("read tcp: connection reset by peer")), "connect", "reset"},
-		"timeout":         {errDial(context.DeadlineExceeded), "connect", "timeout"},
-		"a route's cause": {errDial(failed(errWSSUpgrade, syscall.ECONNREFUSED)), "connect", "refused"},
-		"an address":      {errDial(errors.New("no path to 192.0.2.7")), "connect", "no path to " + reporttext.Address},
+		"refused":          {errDial(errors.New("dial tcp 192.0.2.1:443: connect: connection refused")), "connect", "refused"},
+		"reset":            {errDial(errors.New("read tcp: connection reset by peer")), "connect", "reset"},
+		"timeout":          {errDial(context.DeadlineExceeded), "connect", "timeout"},
+		"a route's cause":  {errDial(failed(errWSSUpgrade, syscall.ECONNREFUSED)), "connect", "refused"},
+		"a route's lookup": {errDial(failed(errWSSUpgrade, &net.DNSError{Err: "server misbehaving"})), "connect", "no such host"},
+		"an address":       {errDial(errors.New("no path to 192.0.2.7")), "connect", "no path to " + reporttext.Address},
 		"a hanging dial": {func(ctx context.Context, _, _ string) (net.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
