@@ -550,7 +550,10 @@ func dialFallback(env *fallbackEnv, wait time.Duration) (net.Conn, error) {
 // A sole udp address that does not open is tried twice at once, and the same
 // dial goes on to tcp: no wait for the relay cooldown or a second dial.
 func TestTURNSoleBlockedUDPSwitchesWithinOneDial(t *testing.T) {
-	for mode, limit := range map[string]time.Duration{"silent": 17 * time.Second, "refused": 4 * time.Second} {
+	// Two attempts of 6 s at most: not every system reports a closed udp port,
+	// and then it is as silent as a blocked one.
+	const limit = 17 * time.Second
+	for _, mode := range []string{"silent", "refused"} {
 		t.Run(mode, func(t *testing.T) {
 			env := fallbackFixture(t, "", false)
 			blockedUDP(t, env, mode)
