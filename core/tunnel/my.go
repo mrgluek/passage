@@ -95,7 +95,9 @@ func newMyClient(s string) (*myClient, error) {
 func (c *myClient) DialContext(ctx context.Context, _, target string) (net.Conn, error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", c.addr)
 	if err != nil {
-		c.ready.Store(false)
+		if !errors.Is(err, context.Canceled) {
+			c.ready.Store(false)
+		}
 		return nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {

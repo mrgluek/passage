@@ -305,6 +305,31 @@ func TestEarlySmartStallIsMarked(t *testing.T) {
 	}
 }
 
+func TestLateSmartStallNamesTheStrategy(t *testing.T) {
+	stallWait(t, 50*time.Millisecond)
+	old := siteStallEarlyAge
+	siteStallEarlyAge = 10 * time.Millisecond
+	t.Cleanup(func() { siteStallEarlyAge = old })
+	tt := newBrowserTunnel(t, testSites, failDialer(new(atomic.Int32)), echoDialer("t:", new(atomic.Int32)))
+	tt.strategies = []strategy{{"tlsfrag:1", answerN(3000)}}
+	line := stallAfter(t, tt, "example.org", 3000)
+	if !strings.Contains(line, "stalled on smart:tlsfrag:1 after") || !strings.HasSuffix(line, "(not marked)") {
+		t.Fatalf("%q", line)
+	}
+	// The statistics count the route, not the strategy.
+	l := tt.siteDiag()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.stats) == 0 {
+		t.Fatal("no statistics")
+	}
+	for k := range l.stats {
+		if strings.HasPrefix(k.route, "smart:") {
+			t.Fatalf("row %q", k.route)
+		}
+	}
+}
+
 func TestLateQuietIsNotMarked(t *testing.T) {
 	stallWait(t, 50*time.Millisecond)
 	// After 200 KB.
