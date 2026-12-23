@@ -66,7 +66,7 @@ def main():
                 run("codesign", "--force", "--sign", "-", str(app))
             name = f"passage-9.0.2-darwin-{target}.zip"
             run("ditto", "-c", "-k", str(new), str(dist / name))
-            for suffix in ("arm64.apk", "armv7.apk", "x86_64.apk", "windows-amd64.zip", f"darwin-{'amd64' if target == 'arm64' else 'arm64'}.zip"):
+            for suffix in ("arm64.apk", "armv7.apk", "x86_64.apk", "windows-amd64.zip", f"darwin-{'amd64' if target == 'arm64' else 'arm64'}.zip", "linux-amd64.tar.gz", "linux-arm64.tar.gz"):
                 (dist / f"passage-9.0.2-{suffix}").write_bytes(b"fixture")
             run("go", "run", "./cmd/passage-update-manifest", "sign", "9.0.2", str(dist), cwd=ROOT / "core", env=env)
             settings = work / "settings"

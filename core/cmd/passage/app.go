@@ -1404,6 +1404,15 @@ func (a *App) copyReport(text string, out map[string]any) (any, error) {
 	return out, nil
 }
 
+// noteUpdateRolledBack says at the start that an update was undone.
+func (a *App) noteUpdateRolledBack() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.event("update: the new version did not start, the previous one is back")
+	a.subscriptionNotice = a.t.F("update_rolled_back")
+	a.updater.state, a.updater.err = "error", a.subscriptionNotice
+}
+
 // appUsed: an app has sent traffic through the proxy, or a browser site
 // answered through the browser port.
 func appUsed(st tunnel.Status) bool {

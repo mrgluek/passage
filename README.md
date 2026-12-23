@@ -287,10 +287,13 @@ without spaces in its path: some window managers cannot open links otherwise.
 
 **Run.** At the first start Passage adds itself to the applications menu and
 opens `passage://` links from then on. A link is imported only after you
-confirm it in the window. There is no tray icon: Passage keeps running when
-you close the browser tab, starting it again opens the window, and **Quit
-Passage** at the bottom of the window stops it. In a terminal `passage -quit`
-does the same and `passage -url` prints the window's address. Without a
+confirm it in the window. Passage keeps running when you close the browser
+tab; starting it again opens the window. Desktops with a system tray (KDE,
+Xfce, Cinnamon, most window manager bars) show a tray icon with the window,
+start and stop, the route and Quit. GNOME shows it only with an AppIndicator
+extension; without one, use the window: **Quit Passage** at its bottom stops
+the program. In a terminal `passage -quit` does the same and `passage -url`
+prints the window's address. Without a
 desktop session (over SSH, for example) Passage prints the address instead of
 opening a browser; it answers only on `127.0.0.1` and only to your own user.
 The window has no system proxy switch: set the proxy in each app, or the
@@ -306,9 +309,15 @@ everything stays in that folder. The key to the encrypted files is
 It writes `~/.config/autostart/info.gluek.passage.desktop`; Passage then
 starts without opening a window.
 
-**Update.** There is no in-app update yet. Quit Passage, unpack the new
-version and start it once; if the folder's name changed, turn **Start Passage
-when I sign in** on again.
+**Update.** Settings → **Updates** checks for a new version, downloads it
+and, after you confirm, replaces `passage` and `passage-iroh` in the same
+folder and restarts; the open window reloads and **Start Passage when I sign
+in** stays on. If the new version does not start, the previous one comes
+back. Passage checks once a day while the proxy runs, which you can turn off
+there. In a folder you cannot write to, the new archive is saved to your
+download folder instead. To update by hand, quit Passage, unpack the new
+version and start it once; if the folder's name changed, turn start at
+sign-in on again.
 
 **Uninstall.** Run `passage -uninstall`, which stops Passage and removes the
 menu entry, the sign-in entry and the icon. Then delete the program's folder,

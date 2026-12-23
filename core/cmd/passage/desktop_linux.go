@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,10 +38,12 @@ var (
 //go:embed icons/passage.svg
 var iconSVG []byte
 
-// runDesktop runs the Linux app: the proxy, with the window in a browser.
-// There is no tray; starting Passage again opens the window.
+// runDesktop runs the Linux app: the proxy, with the window in a browser and,
+// where the desktop has one, a tray icon. Starting Passage again opens the
+// window.
 func runDesktop(dir string, autostart bool) {
 	hideLink()
+	start := takeStartState()
 	override := ""
 	if flag.Lookup("dir").Value.String() != "" {
 		override = dir
@@ -60,6 +63,12 @@ func runDesktop(dir string, autostart bool) {
 		return
 	}
 	var inst *instance
+	if start.trial { // the one that started it has just let go
+		var err error
+		if inst, err = claimSoon(dir, 10*time.Second); err != nil {
+			fatal(err)
+		}
+	}
 	for inst == nil {
 		var err error
 		if inst, err = claimInstance(dir, os.Getenv("XDG_RUNTIME_DIR")); err != nil {
@@ -94,24 +103,48 @@ func runDesktop(dir string, autostart bool) {
 		}
 	}()
 
-	a := newApp(dir, version, irohHelper(), language(posixLocale(os.Getenv)), linuxPlatform{dir: override})
+	run := &linuxRun{stop: stop}
+	a := newApp(dir, version, irohHelper(), language(posixLocale(os.Getenv)), linuxPlatform{dir: override, run: run})
+	run.app = a
 	if n := tunnel.SweepStaleHelpers(irohHelper(), filepath.Join(a.path(dataName), "iroh")); n > 0 {
 		a.event("stopped %d helper(s) left by an earlier run", n)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		fatal(err)
+	// After an update the window keeps its address, so the open page goes on.
+	var ln net.Listener
+	if start.port != 0 {
+		ln = listenAgain(start.port)
+	}
+	sameWindow := ln != nil
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			fatal(err)
+		}
 	}
 	ui := newWebUI(a, stop)
+	if sameWindow {
+		ui.token = start.token
+	}
+	if start.failed {
+		a.noteUpdateRolledBack()
+	}
 	if startupLink != "" {
 		ui.addImport(startupLink)
 	}
 	srv := &http.Server{Handler: ui.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ownerListener{ln})
+	window := ui.url(ln.Addr())
+	var tray *linuxTray
+	if !start.trial && graphical() {
+		tray = startTray(a, func() { openWindow(window) }, stop)
+		a.changed = tray.update
+	}
 	done := make(chan struct{})
 	go func() { a.run(ctx); close(done) }()
-	window := ui.url(ln.Addr())
 	inst.serve(func(req instanceRequest) instanceReply {
+		if start.trial && req.Cmd != "quit" {
+			return instanceReply{Error: "Passage is updating, try again in a few seconds"}
+		}
 		switch req.Cmd {
 		case "open":
 			if req.Link != "" {
@@ -124,19 +157,27 @@ func runDesktop(dir string, autostart bool) {
 		return instanceReply{URL: window}
 	}, stop)
 	// A copy tried with -dir leaves the menu alone.
-	if override == "" && graphical() {
+	if override == "" && graphical() && !start.trial {
 		go func() {
 			if err := installDesktopFiles(); err != nil {
 				a.event("menu entry not written: %v", err)
 			}
 		}()
 	}
-	if !autostart || startupLink != "" {
+	switch {
+	case start.trial:
+		go reportHealthy(ctx)
+	case start.port != 0: // the page reloads by itself, unless its address is gone
+		if !sameWindow {
+			openWindow(window)
+		}
+	case !autostart || startupLink != "":
 		fmt.Fprintf(os.Stderr, "Passage %s is running, settings in %s\nTo stop it: the Quit button in the window, Ctrl+C here, or passage -quit\n", version, dir)
 		openWindow(window)
 	}
 
 	<-ctx.Done()
+	tray.stop()
 	shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if srv.Shutdown(shutdown) != nil {
@@ -145,6 +186,59 @@ func runDesktop(dir string, autostart bool) {
 	if !waitDone(done, quitWaitLimit) {
 		tunnel.KillHelpers() // no helper may outlive the app
 		a.event("app quit: stop did not finish in %s", quitWaitLimit)
+	}
+	update := run.finished()
+	if update == nil {
+		return
+	}
+	inst.close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	err := finishUpdate(update, os.Args[1:len(os.Args)-flag.NArg()], port, ui.token)
+	showError(err.Error())
+	fmt.Fprintln(os.Stderr, "passage:", err)
+}
+
+// linuxRun is what the platform needs of the running program.
+type linuxRun struct {
+	app  *App
+	stop func()
+
+	mu      sync.Mutex // held while an update replaces the files
+	stopped bool
+	pending *linuxUpdate
+}
+
+// finished waits for a replacement in progress and lets no other one start.
+func (r *linuxRun) finished() *linuxUpdate {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	return r.pending
+}
+
+// claimSoon claims dir, waiting for the holder to let go.
+func claimSoon(dir string, limit time.Duration) (*instance, error) {
+	for deadline := time.Now().Add(limit); ; time.Sleep(100 * time.Millisecond) {
+		inst, err := claimInstance(dir, os.Getenv("XDG_RUNTIME_DIR"))
+		if inst != nil || err != nil {
+			return inst, err
+		}
+		if !time.Now().Before(deadline) {
+			return nil, errors.New("another Passage runs with these settings")
+		}
+	}
+}
+
+// listenAgain takes the port back, or returns nil when another program did.
+func listenAgain(port int) net.Listener {
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			return ln
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
 	}
 }
 
@@ -278,7 +372,10 @@ func ownPeer(c net.Conn) bool {
 	return false
 }
 
-type linuxPlatform struct{ dir string } // dir: the -dir given, or ""
+type linuxPlatform struct {
+	dir string // the -dir given, or ""
+	run *linuxRun
+}
 
 // linuxTexts: the window shows the Linux wording.
 func (linuxPlatform) linuxTexts() {}
@@ -381,11 +478,6 @@ func (p linuxPlatform) setAutostart(on bool) error {
 		return err
 	}
 	return writeShared(path, []byte(autostartEntry(exe, command)))
-}
-
-func (linuxPlatform) updateTarget() string { return "" }
-func (linuxPlatform) applyUpdate(string, string) error {
-	return errors.New("updates are not supported here")
 }
 
 // writeShared writes a file the desktop reads, unless it already has data.

@@ -233,7 +233,13 @@ func (a *App) downloadUpdate() error {
 		return err
 	}
 	offer, client, target := a.updater.offer, a.updateClientLocked(), a.os.updateTarget()
-	dest := func(f update.File) string { return filepath.Join(cache, f.SHA256+".zip") }
+	dest := func(f update.File) string {
+		ext := ".zip"
+		if strings.HasSuffix(f.Name, ".tar.gz") {
+			ext = ".tar.gz"
+		}
+		return filepath.Join(cache, f.SHA256+ext)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.updater.state, a.updater.err, a.updater.detail, a.updater.cancel, a.updater.checkFailed = "downloading", "", "", cancel, false
 	a.updater.done, a.updater.total = 0, offer.File.Size

@@ -19,7 +19,7 @@ func TestSignDesktopTargets(t *testing.T) {
 	t.Setenv("PASSAGE_UPDATE_PUBLIC_KEY", "")
 	t.Setenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY", "")
 	dir := t.TempDir()
-	names := []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-x86_64.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip"}
+	names := []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-x86_64.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip", "passage-1.0.1-linux-amd64.tar.gz", "passage-1.0.1-linux-arm64.tar.gz"}
 	for _, name := range names {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
 			t.Fatal(err)
@@ -36,7 +36,7 @@ func TestSignDesktopTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{"arm64", "armv7", "x86_64", "windows-amd64", "darwin-arm64", "darwin-amd64"} {
+	for _, target := range []string{"arm64", "armv7", "x86_64", "windows-amd64", "darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64"} {
 		if manifest.Files[target].Size == 0 {
 			t.Fatal("missing", target)
 		}
@@ -87,7 +87,7 @@ func signWithKeys(t *testing.T, current, next func(public ed25519.PublicKey) str
 	t.Setenv("PASSAGE_UPDATE_PUBLIC_KEY", current(other))
 	t.Setenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY", next(public))
 	dir := t.TempDir()
-	for _, name := range []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-x86_64.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip"} {
+	for _, name := range []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-x86_64.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip", "passage-1.0.1-linux-amd64.tar.gz", "passage-1.0.1-linux-arm64.tar.gz"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -118,12 +118,31 @@ func TestSignNeedsX86File(t *testing.T) {
 	t.Setenv("PASSAGE_UPDATE_PUBLIC_KEY", "")
 	t.Setenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY", "")
 	dir := t.TempDir()
-	for _, name := range []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip"} {
+	for _, name := range []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip", "passage-1.0.1-linux-amd64.tar.gz", "passage-1.0.1-linux-arm64.tar.gz"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := sign("1.0.1", dir); err == nil {
 		t.Fatal("signed without the x86_64 APK")
+	}
+}
+
+func TestSignNeedsLinuxFiles(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PASSAGE_UPDATE_KEY", base64.RawURLEncoding.EncodeToString(private.Seed()))
+	t.Setenv("PASSAGE_UPDATE_PUBLIC_KEY", "")
+	t.Setenv("PASSAGE_UPDATE_NEXT_PUBLIC_KEY", "")
+	dir := t.TempDir()
+	for _, name := range []string{"passage-1.0.1-arm64.apk", "passage-1.0.1-armv7.apk", "passage-1.0.1-x86_64.apk", "passage-1.0.1-windows-amd64.zip", "passage-1.0.1-darwin-arm64.zip", "passage-1.0.1-darwin-amd64.zip", "passage-1.0.1-linux-amd64.tar.gz"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sign("1.0.1", dir); err == nil {
+		t.Fatal("signed without the arm64 Linux archive")
 	}
 }

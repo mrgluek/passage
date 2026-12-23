@@ -64,6 +64,13 @@ targets; the app asks for the first of its supported ABIs that has a file there
 ignore the `x86_64` key. Mirrors that copy the files named in `update.json`
 pick it up without a change.
 
+## Desktop apps
+
+`update.json` also lists the Windows and macOS ZIPs and, from 0.9.27, the
+Linux app's `linux-amd64` and `linux-arm64` `.tar.gz` archives; signing fails
+if one is missing. Older apps ignore the keys they do not know. A mirror must
+carry every file the manifest names, the `.tar.gz` archives too.
+
 ## Antivirus warnings
 
 The release notes are the version's CHANGELOG section. When a detection of

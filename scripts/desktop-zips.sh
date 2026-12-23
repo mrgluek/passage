@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Copies the desktop app ZIPs of a release and of the releases before it.
+# Copies the desktop app archives of a release and of the releases before it.
 # Usage: desktop-zips.sh <version> <zip-dir> <dest-dir>
-# The ZIPs of <version> must all be there. Of the versions found in <zip-dir>
-# that precede it, the newest KEEP_OLD (default 3) are copied; one of their
-# ZIPs that is missing only gives a warning. A client that was offered an
-# earlier release a few days ago can still download its file.
+# The archives of <version> must all be there. Of the versions found in
+# <zip-dir> that precede it, the newest KEEP_OLD (default 3) are copied; one of
+# their archives that is missing only gives a warning. A client that was
+# offered an earlier release a few days ago can still download its file.
 set -euo pipefail
 
 version=$1
@@ -13,9 +13,19 @@ dest=$3
 keep_old=${KEEP_OLD:-3}
 targets="windows-amd64 darwin-arm64 darwin-amd64"
 
-for target in $targets; do
-  test -f "$src/passage-$version-$target.zip" || { echo "missing passage-$version-$target.zip" >&2; exit 1; }
-  cp "$src/passage-$version-$target.zip" "$dest/"
+# files <version> lists the archives of a release. There are Linux apps from
+# 0.9.27 on.
+files() {
+  local t
+  for t in $targets; do echo "passage-$1-$t.zip"; done
+  if [[ $(printf '%s\n' 0.9.27 "${1%%-*}" | sort -V | head -n 1) == 0.9.27 ]]; then
+    for t in linux-amd64 linux-arm64; do echo "passage-$1-$t.tar.gz"; done
+  fi
+}
+
+for name in $(files "$version"); do
+  test -f "$src/$name" || { echo "missing $name" >&2; exit 1; }
+  cp "$src/$name" "$dest/"
 done
 
 old_versions=$(
@@ -28,11 +38,11 @@ old_versions=$(
   done | { grep -E '^[0-9][0-9.]*$' || true; } | sort -uV | awk -v v="$version" '$0 == v { exit } { print }' | tail -n "$keep_old"
 )
 for old in $old_versions; do
-  for target in $targets; do
-    if [ -f "$src/passage-$old-$target.zip" ]; then
-      cp "$src/passage-$old-$target.zip" "$dest/"
+  for name in $(files "$old"); do
+    if [ -f "$src/$name" ]; then
+      cp "$src/$name" "$dest/"
     else
-      echo "warning: passage-$old-$target.zip is missing, left out" >&2
+      echo "warning: $name is missing, left out" >&2
     fi
   done
 done

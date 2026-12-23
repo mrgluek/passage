@@ -210,6 +210,11 @@ jobs:
           go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
             --packages=./... --rerun-fails-report="$RUNNER_TEMP/reruns.txt" -- -race
 
+      # Without -race: the tray library has a race of its own.
+      - name: Go test (Linux tray)
+        working-directory: ./core
+        run: go test -count=1 -v -run '^TestTray$' ./cmd/passage
+
       - name: Report test reruns
         if: always()
         run: |
@@ -236,6 +241,9 @@ jobs:
         run: |
           sudo apt-get install -y -qq desktop-file-utils xdg-utils
           scripts/test-linux.sh "$RUNNER_TEMP/cli/passage-ci-linux-amd64.tar.gz"
+
+      - name: Update the Linux app from a local release
+        run: python3 -I scripts/test-linux-update.py
 
       - name: Build libpassage.so
         run: scripts/build-native.sh

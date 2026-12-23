@@ -72,6 +72,8 @@ h2 { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 .hint { color: var(--muted); font-size: 13px; margin: 2px 0; white-space: pre-line; }
 #statusCard .hint:not(#sReason) { margin-top: 10px; }
 #updateStatus { margin: 8px 0 0; }
+.web #updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.web #updateSettings > div button { margin: 0; }
 #updateDetail { overflow-wrap: anywhere; user-select: text; }
 #homeUpdateProgress { width: 100%; margin-top: 8px; }
 #staleRefresh:disabled, #staleAction:disabled { opacity: .55; cursor: default; }
@@ -350,8 +352,8 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 <div id="toast"></div>
 <div id="stopped" class="hidden" role="alert">
   <section class="card">
-    <h2 data-t="web_stopped_title"></h2>
-    <p class="hint" data-t="web_stopped_text"></p>
+    <h2 id="stoppedTitle"></h2>
+    <p class="hint" id="stoppedText"></p>
   </section>
 </div>
 
@@ -380,9 +382,26 @@ function call(method, arg = null) {
 }
 
 const $ = id => document.getElementById(id);
-// A browser window outlives the program: say so when it no longer answers.
-let quit = false;
-function showStopped(gone) { $("stopped").classList.toggle("hidden", !gone && !quit); }
+// A browser window outlives the program: say so when it no longer answers,
+// or that it restarts after an update.
+let quit = false, restarting = false;
+function showStopped(gone) {
+  const kind = restarting && !quit ? "restarting" : "stopped";
+  $("stoppedTitle").textContent = t("web_" + kind + "_title");
+  $("stoppedText").textContent = t("web_" + kind + "_text");
+  $("stopped").classList.toggle("hidden", !gone && !quit);
+}
+// The updated program answers on the same address: load its page. An update
+// that fails shows as an error in the view instead.
+function watchRestart() {
+  restarting = true;
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - started > 150000) restarting = false;
+    if (!restarting) return clearInterval(timer);
+    call("init").then(i => { if (i.run !== info.run) location.reload(); }, () => {});
+  }, 1000);
+}
 let S = {}, info = {};
 // t formats like Go: %[1]s, %[2]d.
 function t(key, ...args) {
@@ -555,6 +574,7 @@ function render(v) {
   renderPACNotice(v.pac_notice);
   setHidden("homeAutostart", !v.autostart_offer);
   $("updateSettings").classList.toggle("hidden", !u.enabled);
+  if (u.state === "error") restarting = false;
   $("updateStatus").textContent = u.error || updateText();
   const failures = u.detail.split("\n").filter(Boolean);
   $("updateDetail").textContent = failures.length > 1 ? failures.map(s => "• " + s).join("\n") : u.detail;
@@ -1056,7 +1076,8 @@ function page(name) {
 $("autoUpdate").onchange = () => call("setAutoUpdate", $("autoUpdate").checked).catch(fail);
 for (const method of ["updateCheck", "updateDownload", "updateCancel"]) $(method).onclick = () => call(method).then(refresh, fail);
 async function confirmUpdateInstall() {
-  if (await modal(t("update_install"), t("update_restart"), t("update_install"), t("cancel"))) call("updateInstall").then(refresh, fail);
+  if (!await modal(t("update_install"), t("update_restart"), t("update_install"), t("cancel"))) return;
+  call("updateInstall").then(() => { if (info.web) watchRestart(); return refresh(); }, fail);
 }
 $("updateInstall").onclick = confirmUpdateInstall;
 $("pacRestore").onclick = () => {
@@ -1310,6 +1331,7 @@ const initialized = call("init").then(i => {
   page("home");
   refresh().then(renderLang);
   if (i.web) {
+    document.documentElement.classList.add("web");
     $("quitCard").classList.remove("hidden");
     // Links opened with passage://; each one is shown and confirmed first.
     call("takeImport").then(links => (links || []).forEach(window.passageImport), fail);

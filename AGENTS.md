@@ -16,7 +16,8 @@ other apps on the phone. It has two parts:
   runs a menu bar app with a WKWebView window; settings live in
   `~/Library/Application Support/Passage`. On Linux (`desktop_linux.go`)
   the window opens in the default browser from a loopback server, one
-  instance per settings folder (`~/.config/Passage`), with no tray. Other
+  instance per settings folder (`~/.config/Passage`), with a tray icon over
+  D-Bus (`tray_linux.go`) and in-app updates (`update_linux.go`). Other
   platforms, and macOS without cgo, serve the same window on loopback for
   development.
 - `android/`: the Kotlin app (`info.gluek.passage`), a foreground service
@@ -75,7 +76,10 @@ subscription (which needs a build with `PASSAGE_LINK_AUTHOR_KEY`) or from
 c.example.org:443` (the next trusted refresh replaces them).
 
 `scripts/test-linux.sh <passage-...-linux-<arch>.tar.gz>` runs the Linux app
-from its archive with throwaway settings (on Linux; CI runs it).
+from its archive with throwaway settings, and
+`python3 -I scripts/test-linux-update.py` checks its update with a throwaway
+key and a local release (both on Linux; CI runs them). The tray test needs
+`dbus-daemon` and runs without `-race`.
 
 macOS app bundle (macOS 13+, Xcode command line tools and Rust):
 
@@ -143,7 +147,8 @@ reads, with the `PASSAGE_UPDATE_KEY` secret of the `release` environment.
 `PASSAGE_UPDATE_PUBLIC_KEY` in `release/keys.env`, built into the app; without
 it the app shows no updates. See RELEASING.md. Desktop builds use the same variables. The
 `PASSAGE_UPDATE_SOURCES` variable adds comma-separated sources: directories
-with `update.json`, the APKs and desktop app ZIPs, like `fdroid/repo`.
+with `update.json`, the APKs, desktop app ZIPs and Linux archives, like
+`fdroid/repo`.
 Run `python3 scripts/test-mac-update.py` in a macOS desktop session to check
 an app update and restart with isolated settings and temporary keys.
 
