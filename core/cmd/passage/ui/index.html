@@ -76,6 +76,9 @@ h2 { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 #homeUpdateProgress { width: 100%; margin-top: 8px; }
 #staleRefresh:disabled, #staleAction:disabled { opacity: .55; cursor: default; }
 .notice { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+#pacNoticeError { margin: 10px 0 0; overflow-wrap: anywhere; user-select: text; }
+#pacRestore { margin-top: 14px; }
+#pacRestore:disabled { opacity: .55; cursor: default; }
 #staleUpdateStatus { margin: 8px 0 0; }
 #homeUpdateReason { overflow-wrap: anywhere; user-select: text; }
 .warn { color: var(--warn); }
@@ -163,6 +166,11 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 <div id="subscriptionNotice" class="bubble hidden" aria-live="polite"><span id="subscriptionNoticeText"></span><button type="button" class="icon" id="subscriptionNoticeClose">&times;</button></div>
 
 <main id="home">
+  <section class="card hidden" id="pacNotice" aria-live="polite">
+    <p class="notice" id="pacNoticeText"></p>
+    <p class="hint warn hidden" id="pacNoticeError"></p>
+    <button class="primary wide" id="pacRestore" data-t="pac_lost_restore"></button>
+  </section>
   <section class="card hidden" id="staleRoutes" aria-live="polite">
     <p class="notice" id="staleRoutesText"></p>
     <button class="primary wide" id="staleRefresh"></button>
@@ -511,6 +519,7 @@ function render(v) {
   const updateText = () => u.managed && u.version && u.state === "available" ? t("update_managed_" + u.managed, u.version) : t("update_" + u.state, u.version);
   renderHomeUpdate(u);
   renderStale(v);
+  renderPACNotice(v.pac_notice);
   setHidden("homeAutostart", !v.autostart_offer);
   $("updateSettings").classList.toggle("hidden", !u.enabled);
   $("updateStatus").textContent = u.error || updateText();
@@ -593,6 +602,13 @@ function renderHomeUpdate(u) {
     : u.size > 0 ? t("update_download_size", updateSize(u.size)) : t("update_download");
   setHidden("homeUpdateSecondary", !(downloading && !u.managed) && !u.can_dismiss);
   $("homeUpdateSecondary").textContent = t(downloading ? "cancel" : "update_skip");
+}
+
+function renderPACNotice(n) {
+  setHidden("pacNotice", !n);
+  $("pacNoticeText").textContent = n?.text || "";
+  $("pacNoticeError").textContent = n?.error || "";
+  setHidden("pacNoticeError", !n?.error);
 }
 
 function renderStale(v) {
@@ -1010,6 +1026,10 @@ async function confirmUpdateInstall() {
   if (await modal(t("update_install"), t("update_restart"), t("update_install"), t("cancel"))) call("updateInstall").then(refresh, fail);
 }
 $("updateInstall").onclick = confirmUpdateInstall;
+$("pacRestore").onclick = () => {
+  $("pacRestore").disabled = true;
+  call("restorePAC").then(refresh, fail).finally(() => { $("pacRestore").disabled = false; });
+};
 $("homeUpdateAction").onclick = () => {
   const action = last?.update.home_action;
   if (action === "updateInstall") return confirmUpdateInstall();

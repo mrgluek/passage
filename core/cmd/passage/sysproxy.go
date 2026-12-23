@@ -20,6 +20,10 @@ type systemProxy interface {
 	// auto-config off (macOS keeps the address). It tells running programs
 	// that the settings changed.
 	SetAutoConfig(service, url string, on bool) error
+	// HasPAC says whether url is still the auto-config address in use. It is
+	// called every few seconds, so it reads no more than that; services are
+	// the ones Passage set. An error means unknown.
+	HasPAC(url string, services []string) (bool, error)
 }
 
 // proxyState is what a read finds.
@@ -308,6 +312,46 @@ func reapplySystemPAC(sp systemProxy, b *sysBackup) (set, already int, refusal, 
 	}
 	b.Services = slices.DeleteFunc(b.Services, func(sb serviceBackup) bool { return refused[sb.Name] })
 	return set, already, refusal, nil
+}
+
+// reclaimSystemPAC sets b.Ours on the services of b again, over whatever
+// address another program put there, and on free services that have appeared
+// since. Only the user asks for this.
+func reclaimSystemPAC(sp systemProxy, b *sysBackup) error {
+	st, err := sp.Read()
+	if err != nil {
+		return err
+	}
+	if st.Policy != "" {
+		return &policyError{st.Policy}
+	}
+	if len(st.Services) == 0 && st.Unread > 0 {
+		return errSysUnreadable
+	}
+	var fresh []proxyService
+	for _, s := range st.Services {
+		switch {
+		case !b.has(s.Name):
+			if s.refusal(b.Ours) == nil {
+				fresh = append(fresh, s)
+			}
+		case !s.ours(b.Ours):
+			if err := sp.SetAutoConfig(s.Name, b.Ours, true); err != nil {
+				return err
+			}
+		}
+	}
+	if err := addServices(sp, proxyState{Services: fresh}, b); err != nil {
+		return err
+	}
+	// A service of the backup that could not be read got nothing written.
+	unread := func(sb serviceBackup) bool {
+		return !slices.ContainsFunc(st.Services, func(s proxyService) bool { return s.Name == sb.Name })
+	}
+	if st.Unread > 0 && slices.ContainsFunc(b.Services, unread) {
+		return errSysUnreadable
+	}
+	return nil
 }
 
 // anyOurs: some service uses url now.

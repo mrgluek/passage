@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Windows and macOS: when another program replaces or removes Passage's system proxy setting, the home screen says so and offers a button to restore it.
 - A reminder on the home screen when routes have not been refreshed for more than 5 days and a new try has failed too, with a “Refresh now” button. Subscriptions show the last successful check and the date of the installed route list.
 - A reminder when a newer version has been known for 14 days and the update card is hidden, with “Update” and “Remind me later”; on Android also a silent notification, at most once in 14 days. If updates could not be checked for 14 days, Passage says so.
 - `passage-cli`: when routes have not been refreshed for more than 5 days and a new try has failed, says so on the terminal and in the status, and writes it to the log once a day.
