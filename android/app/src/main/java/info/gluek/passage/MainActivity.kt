@@ -1014,10 +1014,9 @@ class MainActivity : ThemedActivity() {
         column.addView(Ui.outlinedButton(this, getString(R.string.stop)) {}.apply {
             isEnabled = !ExtendedTest.stopping
             setOnClickListener {
-                ExtendedTest.markStopping()
+                ExtendedTest.stop()
                 isEnabled = false
                 text.setText(R.string.ext_stopping)
-                worker.execute { ExtendedTest.stop() }
             }
         }, fullWidth(20))
         extendedProgress = text

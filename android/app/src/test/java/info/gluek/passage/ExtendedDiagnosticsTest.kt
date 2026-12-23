@@ -1,8 +1,11 @@
 package info.gluek.passage
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,6 +16,19 @@ class ExtendedDiagnosticsTest {
             {"kind":"ladder","results":[{"ok":false,"error":"cut"},{"skip":true}]}
         ],"ladder_text":["Extended diagnostics, by path:","Direct: nothing passed"]}""",
     )
+
+    @Test
+    fun stopDoesNotWaitOnTheCallersThread() {
+        val done = CountDownLatch(1)
+        var on: Thread? = null
+        ExtendedTest.stop {
+            on = Thread.currentThread()
+            done.countDown()
+        }
+        assertTrue(ExtendedTest.stopping)
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertNotSame(Thread.currentThread(), on)
+    }
 
     @Test
     fun ladderRowsAreNotCountedAsChecks() {

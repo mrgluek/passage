@@ -16,7 +16,10 @@ object StaleNotices {
     @Synchronized
     fun start(context: Context) {
         val settings = Settings(context)
-        routes.start(now(), checks(context))
+        val now = now()
+        val watched = Stale.watchSince(settings.routesWatchSince, now)
+        if (watched != settings.routesWatchSince) settings.routesWatchSince = watched
+        routes.start(now, checks(context), watched)
         updateFailed = false
         val watch = Stale.Update.decode(settings.updateWatch)
         val started = watch.start(Updater.version(context), now())
