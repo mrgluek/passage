@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.26
 
 - Windows and macOS: when another program replaces or removes Passage's system proxy setting, the home screen says so and offers a button to restore it.
 - A reminder on the home screen when routes have not been refreshed for more than 5 days and a new try has failed too, with a “Refresh now” button. Subscriptions show the last successful check and the date of the installed route list.
