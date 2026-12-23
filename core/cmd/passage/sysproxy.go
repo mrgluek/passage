@@ -341,7 +341,17 @@ func reclaimSystemPAC(sp systemProxy, b *sysBackup) error {
 			}
 		}
 	}
-	return addServices(sp, proxyState{Services: fresh}, b)
+	if err := addServices(sp, proxyState{Services: fresh}, b); err != nil {
+		return err
+	}
+	// A service of the backup that could not be read got nothing written.
+	unread := func(sb serviceBackup) bool {
+		return !slices.ContainsFunc(st.Services, func(s proxyService) bool { return s.Name == sb.Name })
+	}
+	if st.Unread > 0 && slices.ContainsFunc(b.Services, unread) {
+		return errSysUnreadable
+	}
+	return nil
 }
 
 // anyOurs: some service uses url now.

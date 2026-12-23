@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mrgluek/passage/core/internal/about"
@@ -94,9 +95,11 @@ type App struct {
 	subscriptionFetcher    subscriptionFetcher
 	sysProxy               systemProxy // nil: no system switch on this platform
 	sysNotice, sysError    string
-	sysMu                  sync.Mutex // held while the system proxy settings change
-	pacLost                bool       // another program replaced or removed our address
-	pacError               string     // why the notice's restore failed
+	sysMu                  sync.Mutex    // held while the system proxy settings change
+	sysGen                 atomic.Uint64 // counts those changes
+	pacMu                  sync.Mutex    // one check of our address at a time
+	pacLost                bool          // another program replaced or removed our address
+	pacError               string        // why the notice's restore failed
 	portFree               func(int) bool
 	wslFn                  func() bool // WSL detector; read once
 	wslOnce                sync.Once

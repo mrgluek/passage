@@ -141,7 +141,7 @@ func noticeArg(err error) string {
 // The system calls can take seconds, so they run outside a.mu; sysMu keeps
 // changes of the system settings in order.
 func (a *App) setSystemPAC(on bool) error {
-	a.sysMu.Lock()
+	a.lockSystem()
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp := a.sysProxy
@@ -247,7 +247,7 @@ func (a *App) restoreOnQuit(limit time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		a.sysMu.Lock()
+		a.lockSystem()
 		defer a.sysMu.Unlock()
 		a.mu.Lock()
 		sp, b := a.sysProxy, a.settings.SysBackup
@@ -296,7 +296,7 @@ func (a *App) markPendingLocked(writing bool) {
 // recoverSystemPAC runs at start, before the router, outside a.mu: a
 // backup left by a crashed run with the switch off is undone.
 func (a *App) recoverSystemPAC() {
-	a.sysMu.Lock()
+	a.lockSystem()
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp, s := a.sysProxy, a.settings
@@ -322,7 +322,7 @@ func (a *App) recoverSystemPAC() {
 // is missing, or confirmed where it is still there, and the log says which.
 // Services with their own settings are left alone.
 func (a *App) applySystemPACAtStart() {
-	a.sysMu.Lock()
+	a.lockSystem()
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp, s := a.sysProxy, a.settings
@@ -378,7 +378,7 @@ func (a *App) applySystemPACAtStart() {
 
 // sweepSystemPAC runs at start, outside a.mu: see sweepLeftovers.
 func (a *App) sweepSystemPAC() {
-	a.sysMu.Lock()
+	a.lockSystem()
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp, b, url := a.sysProxy, a.settings.SysBackup, ""
@@ -404,7 +404,7 @@ func (a *App) sweepSystemPAC() {
 // extendSystemPAC points network services that appeared since the switch
 // was turned on at the address too (macOS). It runs outside a.mu.
 func (a *App) extendSystemPAC(why string) {
-	a.sysMu.Lock()
+	a.lockSystem()
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp, b := a.sysProxy, a.settings.SysBackup

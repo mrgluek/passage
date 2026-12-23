@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const otherPAC = "http://example.org/other.pac"
@@ -112,6 +113,87 @@ func TestPACRestoreButton(t *testing.T) {
 	// Turning off still goes back to what was there before the first switch.
 	if err := a.setSystemPAC(false); err != nil || f.url() != "" {
 		t.Fatalf("off: %v %q", err, f.url())
+	}
+}
+
+// slowPAC is a read that hangs until released, then finds another address.
+type slowPAC struct {
+	*fakeProxy
+	entered, release chan struct{}
+}
+
+func (s slowPAC) HasPAC(string, []string) (bool, error) {
+	s.entered <- struct{}{}
+	<-s.release
+	return false, nil
+}
+
+// slowCheck starts a pass and returns once it is reading.
+func slowCheck(a *App, f *fakeProxy) (release func()) {
+	s := slowPAC{f, make(chan struct{}, 1), make(chan struct{})}
+	a.mu.Lock()
+	a.sysProxy = s
+	a.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.checkSystemPAC()
+	}()
+	<-s.entered
+	return func() {
+		close(s.release)
+		<-done
+	}
+}
+
+func TestHungPACCheckDoesNotHoldUpQuit(t *testing.T) {
+	f := winFake(proxyService{})
+	a, dir, _ := pacApp(t, f)
+	release := slowCheck(a, f)
+	defer release()
+
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		a.checkSystemPAC()
+	}()
+	select {
+	case <-second:
+	case <-time.After(time.Second):
+		t.Error("checks queue up behind a hung one")
+	}
+	a.restoreOnQuit(time.Second)
+	if f.url() != "" || reload(t, dir).SysBackup.Active {
+		t.Fatalf("not restored at quit: %q", f.url())
+	}
+}
+
+func TestPACCheckOvertakenByAChangeIsDropped(t *testing.T) {
+	f := winFake(proxyService{})
+	a, _, _ := pacApp(t, f)
+	release := slowCheck(a, f)
+	if _, err := a.call("restorePAC", nil); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if a.view().PACNotice != nil {
+		t.Fatal("an answer from before the restore raised the notice")
+	}
+}
+
+func TestPACRestoreWithAnUnreadServiceIsNotSuccess(t *testing.T) {
+	f := macFake(proxyService{Name: "Wi-Fi"}, proxyService{Name: "USB LAN"})
+	a, _, _ := pacApp(t, f)
+	f.st.Services[0].AutoConfigURL = otherPAC
+	a.checkSystemPAC()
+	a.mu.Lock()
+	a.sysProxy = unreadable{f, []string{"Wi-Fi"}}
+	a.mu.Unlock()
+	if _, err := a.call("restorePAC", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := a.view().PACNotice; n == nil || n.Error == "" {
+		t.Fatalf("nothing was written for Wi-Fi, yet the notice is %+v", n)
 	}
 }
 

@@ -27,11 +27,25 @@ func (a *App) pacNoticeLocked() *pacNoticeView {
 	return v
 }
 
-// checkSystemPAC only reads. sysMu keeps it away from our own changes, and a
-// failed read says nothing, so the notice stays as it was.
-func (a *App) checkSystemPAC() {
+// lockSystem takes sysMu for a change of the system settings, which puts a
+// check that is still reading out of date.
+func (a *App) lockSystem() {
 	a.sysMu.Lock()
-	defer a.sysMu.Unlock()
+	a.sysGen.Add(1)
+}
+
+// checkSystemPAC only reads, and holds no lock while it does: a hung read must
+// not keep quit or the switch waiting. A failed read says nothing, so the
+// notice stays as it was.
+func (a *App) checkSystemPAC() {
+	if !a.pacMu.TryLock() {
+		return // the last pass is still reading
+	}
+	defer a.pacMu.Unlock()
+	if !a.sysMu.TryLock() {
+		return // our own change is in progress
+	}
+	gen := a.sysGen.Load()
 	a.mu.Lock()
 	sp, b := a.sysProxy, a.settings.SysBackup
 	on := a.settings.SystemPAC && b.Active
@@ -40,6 +54,7 @@ func (a *App) checkSystemPAC() {
 		names[i] = s.Name
 	}
 	a.mu.Unlock()
+	a.sysMu.Unlock()
 	if sp == nil || !on {
 		return
 	}
@@ -48,10 +63,10 @@ func (a *App) checkSystemPAC() {
 		return
 	}
 	a.mu.Lock()
-	changed := a.pacLost == ours
-	a.pacLost = !ours
+	// An answer that a change of ours overtook is dropped.
+	changed := a.sysGen.Load() == gen && a.pacLost == ours
 	if changed {
-		a.pacError = ""
+		a.pacLost, a.pacError = !ours, ""
 		if ours {
 			a.event("system proxy: address is back")
 		} else {
@@ -67,7 +82,7 @@ func (a *App) checkSystemPAC() {
 // restorePAC is the notice's button: the one place where our address is
 // written over another one while the app runs.
 func (a *App) restorePAC() error {
-	a.sysMu.Lock()
+	a.lockSystem()
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp, b := a.sysProxy, a.settings.SysBackup
