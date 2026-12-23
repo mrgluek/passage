@@ -32,6 +32,9 @@ const (
 	// guessOpenWait bounds one attempt at an address that was not offered, so
 	// a filtered port leaves time for the offered ones.
 	guessOpenWait = 5 * time.Second
+	// refusedKeep is how long a guess that did not open is left alone with the
+	// same credentials: fixed ones never change.
+	refusedKeep = 30 * time.Minute
 )
 
 // guessAltPort is the other port tried at a relay's host (a variable for
@@ -76,11 +79,14 @@ type transportChoice struct {
 	rounds    int // full rounds without data in a row
 	holdUntil time.Time
 
-	// Guessed addresses that did not open with the credentials of
-	// generation refusedGen.
-	refused    [numRungs]bool
+	// When guessed addresses did not open with the credentials of generation
+	// refusedGen.
+	refused    [numRungs]time.Time
 	refusedGen int
 	gen        int
+	// guessRenewed: a guessed address had the credentials renewed and no guess
+	// has opened since.
+	guessRenewed bool
 
 	switches, failedRounds int
 	reason                 pathFault // of the last switch
@@ -95,9 +101,9 @@ func newTransportChoice(e links.ProviderEntry) *transportChoice {
 type relayAddr struct {
 	uri  string
 	rung rung
-	// guessed: not offered by the provider. probing: a step moved to that has
-	// not carried data yet. Neither may cost new credentials.
-	guessed, probing bool
+	// guessed: not offered by the provider, so its rejection alone may not say
+	// the credentials are bad.
+	guessed bool
 }
 
 // guessingLocked: udp alone is offered, so tcp and tls are guesses.
@@ -107,7 +113,7 @@ func (c *transportChoice) guessingLocked() bool {
 
 func (c *transportChoice) availableLocked(r rung) bool {
 	if c.guessingLocked() && r != rungUDP {
-		return !(c.refused[r] && c.gen == c.refusedGen) && !(r == rungTCPAlt && c.altSame)
+		return !(!c.refused[r].IsZero() && c.gen == c.refusedGen) && !(r == rungTCPAlt && c.altSame)
 	}
 	return r != rungTCPAlt && c.offered[rungTransport[r]]
 }
@@ -162,6 +168,11 @@ func (c *transportChoice) order(relays []string, gen int, now time.Time) []relay
 	for _, a := range out {
 		c.offered[rungTransport[a.rung]] = true
 	}
+	for r, at := range c.refused {
+		if !at.IsZero() && now.Sub(at) >= refusedKeep {
+			c.refused[r] = time.Time{}
+		}
+	}
 	if c.cur != rungUDP && now.Sub(c.since) >= fallbackKeep {
 		c.resetLocked() // udp again: the others are slower
 	}
@@ -194,10 +205,6 @@ func (c *transportChoice) order(relays []string, gen int, now time.Time) []relay
 		return int(a.rung)
 	}
 	slices.SortStableFunc(out, func(a, b relayAddr) int { return rank(a) - rank(b) })
-	probing := c.cur != rungUDP && !c.proven
-	for i := range out {
-		out[i].probing = probing && out[i].rung == eff
-	}
 	return out
 }
 
@@ -294,18 +301,41 @@ func (c *transportChoice) guessFailed(r rung, f pathFault, now time.Time) {
 		return // stopped by this app
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	moved := c.effectiveLocked() == r
+	if c.healthyLocked(r, now) || moved && r == c.cur && c.proven {
+		c.mu.Unlock()
+		// The address works: it is judged like an offered one.
+		c.died(r, f, now)
+		return
+	}
+	defer c.mu.Unlock()
 	// Silence may be the network's: only an answer, even "no", is remembered.
 	if f != faultOpenTimeout {
 		if c.refusedGen != c.gen {
-			c.refused, c.refusedGen = [numRungs]bool{}, c.gen
+			c.refused, c.refusedGen = [numRungs]time.Time{}, c.gen
 		}
-		c.refused[r] = true
+		c.refused[r] = now
 	}
 	if moved {
 		c.stepLocked(r, f, now)
 	}
+}
+
+// mayRenewForGuess reports that a guessed address which rejected the
+// credentials may still ask for new ones: once, until a guess opens again or
+// the network changes.
+func (c *transportChoice) mayRenewForGuess() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.guessRenewed
+}
+
+// setGuessRenewed notes that new credentials are asked for on that ground, or
+// (false) that a guess opened.
+func (c *transportChoice) setGuessRenewed(v bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.guessRenewed = v
 }
 
 // stepLocked leaves step r for the next one. After the last one the normal
@@ -336,7 +366,7 @@ func (c *transportChoice) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resetLocked()
-	c.refused = [numRungs]bool{}
+	c.refused, c.guessRenewed = [numRungs]time.Time{}, false
 	for r := range c.heardAt {
 		c.heardAt[r].Store(0)
 	}
@@ -353,8 +383,8 @@ func (c *transportChoice) report(s *TURNProviderStats) {
 	s.Switches, s.SwitchReason = c.switches, faultNames[c.reason]
 	s.FailedRounds = c.failedRounds
 	if c.gen == c.refusedGen {
-		for _, refused := range c.refused {
-			if refused {
+		for _, at := range c.refused {
+			if !at.IsZero() {
 				s.GuessesRefused++
 			}
 		}

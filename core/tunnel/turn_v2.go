@@ -359,6 +359,16 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 	}
 	var last error
 	retried := false
+	// A guess that rejected the credentials while no offered address has
+	// opened yet.
+	var rejected *relayAddr
+	giveUp := func(err error) (*turnWire, relayAddr, error) {
+		if rejected != nil {
+			e.choice.setGuessRenewed(true)
+			err = errTURNAuth
+		}
+		return nil, relayAddr{}, err
+	}
 	for len(order) > 0 {
 		a := order[0]
 		order = order[1:]
@@ -373,6 +383,12 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 		w, err := openTURNTarget(octx, turnTarget{Relay: relay, Exit: v.p.Exit, Username: creds.Username, Credential: creds.Credential, DialIP: e.dialIP, SNI: e.sni, MaxData: turnV2MaxData, PublicOnly: e.publicOnly})
 		cancel()
 		if err == nil {
+			switch {
+			case a.guessed:
+				e.choice.setGuessRenewed(false)
+			case rejected != nil: // the credentials are good, the guess is not
+				e.choice.guessFailed(rejected.rung, faultAuth, time.Now())
+			}
 			return w, a, nil
 		}
 		fault := openFault(err, transport)
@@ -380,6 +396,12 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 			fault = faultNone // the caller's time ran out: nothing to hold against the relay
 		}
 		v.diag.noteOpenFailed(transport, fault)
+		if a.guessed && fault == faultAuth && (e.choice.mayRenewForGuess() || e.creds.superseded(gen)) {
+			// Judged after the offered addresses; no cooldown, so that new
+			// credentials try it again.
+			rejected, last = &a, errRelayRefused
+			continue
+		}
 		switch {
 		case noNetwork(err):
 		case a.guessed:
@@ -389,13 +411,19 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 		}
 		took := time.Since(started)
 		err = relayError(err)
-		// An address this client chose to try must not make the provider
+		// An address this client made up must not by itself make the provider
 		// hand out new credentials.
-		if (a.guessed || a.probing) && errors.Is(err, errTURNAuth) {
+		if a.guessed && errors.Is(err, errTURNAuth) {
 			err = errRelayRefused
 		}
-		if errors.Is(err, errTURNAuth) || ctx.Err() != nil {
+		if errors.Is(err, errTURNAuth) {
 			return nil, relayAddr{}, err
+		}
+		if ctx.Err() != nil {
+			if fault == faultNone {
+				return nil, relayAddr{}, err
+			}
+			return giveUp(err)
 		}
 		last = err
 		// The only address of the preferred step is tried once more at once,
@@ -416,7 +444,7 @@ func (v *turnV2) allocate(ctx context.Context, e *turnV2Entry, creds Credentials
 			order = next()
 		}
 	}
-	return nil, relayAddr{}, last
+	return giveUp(last)
 }
 
 // takeIdle returns a healthy idle allocation of e, newest first, or nil. One

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -184,9 +185,17 @@ func (p *extProvider) Fetch(ctx context.Context) (Credentials, error) {
 		return Credentials{}, &providerError{class: classPaced}
 	}
 	p.flows = append(p.flows, now)
-	c, until, err := p.flow(ctx)
+	var reached atomic.Bool
+	c, until, err := p.flow(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { reached.Store(true) },
+	}))
 	now = p.now() // the paced flow took a while: everything below counts from its end
 	if err != nil {
+		// A flow that never connected gives its hourly slot back: a network
+		// outage must not use the limit up. The caller's backoff spaces them.
+		if !reached.Load() {
+			p.flows = p.flows[:len(p.flows)-1]
+		}
 		if class, _ := providerClassOf(err); class == classRefused {
 			p.refusals++
 			p.refusedTil = now.Add(min(refusalBackoffMin<<min(p.refusals-1, 10), refusalBackoffMax))
@@ -324,6 +333,8 @@ func (p *extProvider) getConfig(ctx context.Context, u *url.URL) (string, error)
 	req.Header = p.headers("cors", "", u)
 	resp, err := p.client.Do(req)
 	if err != nil {
+		// A kept connection that no longer answers must not serve the next flow.
+		p.client.CloseIdleConnections()
 		return "", fail(classNetwork)
 	}
 	defer resp.Body.Close()

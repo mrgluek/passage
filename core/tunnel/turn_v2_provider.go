@@ -394,6 +394,14 @@ func (m *credManager) Invalidate(gen int) {
 	m.mu.Unlock()
 }
 
+// superseded reports that the credentials of generation gen are already
+// rejected or replaced.
+func (m *credManager) superseded(gen int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return gen < m.gen || gen == m.gen && m.stale
+}
+
 // Backoff is how long the provider is left alone after a failure; zero when
 // it may be asked now.
 func (m *credManager) Backoff() time.Duration {
