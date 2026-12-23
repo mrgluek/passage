@@ -501,7 +501,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 		}
 	}
 	names = append(names, wayName(first, remote))
-	t.countSite(entry, names[len(names)-1], 1, 0)
+	t.countSite(entry, statWay(first, remote), 1, 0)
 	if siteSetupHook != nil {
 		siteSetupHook()
 	}
@@ -538,7 +538,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			}
 			if ev.answered {
 				cur, w, _ := r.current()
-				t.countSite(entry, wayName(w, cur), 0, 1)
+				t.countSite(entry, statWay(w, cur), 0, 1)
 				entry.clear(w.route)
 				exit := ""
 				if w.route == RouteTunnel {
@@ -662,7 +662,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			}
 			nc = conn
 			names = append(names, wayName(nw, nc))
-			t.countSite(entry, names[len(names)-1], 1, 0)
+			t.countSite(entry, statWay(nw, nc), 1, 0)
 			r.setRemote(nc, nw)
 			if !r.replay(nc, nw, upEnded) {
 				return

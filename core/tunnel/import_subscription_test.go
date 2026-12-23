@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -51,6 +52,7 @@ func TestReplaceLinkLetsSubscriptionApplyAgain(t *testing.T) {
 	t.Cleanup(func() { AuthorKey = old })
 	existing := subscribedConfig(t)
 	existing.Subscriptions[0].ETag, existing.Subscriptions[0].ETagSource = `"one"`, "https://example.org/sub"
+	existing.Subscriptions[0].Revision, existing.Subscriptions[0].AppliedZ = 9, true
 	other := links.Route{ID: "second", Type: "soar", Wire: "soar-v1", Priority: 100, Params: map[string]any{"zone": "tunnel.example.org", "key": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}}
 	raw, err := links.Encode(links.Bundle{V: 2, Kind: "routes", Mode: "replace", Routes: []links.Route{other}}, key)
 	if err != nil {
@@ -65,11 +67,16 @@ func TestReplaceLinkLetsSubscriptionApplyAgain(t *testing.T) {
 	if len(sub.RouteIDs) != 0 {
 		t.Fatalf("route ids %v after replace", sub.RouteIDs)
 	}
-	if sub.Revision != 0 || sub.ETag != "" {
-		t.Fatalf("revision %d tag %q: the same revision would never be applied again", sub.Revision, sub.ETag)
+	if sub.Revision != 9 || sub.Schema != 0 || sub.AppliedZ || sub.ETag != "" {
+		t.Fatalf("revision %d schema %d applied_z %v tag %q: want the revision kept and the rest reset", sub.Revision, sub.Schema, sub.AppliedZ, sub.ETag)
 	}
 	_, _, bundle := subFixture(t)
 	bundle.Signer = sub.Signer
+	bundle.Revision = 3
+	if _, err := ApplySubFile(result.Config, sub, bundle); !errors.Is(err, links.ErrRollback) {
+		t.Fatalf("an older file after a replace link: %v", err)
+	}
+	bundle.Revision = 9
 	again, err := ApplySubFile(result.Config, sub, bundle)
 	if err != nil || len(again.Subscriptions[0].RouteIDs) != 1 {
 		t.Fatalf("re-apply: %v", err)
@@ -167,5 +174,38 @@ func TestSavedStateKeepsOnlySubscriptionLists(t *testing.T) {
 	}
 	if len(saved.DoT) != 0 || len(saved.DoH) != 0 || len(saved.UpdateSources) != 0 {
 		t.Fatalf("static settings saved: %v %v %v", saved.DoT, saved.DoH, saved.UpdateSources)
+	}
+}
+
+func TestLegacyLinkKeepsTrustedSubscriptionLists(t *testing.T) {
+	sub, _, bundle := subFixture(t)
+	old := AuthorKey
+	AuthorKey = base64.RawURLEncoding.EncodeToString(sub.Signer)
+	t.Cleanup(func() { AuthorKey = old })
+	bundle.Canaries = []string{"a.example.org:443"}
+	bundle.References = []string{"b.example.org:443"}
+	bundle.Updates = []string{"https://updates.example.org/passage"}
+	bundle.DoT = []string{"203.0.113.5:853"}
+	bundle.DoH = []links.DoHServer{{URL: "https://dns.example.org/dns-query"}}
+	existing, err := ApplySubFile(Config{Subscriptions: []Subscription{sub}}, sub, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	result, err := ImportLink(existing, "passage://tunnel?v=1&zone=tunnel.example.org&key="+key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.Config
+	lists := func(c Config) []any { return []any{c.Canaries, c.References, c.UpdateSources, c.DoT, c.DoH} }
+	if !sameJSON(lists(got), lists(existing)) {
+		t.Fatalf("lists %v, want %v", lists(got), lists(existing))
+	}
+	kept := got.Subscriptions[0]
+	if kept.Revision != 1 || kept.Schema != 0 || kept.AppliedZ {
+		t.Fatalf("revision %d schema %d: want the same revision applied again", kept.Revision, kept.Schema)
+	}
+	if _, err := ApplySubFile(got, kept, bundle); err != nil {
+		t.Fatalf("re-apply: %v", err)
 	}
 }

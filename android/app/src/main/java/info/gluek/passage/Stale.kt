@@ -36,18 +36,27 @@ object Stale {
     class Routes {
         private var since = 0L
         private var tries = emptyMap<String, Long>()
+        private var watched = 0L
 
-        /** The app's or the proxy's start, or the network's return. */
-        fun start(now: Long, checks: List<Check>) {
+        /** The app's or the proxy's start, or the network's return; no age is counted from before [watched]. */
+        fun start(now: Long, checks: List<Check>, watched: Long = 0) {
+            this.watched = watched
             since = now
             tries = checks.associate { it.id to it.lastTry }
         }
 
         fun overdue(now: Long, checks: List<Check>): List<Overdue> = checks.filter {
             !it.closed && it.failed && it.lastTry >= since && it.lastTry != (tries[it.id] ?: 0L) &&
-                it.lastOk > 0 && now - it.lastOk > ROUTES_AFTER
-        }.map { Overdue(it.id, it.name, days(now, it.lastOk)) }
+                it.lastOk > 0 && now - maxOf(it.lastOk, watched) > ROUTES_AFTER
+        }.map { Overdue(it.id, it.name, days(now, maxOf(it.lastOk, watched))) }
     }
+
+    /**
+     * When checks began to be counted: [stored], or [now] on the first run.
+     * Older versions saved a successful check only when the routes changed,
+     * so an earlier date says nothing.
+     */
+    fun watchSince(stored: Long, now: Long): Long = if (stored in 1..now) stored else now
 
     enum class Kind { NONE, BEHIND, NO_CHECK }
 

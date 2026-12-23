@@ -61,15 +61,22 @@ func (p *routePool) stageRefusal(address string, err error) error {
 	return err
 }
 
-// wayName is the way of a site connection in log lines; the tunnel is named
-// with the route that carries c.
+// wayName is the way of a site connection in log lines: smart with its
+// strategy, the tunnel with the route that carries c.
 func wayName(w siteWay, c net.Conn) string {
 	if w.route == RouteTunnel {
 		if id := routeIDOf(c); id != "" {
 			return "tunnel:" + id
 		}
 	}
-	return w.route.String()
+	return w.String()
+}
+
+// statWay is wayName for the site group statistics, which count routes and
+// not strategies.
+func statWay(w siteWay, c net.Conn) string {
+	w.strategy = ""
+	return wayName(w, c)
 }
 
 // siteStatsMax bounds the rows of the site group statistics.

@@ -362,7 +362,7 @@ func TestTransportChoice(t *testing.T) {
 	choice := func() *transportChoice { return &transportChoice{} }
 
 	c := choice()
-	if a := first(c, all, 1, now); a.uri != udp || a.probing {
+	if a := first(c, all, 1, now); a.uri != udp {
 		t.Fatalf("%+v", a)
 	}
 	// Two deaths far apart change nothing; neither do refusals.
@@ -403,7 +403,7 @@ func TestTransportChoice(t *testing.T) {
 	for round := 1; round <= 8; round++ {
 		c.order(all, 1, at)
 		twice(rungUDP)
-		if a := first(c, all, 1, at); a.uri != tcp || !a.probing {
+		if a := first(c, all, 1, at); a.uri != tcp {
 			t.Fatalf("round %d: %+v", round, a)
 		}
 		twice(rungTCP)
@@ -439,7 +439,7 @@ func TestTransportChoice(t *testing.T) {
 	c.died(rungUDP, faultNoData, now)
 	c.died(rungUDP, faultNoData, now)
 	c.answered(rungTCP, now)
-	if a := first(c, all, 1, now.Add(fallbackKeep-time.Minute)); a.uri != tcp || a.probing {
+	if a := first(c, all, 1, now.Add(fallbackKeep-time.Minute)); a.uri != tcp {
 		t.Fatalf("%+v", a)
 	}
 	if a := first(c, all, 1, now.Add(fallbackKeep)); a.uri != udp {
@@ -467,7 +467,7 @@ func TestTransportChoice(t *testing.T) {
 	if st.Preferred != "" || st.GuessesRefused != 3 || st.FailedRounds != 1 || st.Switches != 3 {
 		t.Fatalf("%+v", st)
 	}
-	later := now.Add(time.Hour)
+	later := now.Add(2 * time.Minute)
 	for range 3 {
 		c.order(only, 1, later)
 		c.died(rungUDP, faultNoData, later)
@@ -475,7 +475,7 @@ func TestTransportChoice(t *testing.T) {
 		if list := c.order(only, 1, later); len(list) != 1 || list[0].guessed {
 			t.Fatalf("guessed again: %+v", list)
 		}
-		later = later.Add(time.Hour)
+		later = later.Add(2 * time.Minute)
 	}
 	c.order(only, 2, later)
 	c.died(rungUDP, faultNoData, later)
@@ -719,5 +719,207 @@ func TestTransportChoiceSparseAndSilent(t *testing.T) {
 	c.report(&st)
 	if st.GuessesRefused != 0 || st.Switches != 2 {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// rejectFirst makes the fixture hand out one rejected set of credentials, then
+// good ones, and both relays reject the first.
+func rejectFirst(env *fallbackEnv) []string {
+	var relays []string
+	first, _ := turnSecretCredentials(turnTestSecret, time.Now().Add(2*time.Hour))
+	base := env.fetches.result
+	env.fetches.result = func(n int64) (Credentials, error) {
+		c, err := base(n)
+		relays = c.Relays
+		if n > 1 {
+			c.Username, c.Credential = turnSecretCredentials(turnTestSecret, time.Now().Add(3*time.Hour))
+		}
+		return c, err
+	}
+	deny := func(user string) bool { return user == first }
+	env.srv.deny, env.stream.deny = deny, deny
+	c, _ := base(0)
+	relays = c.Relays
+	return relays
+}
+
+// movedOffUDP leaves the route on the step after udp, with udp not opening.
+func movedOffUDP(t *testing.T, env *fallbackEnv) (*turnV2Entry, []string) {
+	t.Helper()
+	e := env.client.turnV2.entries[0]
+	creds, gen, err := e.creds.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	e.choice.order(creds.Relays, gen, now)
+	e.choice.died(rungUDP, faultNoData, now)
+	e.choice.died(rungUDP, faultNoData, now)
+	udpCooldown(e, creds.Relays[0], time.Hour)
+	return e, creds.Relays
+}
+
+func udpCooldown(e *turnV2Entry, relay string, d time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cooldown[relay] = time.Now().Add(d)
+}
+
+func openOnce(env *fallbackEnv, e *turnV2Entry) (*turnPath, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return env.client.turnV2.openPath(ctx, e)
+}
+
+// An offered address that has not carried data yet rejects the credentials:
+// new ones are fetched.
+func TestTURNRejectionOnAnUnprovenStepRenewsCredentials(t *testing.T) {
+	env := fallbackFixture(t, "tcp", false)
+	rejectFirst(env)
+	e, _ := movedOffUDP(t, env)
+	p, err := openOnce(env, e)
+	if err != nil {
+		t.Fatalf("%v, %d fetches", err, env.fetches.calls.Load())
+	}
+	defer p.release()
+	if p.rung != rungTCP || env.fetches.calls.Load() != 2 {
+		t.Fatalf("step %d, %d fetches", p.rung, env.fetches.calls.Load())
+	}
+}
+
+// A guessed address rejects the credentials and no offered one opens: they are
+// renewed once.
+func TestTURNRejectionOnAGuessRenewsCredentialsOnce(t *testing.T) {
+	alt, _, err := closingListener(t, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useAltPort(t, alt)
+	env := fallbackFixture(t, "", true)
+	rejectFirst(env)
+	e, _ := movedOffUDP(t, env)
+	p, err := openOnce(env, e)
+	if err != nil {
+		t.Fatalf("%v, %d fetches", err, env.fetches.calls.Load())
+	}
+	p.release()
+	if p.rung != rungTCP || env.fetches.calls.Load() != 2 {
+		t.Fatalf("step %d, %d fetches", p.rung, env.fetches.calls.Load())
+	}
+}
+
+func TestTURNGuessThatAlwaysRejectsIsNotRenewedTwice(t *testing.T) {
+	alt, _, err := closingListener(t, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useAltPort(t, alt)
+	env := fallbackFixture(t, "", true)
+	env.stream.deny = func(string) bool { return true }
+	e, relays := movedOffUDP(t, env)
+	for range 3 {
+		if p, err := openOnce(env, e); err == nil {
+			p.release()
+			t.Fatal("opened")
+		}
+		e.mu.Lock()
+		clear(e.cooldown)
+		e.mu.Unlock()
+		udpCooldown(e, relays[0], time.Hour)
+	}
+	if n := env.fetches.calls.Load(); n != 2 {
+		t.Fatalf("%d fetches", n)
+	}
+}
+
+// An offered address that opens shows the credentials are good: the rejecting
+// guess is left, with no new fetch.
+func TestTURNRejectionOnAGuessBesideAnOpenAddress(t *testing.T) {
+	env := fallbackFixture(t, "", true)
+	env.stream.deny = func(string) bool { return true }
+	e, _ := movedOffUDP(t, env)
+	e.mu.Lock()
+	clear(e.cooldown)
+	e.mu.Unlock()
+	p, err := openOnce(env, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.release()
+	if p.rung != rungUDP || env.fetches.calls.Load() != 1 || env.provider().GuessesRefused != 1 {
+		t.Fatalf("step %d, %d fetches, %+v", p.rung, env.fetches.calls.Load(), env.provider())
+	}
+}
+
+func TestTransportChoiceKeepsAWorkingGuess(t *testing.T) {
+	only := []string{"turn:192.0.2.1:3478"}
+	now := time.Now()
+	proven := func() *transportChoice {
+		c := &transportChoice{}
+		c.order(only, 1, now)
+		c.died(rungUDP, faultNoData, now)
+		c.died(rungUDP, faultNoData, now)
+		c.answered(rungTCP, now)
+		return c
+	}
+	refused := func(c *transportChoice) int {
+		var s TURNProviderStats
+		c.report(&s)
+		return s.GuessesRefused
+	}
+	// A moment after data, and later: a refusal is not about the address.
+	for _, at := range []time.Time{now.Add(time.Second), now.Add(16 * time.Hour)} {
+		for _, f := range []pathFault{faultAllocateRefused, faultAuth} {
+			c := proven()
+			c.guessFailed(rungTCP, f, at)
+			c.guessFailed(rungTCP, f, at)
+			if c.lead() != rungTCP || refused(c) != 0 {
+				t.Fatalf("%s: step %d, %d refused", faultNames[f], c.lead(), refused(c))
+			}
+		}
+	}
+	// Other faults take two, and none while data comes.
+	c := proven()
+	c.guessFailed(rungTCP, faultRelayClosed, now.Add(time.Second))
+	c.guessFailed(rungTCP, faultRelayClosed, now.Add(2*time.Second))
+	if c.lead() != rungTCP {
+		t.Fatal("left a step that carries data")
+	}
+	at := now.Add(time.Hour)
+	c.order(only, 1, at)
+	c.guessFailed(rungTCP, faultRelayClosed, at)
+	if c.lead() != rungTCP || refused(c) != 0 {
+		t.Fatalf("after one reset: step %d", c.lead())
+	}
+	c.guessFailed(rungTCP, faultRelayClosed, at.Add(time.Second))
+	if c.lead() == rungTCP {
+		t.Fatal("kept after two")
+	}
+}
+
+// Fixed credentials never change, so a refused guess is tried again after a
+// while.
+func TestTransportChoiceRefusedGuessExpires(t *testing.T) {
+	only := []string{"turn:192.0.2.1:3478"}
+	now := time.Now()
+	c := &transportChoice{}
+	c.order(only, 1, now)
+	c.died(rungUDP, faultNoData, now)
+	c.died(rungUDP, faultNoData, now)
+	for range 3 {
+		list := c.order(only, 1, now)
+		c.guessFailed(list[0].rung, faultNetwork, now)
+	}
+	again := func(at time.Time) []relayAddr {
+		c.order(only, 1, at)
+		c.died(rungUDP, faultNoData, at)
+		c.died(rungUDP, faultNoData, at)
+		return c.order(only, 1, at)
+	}
+	if list := again(now.Add(refusedKeep - time.Second)); len(list) != 1 {
+		t.Fatalf("guessed early: %+v", list)
+	}
+	if list := again(now.Add(refusedKeep + time.Hour)); len(list) != 2 || !list[0].guessed {
+		t.Fatalf("not guessed again: %+v", list)
 	}
 }

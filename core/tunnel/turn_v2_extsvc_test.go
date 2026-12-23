@@ -867,3 +867,16 @@ func TestExtServicesChecksTheLoginNamespace(t *testing.T) {
 		t.Fatalf("a success from another namespace was accepted: %v", err)
 	}
 }
+
+// An outage must not use up the hourly limit: a flow that never connected
+// gives its slot back.
+func TestExtServicesUnreachableSiteSpendsNoFlows(t *testing.T) {
+	f := newFakeConference(t)
+	p := f.provider(nil)
+	f.srv.Close()
+	for i := range 2 * extFlowsPerHour {
+		if _, err := p.Fetch(context.Background()); err == nil || classOf(t, err) != classNetwork {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+}

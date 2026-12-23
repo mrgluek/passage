@@ -108,6 +108,21 @@ func (n *routesNotice) line(t statustext.Tr) string {
 
 // logLine is the log file's: days only, no names.
 func (n *routesNotice) logLine() string {
+	return "passage-cli: " + n.daysText(statustext.CLITable("en"))
+}
+
+// daysText is the age without names, for anything that goes to the log file.
+func (n *routesNotice) daysText(t statustext.Tr) string {
 	days := int64(n.days())
-	return "passage-cli: " + statustext.CLITable("en").Quantity("cli_stale_days", days, days)
+	return t.Quantity("cli_stale_days", days, days)
+}
+
+// logStatus is the log file's one-line status.
+func (n *routesNotice) logStatus(s tunnel.Status, t statustext.Tr, in viewInfo) string {
+	in.Stale = ""
+	if len(n.due) > 0 {
+		in.Stale = n.daysText(t)
+	}
+	lines := render(s, t, in, viewMode{})
+	return "status " + strings.Join(strings.Fields(strings.Join(lines[1:], " | ")), " ")
 }

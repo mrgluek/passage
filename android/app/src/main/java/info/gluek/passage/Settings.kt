@@ -209,6 +209,11 @@ class Settings(context: Context) {
         get() = prefs.getString("update_watch", "") ?: ""
         set(v) = prefs.edit().putString("update_watch", v).apply()
 
+    /** Since when subscription checks are counted, see [Stale.watchSince]. */
+    var routesWatchSince: Long
+        get() = prefs.getLong("routes_watch_since", 0)
+        set(v) = prefs.edit().putLong("routes_watch_since", v).apply()
+
     /** The newest subscription check results seen, see [Stale.merge]. */
     var subscriptionChecks: String
         get() = prefs.getString("subscription_checks", "") ?: ""

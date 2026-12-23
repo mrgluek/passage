@@ -42,6 +42,21 @@ class StaleTest {
         assertTrue(routes.overdue(t0 + 20000, listOf(check(t0 + 19000, t0 + 19000, ""))).isEmpty())
     }
 
+    /** Right after an upgrade a saved date from long ago is not an age yet. */
+    @Test fun agesCountFromTheFirstRunAtTheEarliest() {
+        assertEquals(t0, Stale.watchSince(0, t0))
+        assertEquals(t0, Stale.watchSince(t0, t0 + day))
+        assertEquals(t0, Stale.watchSince(t0 + day, t0))
+        val old = t0 - 40 * day
+        val routes = Stale.Routes().apply { start(t0, listOf(check(old, old, "")), t0) }
+        assertTrue(routes.overdue(t0 + 60, listOf(check(old, t0 + 60))).isEmpty())
+        val later = t0 + Stale.ROUTES_AFTER + 1
+        assertEquals(5, routes.overdue(later, listOf(check(old, later))).single().days)
+        // A success since then counts as it is.
+        val fresh = check(t0 + 10 * day, t0 + 17 * day)
+        assertEquals(7, routes.overdue(t0 + 17 * day, listOf(fresh)).single().days)
+    }
+
     @Test fun aClockBehindAtTheStartDoesNotCountAnOldTry() {
         val stored = check(t0 - 7 * day, t0 - day)
         val routes = Stale.Routes().apply { start(t0 - 1000 * day, listOf(stored)) }

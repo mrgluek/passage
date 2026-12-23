@@ -152,10 +152,7 @@ func importLink(existing Config, text string, replaceIDs, keepTrusted bool) (Imp
 			}
 		}
 		if len(kept) < len(sub.RouteIDs) {
-			// The stored revision no longer matches the routes, so the next
-			// refresh has to apply it again.
-			sub.Revision, sub.Schema, sub.AppliedZ = 0, 0, false
-			sub.ETag, sub.ETagSource, sub.ETagZ = "", "", false
+			sub.applyAgain()
 		}
 		sub.RouteIDs = kept
 		result.Config.Subscriptions[j] = sub
@@ -213,7 +210,32 @@ func keepSubscriptions(existing, cfg Config) Config {
 	cfg.Routes = links.Sorted(routes)
 	cfg.RouteEdits = MinimalEdits(cfg.Routes, existing.RouteEdits)
 	cfg.Subscriptions = slices.Clone(existing.Subscriptions)
+	trusted, _ := authorKeys()
+	for i := range cfg.Subscriptions {
+		s := &cfg.Subscriptions[i]
+		if s.Closed {
+			continue
+		}
+		s.applyAgain()
+		// The lists a trusted subscription may have supplied stay in force.
+		if len(trusted) > 0 && bytes.Equal(s.Signer, trusted[0]) {
+			if len(existing.Canaries) > 0 {
+				cfg.Canaries = slices.Clone(existing.Canaries)
+			}
+			cfg.References = slices.Clone(existing.References)
+			cfg.UpdateSources = slices.Clone(existing.UpdateSources)
+			cfg.DoT, cfg.DoH = slices.Clone(existing.DoT), slices.Clone(existing.DoH)
+		}
+	}
 	return cfg
+}
+
+// applyAgain makes the next refresh apply the stored revision once more, after
+// a link changed what it had installed. The revision itself stays, so an older
+// file is still refused.
+func (s *Subscription) applyAgain() {
+	s.Schema, s.AppliedZ = 0, false
+	s.ETag, s.ETagSource, s.ETagZ = "", "", false
 }
 
 // legacyRoutes turns a v1 link's zone and key into its one soar route.

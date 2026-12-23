@@ -76,13 +76,12 @@ object ExtendedTest {
         ""
     }
 
-    /** Ends the run; its result has what was measured. Not for the main thread. */
-    fun stop() {
-        Native.stopExtendedTest()
-    }
-
-    /** Call before [stop], on the main thread, so the screen says so at once. */
-    fun markStopping() {
+    /**
+     * Ends the run; its result has what was measured. Call on the main thread.
+     * [cancel] gets a thread of its own, so it never waits behind other work.
+     */
+    fun stop(cancel: () -> Unit = { Native.stopExtendedTest() }) {
         stopping = true
+        Thread(cancel, "passage-extended-stop").start()
     }
 }
