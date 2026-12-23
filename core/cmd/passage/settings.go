@@ -399,8 +399,9 @@ func writeFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// portableDir uses Application Support on macOS. Elsewhere it prefers
-// the program's folder, falling back to the user's config directory.
+// portableDir uses Application Support on macOS and linuxSettingsDir on
+// Linux. Elsewhere it prefers the program's folder, falling back to the
+// user's config directory.
 func portableDir(override string) (string, error) {
 	if override != "" {
 		dir, err := filepath.Abs(override)
@@ -410,6 +411,18 @@ func portableDir(override string) (string, error) {
 		return dir, err
 	}
 	exe, err := programExe()
+	if runtime.GOOS == "linux" {
+		base, cerr := os.UserConfigDir()
+		if cerr != nil {
+			return "", cerr
+		}
+		programDir := ""
+		if err == nil {
+			programDir = filepath.Dir(exe)
+		}
+		dir := linuxSettingsDir(programDir, base)
+		return dir, os.MkdirAll(dir, 0700)
+	}
 	if err == nil && runtime.GOOS != "darwin" {
 		dir := filepath.Dir(exe)
 		if persist := managedDataDir(dir); persist != "" {

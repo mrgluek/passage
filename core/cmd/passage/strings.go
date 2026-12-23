@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/mrgluek/passage/core/internal/statustext"
@@ -206,6 +207,17 @@ var texts = map[string]map[string]string{
 		"startup_label":              "Startup",
 		"autostart":                  "Start Passage when I sign in",
 		"autostart_help":             "Passage starts in the notification area. If the proxy was on, it turns on again.",
+		"autostart_help_linux":       "Passage starts in the background, without opening this window. If the proxy was on, it turns on again.",
+		"link_file_help_linux":       "To add or replace the link by hand, put it in link.txt in the settings folder (see Folder below), one link per line. Passage reads it within a few seconds, stores it encrypted and deletes the file.",
+		"folder_help_linux":          "Settings (passage.ini), the app history (passage.log) and the encrypted link, subscriptions and proxy password (link.bin, subscription.bin, secrets.bin) are kept here. The key is portable.bin in this folder, so a copy or backup of the whole folder can read the link. Encryption hides the link from programs that scan files for text keys and from reports. It does not stop a program that runs as you. Never send portable.bin or the .bin files to anyone. A passage.ini next to the program makes a portable copy that keeps everything there.",
+		"web_quit":                   "Quit Passage",
+		"web_quit_hint":              "Passage keeps running when you close this tab. To open this window again, start Passage from the applications menu.",
+		"web_quit_confirm":           "The proxy stops, and apps that use it lose their connection until you start Passage again.",
+		"web_stopped_title":          "Passage is not running",
+		"web_stopped_text":           "Start Passage again from the applications menu: it opens a new window. You can close this tab.",
+		"web_copy_title":             "Copy by hand",
+		"web_copy_hint":              "The browser did not copy by itself. Tap the text to copy it.",
+		"web_copy_report":            "Copy report",
 		"autostart_offer_title":      "Start Passage when you sign in",
 		"autostart_offer_text":       "After a restart Passage starts by itself and turns the proxy back on, so your apps keep their connection.",
 		"autostart_offer_on":         "Turn on",
@@ -586,6 +598,17 @@ var texts = map[string]map[string]string{
 		"startup_label":              "Запуск",
 		"autostart":                  "Запускать Passage при входе в систему",
 		"autostart_help":             "Passage запустится в области уведомлений. Если прокси был включён, он включится снова.",
+		"autostart_help_linux":       "Passage запустится в фоне, не открывая это окно. Если прокси был включён, он включится снова.",
+		"link_file_help_linux":       "Чтобы добавить или заменить ссылку вручную, положите её в link.txt в папке настроек (см. «Папка» ниже), по одной ссылке в строке. Passage прочитает файл через несколько секунд, сохранит ссылку в зашифрованном виде и удалит файл.",
+		"folder_help_linux":          "Здесь хранятся настройки (passage.ini), история приложения (passage.log) и зашифрованные ссылка, подписки и пароль прокси (link.bin, subscription.bin, secrets.bin). Ключ лежит в portable.bin в этой папке, поэтому копия или резервная копия всей папки прочитает ссылку. Шифрование прячет ссылку от программ, которые ищут ключи в файлах, и от отчётов. Оно не остановит программу, запущенную от вашего имени. Никому не отправляйте portable.bin и файлы .bin. Если положить passage.ini рядом с программой, копия станет переносной и будет хранить всё там.",
+		"web_quit":                   "Выйти из Passage",
+		"web_quit_hint":              "Passage продолжает работать, когда вы закрываете эту вкладку. Чтобы снова открыть это окно, запустите Passage из меню приложений.",
+		"web_quit_confirm":           "Прокси остановится, и приложения, которые им пользуются, потеряют связь, пока вы не запустите Passage снова.",
+		"web_stopped_title":          "Passage не запущен",
+		"web_stopped_text":           "Запустите Passage снова из меню приложений — откроется новое окно. Эту вкладку можно закрыть.",
+		"web_copy_title":             "Копирование вручную",
+		"web_copy_hint":              "Браузер не скопировал сам. Нажмите на текст, чтобы скопировать.",
+		"web_copy_report":            "Скопировать отчёт",
 		"autostart_offer_title":      "Запускать Passage при входе в систему",
 		"autostart_offer_text":       "После перезагрузки Passage запустится сам и снова включит прокси, чтобы приложения не теряли связь.",
 		"autostart_offer_on":         "Включить",
@@ -763,6 +786,21 @@ func table(lang string) map[string]string {
 	}
 	for k, v := range texts[lang] {
 		out[k] = v
+	}
+	return out
+}
+
+// platformTexts marks the Linux app, whose window needs other words where
+// the Windows ones name its own things.
+type platformTexts interface{ linuxTexts() }
+
+// linuxTexts returns a copy of t with the _linux strings in place.
+func linuxTexts(t tr) tr {
+	out := maps.Clone(t)
+	for k, v := range t {
+		if base, ok := strings.CutSuffix(k, "_linux"); ok {
+			out[base] = v
+		}
 	}
 	return out
 }

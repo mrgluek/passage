@@ -2,7 +2,9 @@
 # Builds passage-cli with the iroh helper as
 # passage-cli-<version>-<os>-<arch>.tar.gz in <out-dir>. Windows gets
 # passage-<version>-windows-<arch>.zip, which adds passage.exe, the app that
-# runs in the notification area.
+# runs in the notification area. Linux also gets
+# passage-<version>-linux-<arch>.tar.gz: passage, the app whose window opens in
+# a browser, with the same helper.
 # Usage: build-cli.sh <version> <out-dir> [os/arch ...]
 # Targets: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 # windows/arm64 (default: the Linux and macOS ones).
@@ -89,6 +91,15 @@ for target in "${targets[@]}"; do
     (cd "$work" && "${PYTHON:-python3}" -m zipfile -c "$out/$name.zip" "$name")
   else
     tar -C "$work" -czf "$out/$name.tar.gz" "$name"
+  fi
+  if [[ $goos == linux ]]; then
+    app="passage-$version-$goos-$goarch"
+    mkdir "$work/$app"
+    CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch \
+      go build -trimpath -buildvcs=false -ldflags="$link_flags -X main.version=$version $strip -buildid=" \
+      -o "$work/$app/passage" ./cmd/passage
+    cp "$work/$name/passage-iroh" "$work/$name/LICENSE" "$work/$app/"
+    tar -C "$work" -czf "$out/$app.tar.gz" "$app"
   fi
 done
 ls -l "$out"/passage-*

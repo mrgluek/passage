@@ -5,8 +5,8 @@
 A local SOCKS5 proxy for messaging apps on Android, Windows, Linux and macOS.
 Apps that support a SOCKS5 proxy connect to it on `127.0.0.1`, and Passage
 picks the best available connection for them automatically. Android,
-Windows 10+ and macOS 13+ have an app; Linux, macOS and
-Windows can run it as `passage-cli` ([On a computer](#on-a-computer)).
+Windows 10+, macOS 13+ and Linux have an app; Linux, macOS and Windows can
+also run it as `passage-cli` ([On a computer](#on-a-computer)).
 
 Website: <https://passage.gluek.info>
 
@@ -267,6 +267,51 @@ Homebrew 6.0.0 and newer taps and trusts the repository by itself. On older
 versions run `brew tap mrgluek/passage`, `brew trust mrgluek/passage` (5.1.15
 and newer) and then `brew install --cask passage`. The app updates itself as
 described above.
+
+### Linux app
+
+For 64-bit Linux with a desktop, on `amd64` or `arm64`. The programs are
+static and need no libraries; the window opens in your default browser.
+
+**Install.** Unpack `passage-<version>-linux-amd64.tar.gz` (or `-arm64`) into
+a folder where it can stay, and run `passage`:
+
+```bash
+mkdir -p ~/Apps
+tar -C ~/Apps -xzf passage-<version>-linux-amd64.tar.gz
+~/Apps/passage-<version>-linux-amd64/passage
+```
+
+Keep `passage-iroh` next to `passage`: some links need it.
+
+**Run.** At the first start Passage adds itself to the applications menu and
+opens `passage://` links from then on. A link is imported only after you
+confirm it in the window. There is no tray icon: Passage keeps running when
+you close the browser tab, starting it again opens the window, and **Quit
+Passage** at the bottom of the window stops it. In a terminal `passage -quit`
+does the same and `passage -url` prints the window's address. Without a
+desktop session (over SSH, for example) Passage prints the address instead of
+opening a browser; it answers only on `127.0.0.1` and only to your own user.
+The window has no system proxy switch: set the proxy in each app, or the
+auto-config address in the browser as the window shows.
+
+The settings, the app history and the encrypted link are in
+`~/.config/Passage` (or `$XDG_CONFIG_HOME/Passage`). For a portable copy,
+create an empty `passage.ini` next to `passage` before the first start, and
+everything stays in that folder. The key to the encrypted files is
+`portable.bin` in the settings folder: a copy of the folder can be read.
+
+**Start at sign-in.** Turn on **Start Passage when I sign in** in Settings.
+It writes `~/.config/autostart/info.gluek.passage.desktop`; Passage then
+starts without opening a window.
+
+**Update.** There is no in-app update yet. Quit Passage, unpack the new
+version and start it once; if the folder's name changed, turn **Start Passage
+when I sign in** on again.
+
+**Uninstall.** Run `passage -uninstall`, which stops Passage and removes the
+menu entry, the sign-in entry and the icon. Then delete the program's folder,
+and `~/.config/Passage` to remove the settings too.
 
 Releases also have `passage-cli` for Linux and macOS (`amd64`, `arm64`) and
 Windows (`amd64`): the same proxy without the app. Unpack the archive for

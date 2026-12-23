@@ -154,6 +154,9 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 #modal.single .buttons button.primary { flex: 1; padding: 11px 14px; border-radius: 22px; }
 #modal.single #modalExtra { align-items: stretch; gap: 10px; margin-top: 12px; }
 #modalBody.copyable { cursor: pointer; background: var(--shade); border-radius: 8px; padding: 10px 12px; }
+#modalBody.wrap { overflow-wrap: anywhere; }
+#stopped { position: fixed; inset: 0; z-index: 6; overflow-y: auto; background: var(--page); padding: 14px 16px; }
+#stopped .card { max-width: 688px; margin: 0 auto; }
 </style>
 </head>
 <body>
@@ -232,6 +235,10 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
     <button class="wide" id="report" data-t="h_report_btn"></button>
     <button class="wide" id="saveReport" data-t="h_save_report_btn"></button>
     <div class="drow" id="detailsRow"><div class="grow"><div data-t="h_details"></div><div class="hint" data-t="h_details_sub"></div></div><span class="chev">&rsaquo;</span></div>
+  </section>
+  <section class="card hidden" id="quitCard">
+    <p class="hint" data-t="web_quit_hint"></p>
+    <button class="wide" id="quitBtn" data-t="web_quit"></button>
   </section>
 </main>
 
@@ -341,11 +348,17 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
   <div class="buttons"><button id="modalCancel"></button><button class="primary" id="modalOk"></button></div>
 </div></div>
 <div id="toast"></div>
+<div id="stopped" class="hidden" role="alert">
+  <section class="card">
+    <h2 data-t="web_stopped_title"></h2>
+    <p class="hint" data-t="web_stopped_text"></p>
+  </section>
+</div>
 
 <script>
 "use strict";
 // The bridge: the desktop window binds passageCall and answers through
-// passageReply; the development server answers over HTTP.
+// passageReply; the browser window (Linux) is answered over HTTP.
 const pending = {};
 let seq = 0;
 window.passageReply = (id, out) => {
@@ -362,10 +375,14 @@ function call(method, arg = null) {
     });
   }
   return fetch("/call", { method: "POST", body: JSON.stringify({ token: window.passageToken, method, arg }) })
-    .then(r => r.json()).then(out => { if (out.error) throw new Error(out.error); return out.result; });
+    .then(r => { showStopped(false); return r.json(); }, e => { showStopped(true); throw e; })
+    .then(out => { if (out.error) throw new Error(out.error); return out.result; });
 }
 
 const $ = id => document.getElementById(id);
+// A browser window outlives the program: say so when it no longer answers.
+let quit = false;
+function showStopped(gone) { $("stopped").classList.toggle("hidden", !gone && !quit); }
 let S = {}, info = {};
 // t formats like Go: %[1]s, %[2]d.
 function t(key, ...args) {
@@ -383,7 +400,7 @@ const fail = e => toast(e.message || String(e));
 function hideModal() {
   $("modal").classList.add("hidden");
   $("modal").classList.remove("single");
-  $("modalBody").classList.remove("copyable");
+  $("modalBody").classList.remove("copyable", "wrap");
   $("modalBody").onclick = null;
   $("modalOk").disabled = false;
   $("modalExtra").textContent = "";
@@ -429,9 +446,25 @@ async function shareSubscription(sub) {
   extra.append(again);
   return done;
 }
+const pageCopy = text => navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error("no clipboard"));
 function copy(text, message) {
   call("copy", text).then(() => toast(message)).catch(() =>
-    navigator.clipboard.writeText(text).then(() => toast(message), fail));
+    pageCopy(text).then(() => toast(message), e => info.web ? copyByHand(text, message) : fail(e)));
+}
+// A browser copies only right after a tap, so show the text to tap.
+function copyByHand(text, message) {
+  if (!$("modal").classList.contains("hidden")) return toast(t("web_copy_title"));
+  modal(t("web_copy_title"), text, t("close"));
+  $("modal").classList.add("single");
+  $("modalBody").classList.add("copyable", "wrap");
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = t("web_copy_hint");
+  $("modalExtra").append(hint);
+  $("modalBody").onclick = () => pageCopy(text).then(() => toast(message), e => {
+    getSelection().selectAllChildren($("modalBody"));
+    document.execCommand("copy") ? toast(message) : fail(e);
+  });
 }
 function tip(id, key) { $(id).title = t(key); $(id).setAttribute("aria-label", t(key)); }
 
@@ -1108,7 +1141,7 @@ function showResult(lines, note, path) {
     $("modalExtra").append(p);
   };
   add(t("ext_tap_copy"));
-  add(note);
+  if (note) add(note);
   if (path) add(path, () => copy(path, t("ext_copied")));
 }
 let reporting = false;
@@ -1138,11 +1171,30 @@ $("saveReport").onclick = () => makeReport("saveReport", (r, extended) => {
   else if (r.revealed) toast(t("report_saved"));
   else modal(t("report_saved"), r.path, t("close"));
 });
+// The program had no way to reach the clipboard: the page copies the report,
+// and asks for a tap where the browser wants one.
+function copyReport(text, lines) {
+  const done = () => lines ? showResult(lines, t("report_copied")) : toast(t("report_copied"));
+  pageCopy(text).then(done, () => {
+    if (!lines) return copyByHand(text, t("report_copied"));
+    showResult(lines, "");
+    const b = document.createElement("button");
+    b.className = "wide";
+    b.textContent = t("web_copy_report");
+    b.onclick = () => pageCopy(text).then(() => toast(t("report_copied")), () => { hideModal(); copyByHand(text, t("report_copied")); });
+    $("modalExtra").append(b);
+  });
+}
 $("report").onclick = () => makeReport("report", (r, extended) => {
+  if (r && r.copy_text) return copyReport(r.copy_text, extended && r.lines);
   if (extended && r) showResult(r.lines, r.copy_error || t("report_copied"));
   else toast(t("report_copied"));
 });
 
+$("quitBtn").onclick = async () => {
+  if (!await modal(t("web_quit"), t("web_quit_confirm"), t("web_quit"), t("cancel"))) return;
+  call("quit").then(() => { quit = true; showStopped(true); }, fail);
+};
 $("changeLink").onclick = () => showLink(true).then(() => $("linkText").focus());
 async function importLink(text) {
   if (!text.trim()) return;
@@ -1257,6 +1309,11 @@ const initialized = call("init").then(i => {
   resumeProgress();
   page("home");
   refresh().then(renderLang);
+  if (i.web) {
+    $("quitCard").classList.remove("hidden");
+    // Links opened with passage://; each one is shown and confirmed first.
+    call("takeImport").then(links => (links || []).forEach(window.passageImport), fail);
+  }
   // Only while the window is visible, as the app polls only on screen.
   setInterval(() => { if (!document.hidden) refresh(); }, 2000);
 });

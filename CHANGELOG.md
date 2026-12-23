@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.27
+
+- A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a menu entry, `passage://` links and start at sign-in. It has no tray icon, system proxy switch or in-app update yet.
+
 ## 0.9.26
 
 - Windows and macOS: when another program replaces or removes Passage's system proxy setting, the home screen says so and offers a button to restore it.

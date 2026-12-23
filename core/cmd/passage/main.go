@@ -1,13 +1,16 @@
-// Command passage runs Passage in the Windows notification area or macOS
-// menu bar, with a window like the Android app's. On Windows, settings and
-// link.txt (one link per line) live next to the program. On macOS they live
-// in Application Support. Changes to link.txt are picked up while it runs.
+// Command passage runs Passage in the Windows notification area, the macOS
+// menu bar or in the background on Linux, with a window like the Android
+// app's. On Windows, settings and link.txt (one link per line) live next to
+// the program; on macOS in Application Support; on Linux in the user's config
+// folder, or next to the program when passage.ini is there. Changes to
+// link.txt are picked up while it runs.
 //
 //	passage.exe              # the window opens
 //	passage.exe -autostart   # started at sign-in: tray only
 //
-// Other platforms, and macOS without cgo, serve the same window on
-// loopback for development.
+// Linux shows the window in the default browser (see desktop_linux.go).
+// Other platforms, and macOS without cgo, serve it on loopback for
+// development.
 package main
 
 import (
@@ -25,7 +28,7 @@ var version = "dev"
 var indexHTML string
 
 func main() {
-	dir := flag.String("dir", "", "settings folder (default: Application Support on macOS, next to the program elsewhere)")
+	dir := flag.String("dir", "", "settings folder (default: Application Support on macOS, ~/.config/Passage on Linux, next to the program on Windows)")
 	autostart := flag.Bool("autostart", false, "started at sign-in: no window")
 	flag.Parse()
 	startupLink = launchImport(flag.Args())
