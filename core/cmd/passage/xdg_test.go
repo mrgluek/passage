@@ -31,12 +31,12 @@ func TestLinuxSettingsDir(t *testing.T) {
 
 func TestExecArg(t *testing.T) {
 	for in, want := range map[string]string{
-		"/opt/passage":    `"/opt/passage"`,
+		"/opt/passage":    "/opt/passage",
 		"/home/a b/p":     `"/home/a b/p"`,
 		`/x/a"b`:          `"/x/a\\"b"`,
 		"/x/a$b`c":        "\"/x/a\\\\$b\\\\`c\"",
 		`/x/a\b`:          `"/x/a\\\\b"`,
-		"/x/100%/passage": `"/x/100%%/passage"`,
+		"/x/100%/passage": "/x/100%%/passage",
 	} {
 		if got, err := execArg(in); err != nil || got != want {
 			t.Errorf("%q: got %s (%v), want %s", in, got, err, want)
@@ -69,10 +69,10 @@ func TestDesktopEntry(t *testing.T) {
 
 func TestAutostart(t *testing.T) {
 	command, err := autostartCommand("/opt/p/passage", "")
-	if err != nil || command != `"/opt/p/passage" -autostart` {
+	if err != nil || command != "/opt/p/passage -autostart" {
 		t.Fatal(command, err)
 	}
-	if c, err := autostartCommand("/opt/p/passage", "/tmp/d d"); err != nil || c != `"/opt/p/passage" -dir "/tmp/d d" -autostart` {
+	if c, err := autostartCommand("/opt/p/passage", "/tmp/d d"); err != nil || c != `/opt/p/passage -dir "/tmp/d d" -autostart` {
 		t.Fatal(c, err)
 	}
 	entry := autostartEntry("/opt/p/passage", command)

@@ -109,6 +109,7 @@ done
 # shellcheck disable=SC2016 # $1 and $@ belong to the stub
 printf '#!/bin/sh\n[ "$1" = default ] && echo "$@" >>"%s/xdg-mime.args"\nexit 0\n' "$work" >"$work/bin/xdg-mime"
 chmod +x "$work/bin"/*
+system_path=$PATH
 export PATH="$work/bin:$PATH" DISPLAY=:99
 start 'passage://add/#v2.cold'
 wait_for 10 test -s "$work/xdg-open.args" || fail "no browser opened"
@@ -118,17 +119,26 @@ grep -qF "$url" "$work/xdg-open.args" || fail "browser got another address"
 call takeImport | grep -q 'passage://add#v2.cold' || fail "link from the first start"
 entry="$HOME/.local/share/applications/info.gluek.passage.desktop"
 wait_for 10 test -s "$work/xdg-mime.args" || fail "link handler not set"
-grep -qF "Exec=\"$app\" %u" "$entry" || fail "menu entry"
+grep -qF "Exec=$app %u" "$entry" || fail "menu entry"
 grep -q '^MimeType=x-scheme-handler/passage;' "$entry" || fail "menu entry type"
 test -s "$HOME/.local/share/icons/hicolor/scalable/apps/info.gluek.passage.svg" || fail "icon"
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$entry" || fail "menu entry is not valid"
 fi
 
+# The generic xdg-open of window managers reads the entry itself.
+if [[ -x /usr/bin/xdg-open && -x /usr/bin/xdg-mime ]]; then
+  echo "== xdg-open passage://"
+  generic=(env "PATH=$system_path" XDG_CURRENT_DESKTOP=X-Generic)
+  "${generic[@]}" /usr/bin/xdg-mime default info.gluek.passage.desktop x-scheme-handler/passage
+  "${generic[@]}" timeout 20 /usr/bin/xdg-open 'passage://add/#v2.xdg' >"$work/xdg.log" 2>&1 </dev/null || true
+  call takeImport | grep -q 'passage://add#v2.xdg' || fail "xdg-open did not reach Passage"
+fi
+
 echo "== sign-in entry"
 auto="$HOME/.config/autostart/info.gluek.passage.desktop"
 call setAutostart true >/dev/null || fail "autostart on"
-grep -qF "Exec=\"$app\" -autostart" "$auto" || fail "sign-in entry"
+grep -qF "Exec=$app -autostart" "$auto" || fail "sign-in entry"
 call settings | grep -q '"autostart":true' || fail "autostart not shown as on"
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$auto" || fail "sign-in entry is not valid"

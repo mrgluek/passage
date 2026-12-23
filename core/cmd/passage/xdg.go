@@ -44,13 +44,20 @@ func linuxSettingsDir(programDir, configDir string) string {
 // desktopString escapes a value of type string.
 func desktopString(s string) string { return strings.ReplaceAll(s, `\`, `\\`) }
 
-// execArg quotes one argument of an Exec line.
+// execReserved are the characters that need an argument of an Exec line quoted.
+const execReserved = " \"'\\><~|&;$*?#()`"
+
+// execArg is one argument of an Exec line, quoted only when it has to be:
+// xdg-open, which window managers use for links, does not undo quotes.
 func execArg(s string) (string, error) {
 	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		return "", errors.New("the path has control characters")
 	}
-	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(s)
-	return strings.ReplaceAll(desktopString(`"`+quoted+`"`), "%", "%%"), nil
+	if strings.ContainsAny(s, execReserved) {
+		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(s)
+		s = desktopString(`"` + quoted + `"`)
+	}
+	return strings.ReplaceAll(s, "%", "%%"), nil
 }
 
 // desktopEntry is the applications menu entry, which also opens passage:// links.

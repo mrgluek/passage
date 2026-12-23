@@ -33,7 +33,7 @@ func TestLinuxDesktopFiles(t *testing.T) {
 		t.Fatal(string(entry), err)
 	}
 	exe, _ := programExe()
-	if !strings.Contains(string(entry), `Exec="`+exe+`" -autostart`) {
+	if !strings.Contains(string(entry), "Exec="+exe+" -autostart") {
 		t.Fatal(string(entry))
 	}
 	if err := p.setAutostart(false); err != nil || p.autostart() {

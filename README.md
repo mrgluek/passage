@@ -282,7 +282,8 @@ tar -C ~/Apps -xzf passage-<version>-linux-amd64.tar.gz
 ~/Apps/passage-<version>-linux-amd64/passage
 ```
 
-Keep `passage-iroh` next to `passage`: some links need it.
+Keep `passage-iroh` next to `passage`: some links need it. Use a folder
+without spaces in its path: some window managers cannot open links otherwise.
 
 **Run.** At the first start Passage adds itself to the applications menu and
 opens `passage://` links from then on. A link is imported only after you
