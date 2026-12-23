@@ -1,3 +1,7 @@
+//go:build !windows
+
+// The rules are Linux's: paths mean something else on Windows.
+
 package main
 
 import (
