@@ -328,6 +328,16 @@ func main() {
 	words := statustext.CLITable(lang)
 	statusFile := &statusWriter{path: statusTarget(*statusJSONFlag, stateDir), stdout: os.Stdout, warn: out}
 	statusFile.clean()
+	checkNotice := func() {
+		terminal, file := notice.observe(time.Now(), t.Status(0).Subscriptions)
+		if terminal {
+			out.Line(notice.line(words))
+		}
+		if file {
+			logger.File(time.Now(), notice.logLine())
+		}
+	}
+	checkNotice()                   // before the first status, so that it has a failed refresh
 	termOn := *every > 0 && !*quiet // status block or line on the terminal
 	if view.Notice && termOn {
 		fmt.Fprintln(os.Stderr, deprecation)
@@ -405,8 +415,7 @@ func main() {
 		logEvents(s)
 		if now := time.Now(); now.Sub(loggedStatus) >= cmp.Or(*every, time.Minute) {
 			loggedStatus = now
-			lines := render(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now, Stale: notice.short(words)}, viewMode{})
-			logger.File(now, "status "+strings.Join(strings.Fields(strings.Join(lines[1:], " | ")), " "))
+			logger.File(now, notice.logStatus(s, words, viewInfo{Version: version, Listen: t.Addr(), Now: now}))
 			if *verbose {
 				logger.File(now, fmt.Sprintf("status %s session=%v", statusJSON(s, notice.days()), s.Session))
 			}
@@ -420,16 +429,6 @@ func main() {
 	}
 	noticeTick := time.NewTicker(noticeEvery)
 	defer noticeTick.Stop()
-	checkNotice := func() {
-		terminal, file := notice.observe(time.Now(), t.Status(0).Subscriptions)
-		if terminal {
-			out.Line(notice.line(words))
-		}
-		if file {
-			logger.File(time.Now(), notice.logLine())
-		}
-	}
-	checkNotice()
 	for {
 		select {
 		case <-noticeTick.C:

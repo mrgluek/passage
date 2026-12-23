@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,6 +63,11 @@ func TestRoutesNotice(t *testing.T) {
 	if got := again.short(statustext.CLITable("ru")); got != "маршруты не обновлялись: Example — 10 дней" {
 		t.Fatal(got)
 	}
+	// The log file's status line has no names.
+	view := viewInfo{Listen: "127.0.0.1:1", Now: wake.Add(2 * time.Minute), Stale: again.short(words)}
+	if got := again.logStatus(tunnel.Status{}, words, view); strings.Contains(got, "Example") || !strings.Contains(got, "routes not refreshed for 10 days") {
+		t.Fatal(got)
+	}
 	again.observe(wake.Add(3*time.Minute), status(wake.Add(3*time.Minute), "unchanged"))
 	if again.short(words) != "" || again.days() != 0 {
 		t.Fatal("kept after a success")
@@ -78,5 +84,35 @@ func TestStaleStatusOutput(t *testing.T) {
 	}
 	if got := string(statusDocument(tunnel.Status{}, time.Now(), "", 9)); !strings.Contains(got, `"routes_stale_days":9`) {
 		t.Fatal(got)
+	}
+}
+
+// The first status a run writes already has the refresh that failed at start.
+func TestFirstStatusHasTheStaleNotice(t *testing.T) {
+	result, err := tunnel.SubscribeLink(tunnel.Config{}, cliInvite(t, 3), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := result.Config
+	ago := time.Now().Add(-9*24*time.Hour - time.Hour).Unix()
+	sub := &cfg.Subscriptions[0]
+	sub.Sources = []string{"https://sub.invalid/sub"}
+	sub.InviteSources = sub.Sources
+	sub.LastOK, sub.LastTry = ago, ago
+	dir := t.TempDir()
+	if err := tunnel.SaveSubscriptionState(filepath.Join(dir, "subscriptions.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "status.json")
+	run := startCLI(t, "", nil, "-state-dir", dir, "-subscribe-refresh", "-status-json", path)
+	var raw []byte
+	for deadline := time.Now().Add(30 * time.Second); len(raw) == 0; time.Sleep(20 * time.Millisecond) {
+		if raw, _ = os.ReadFile(path); len(raw) == 0 && time.Now().After(deadline) {
+			t.Fatal("no status file")
+		}
+	}
+	run.cmd.Process.Kill()
+	if !strings.Contains(string(raw), `"routes_stale_days":9`) {
+		t.Fatal(string(raw))
 	}
 }
