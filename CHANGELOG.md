@@ -4,11 +4,11 @@
 
 - A reminder on the home screen when routes have not been refreshed for more than 5 days and a new try has failed too, with a “Refresh now” button. Subscriptions show the last successful check and the date of the installed route list.
 - A reminder when a newer version has been known for 14 days and the update card is hidden, with “Update” and “Remind me later”; on Android also a silent notification, at most once in 14 days. If updates could not be checked for 14 days, Passage says so.
-- `passage-cli`: says when routes have not been refreshed, at start and in the status, and writes it to the log once a day.
+- `passage-cli`: when routes have not been refreshed for more than 5 days and a new try has failed, says so on the terminal and in the status, and writes it to the log once a day.
 - Request headers of credential providers can be set by the route; default updated.
 - Relay routes: when UDP twice in a row does not connect or passes no data, the app tries TCP, then TLS, with the same relay credentials; if only UDP is offered, it tries the same host, also on port 443. A transport that works is kept until the network changes, at most 6 hours. A route that names a transport is not changed.
 - `passage-cli`: `-mode` stays in force when a subscription adds its routes after start, instead of falling back to `auto`.
-- A legacy link no longer drops saved subscriptions, and a replace link lets them apply again on the next refresh.
+- A legacy link no longer drops saved subscriptions or their DNS servers and address lists, and a replace link lets them apply again on the next refresh.
 - `passage-cli`: a closed subscription in `-link-file` is skipped with a note instead of stopping every start, and its Sites and Apps rules end with it. `-subscribe-remove` takes the 8-character ID that status shows. A BOM in `-link-file` is ignored, and a malformed link no longer appears in the error.
 - A route that is cooling down or stalled no longer counts as an alternative, so the only working route is not refused for 30 seconds after a drop. A reply that arrives while a write is still running no longer closes the connection as a late stall.
 - Relay credentials: a paused registration or hourly limit no longer lengthens the backoff after the next real error, expired credentials are not reused when a refresh fails, and entries without registration steps get their own guest files.
@@ -22,7 +22,7 @@
 - `passage-cli`: a link given at every start no longer stops it when a subscription holds a route with the same id; the subscription's route is kept.
 - Report, relay routes: the transport in use (UDP, TCP or TLS), how many relay addresses of each are offered, why paths ended before or after the first data, and each provider's last error. A registration pause also shows while the provider is in error.
 - Report and log, site list: the tunnel is named with its route, a connection moved to another route says which, attempts and replies are counted per route, and "refused by exit" is now "not allowed", "unreachable" or "network".
-- Extended diagnostics, off by default, offered when a subscription provides test sources: a switch next to the network test (and `passage-cli -extended`) also downloads files of growing size, directly from each source and through each route, and shows what passed, how long it took and the speed of large downloads. About 8 MB of extra traffic per source and route, at most 48 MB per run; the amount is shown before the start.
+- Extended diagnostics, off by default, offered when a subscription provides test sources: a switch next to the network test (and `passage-cli -extended`) also downloads files of growing size, directly from each source and through each route, and shows what passed, how long it took and the speed of large downloads. About 8 MB of extra traffic per source and route, at most 48 MB per run. Computers show the amount and ask before the start; Android asks only on a metered network, and otherwise shows the amount under the arrow next to the switch.
 
 ## 0.9.25
 

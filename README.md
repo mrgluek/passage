@@ -328,8 +328,6 @@ this as `~/.config/systemd/user/passage.service`, with the unpacked folder at
 ```ini
 [Unit]
 Description=Passage local proxy
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 ExecStart=%h/passage/passage-cli -listen 127.0.0.1:18000 -quiet -log-file auto
