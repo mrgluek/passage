@@ -232,6 +232,11 @@ jobs:
       - name: Build passage-cli
         run: scripts/build-cli.sh ci "$RUNNER_TEMP/cli" linux/amd64
 
+      - name: Run the Linux app from its archive
+        run: |
+          sudo apt-get install -y -qq desktop-file-utils xdg-utils
+          scripts/test-linux.sh "$RUNNER_TEMP/cli/passage-ci-linux-amd64.tar.gz"
+
       - name: Build libpassage.so
         run: scripts/build-native.sh
 

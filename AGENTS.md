@@ -14,8 +14,11 @@ other apps on the phone. It has two parts:
   `portable.bin`, DPAPI (Scoop) or the macOS Keychain; `link.txt` is an inbox. Its strings
   are in `strings.go` (English and Russian). On macOS with cgo enabled it
   runs a menu bar app with a WKWebView window; settings live in
-  `~/Library/Application Support/Passage`. Other platforms, and macOS
-  without cgo, serve the same window on loopback for development.
+  `~/Library/Application Support/Passage`. On Linux (`desktop_linux.go`)
+  the window opens in the default browser from a loopback server, one
+  instance per settings folder (`~/.config/Passage`), with no tray. Other
+  platforms, and macOS without cgo, serve the same window on loopback for
+  development.
 - `android/`: the Kotlin app (`info.gluek.passage`), a foreground service
   around that library, a home screen (state, proxy link, status) with
   start/stop, report and settings in the title bar, and a settings screen.
@@ -57,8 +60,10 @@ scripts/build-native.sh
 
 `passage-cli` archives for Linux and macOS (amd64, arm64) and Windows
 (amd64, `.zip`, with `passage.exe` too), each with the iroh helper
-`passage-iroh` built from the same pinned source as Android. `passage.exe`
-gets its icon and manifest from `go-winres`, run by the script:
+`passage-iroh` built from the same pinned source as Android. Linux targets
+also give the app's archive, `passage-<version>-linux-<arch>.tar.gz`.
+`passage.exe` gets its icon and manifest from `go-winres`, run by the
+script:
 
 ```bash
 scripts/build-cli.sh <version> <out-dir> [os/arch ...]
@@ -68,6 +73,9 @@ No build has built-in canary or reference targets: they come from a trusted
 subscription (which needs a build with `PASSAGE_LINK_AUTHOR_KEY`) or from
 `passage-cli -canaries a.example.org:443,b.example.org:443 -references
 c.example.org:443` (the next trusted refresh replaces them).
+
+`scripts/test-linux.sh <passage-...-linux-<arch>.tar.gz>` runs the Linux app
+from its archive with throwaway settings (on Linux; CI runs it).
 
 macOS app bundle (macOS 13+, Xcode command line tools and Rust):
 

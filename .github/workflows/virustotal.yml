@@ -38,7 +38,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           tag=${TAG:-$(gh release view --json tagName -q .tagName)}
-          gh release download "$tag" --pattern 'passage-*.apk' --pattern 'passage-*-windows-amd64.zip' --pattern 'passage-*-darwin-*.zip' --dir dist
+          gh release download "$tag" --pattern 'passage-*.apk' --pattern 'passage-*-windows-amd64.zip' --pattern 'passage-*-darwin-*.zip' --pattern 'passage-[0-9]*-linux-*.tar.gz' --dir dist
           ls -l dist
 
       - name: Send to VirusTotal

@@ -45,6 +45,10 @@ type platform interface {
 	applyUpdate(archive, version string) error
 }
 
+// pageClipboard marks a platform whose window can set the clipboard itself
+// when the platform cannot.
+type pageClipboard interface{ copiesInPage() }
+
 // App runs the proxy from passage.ini and link.txt in dir, and
 // answers the window's calls.
 type App struct {
@@ -1198,6 +1202,9 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	switch method {
 	case "init":
 		lang, text := a.localization()
+		if _, ok := a.os.(platformTexts); ok {
+			text = linuxTexts(text)
+		}
 		return map[string]any{"lang": lang, "strings": text, "version": a.version, "dir": a.dir}, nil
 	case "view":
 		return a.view(), nil
@@ -1337,7 +1344,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	// The argument of report and saveReport is the extended diagnostics switch.
 	case "report":
 		if !flag() || !a.extendedAvailable() {
-			return nil, a.os.copyText(a.report())
+			return a.copyReport(a.report(), nil)
 		}
 		run, err := a.startExtended()
 		if err != nil {
@@ -1345,9 +1352,9 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		}
 		defer a.endExtended()
 		text, lines := a.reportWith(run)
-		out := map[string]any{"lines": lines}
-		if err := a.os.copyText(text); err != nil {
-			out["copy_error"] = err.Error() // the result is still worth showing
+		out, err := a.copyReport(text, map[string]any{"lines": lines})
+		if err != nil { // the result is still worth showing
+			return map[string]any{"lines": lines, "copy_error": err.Error()}, nil
 		}
 		return out, nil
 	case "saveReport":
@@ -1374,6 +1381,27 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("unknown call %q", method)
 	}
 	return nil, nil
+}
+
+// copyReport puts a report on the clipboard. out, which may be nil, is the
+// answer to the window; where only the page can copy, the report goes back
+// to it instead.
+func (a *App) copyReport(text string, out map[string]any) (any, error) {
+	err := a.os.copyText(text)
+	if _, ok := a.os.(pageClipboard); ok && err != nil {
+		if out == nil {
+			out = map[string]any{}
+		}
+		out["copy_text"] = text
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // appUsed: an app has sent traffic through the proxy, or a browser site
