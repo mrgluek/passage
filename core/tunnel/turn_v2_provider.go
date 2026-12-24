@@ -78,6 +78,13 @@ type providerError struct {
 	// transport marks a request that got no HTTP reply; cancelled marks one
 	// stopped by the caller. Neither says anything about the service.
 	transport, cancelled bool
+	// For reports only: the HTTP status, a fixed word about the reply, a number
+	// from the route's "error_code" path, and whether a rejected guest was kept.
+	status  int
+	reply   string
+	code    int
+	hasCode bool
+	kept    bool
 }
 
 func (e *providerError) Error() string {

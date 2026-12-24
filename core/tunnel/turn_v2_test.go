@@ -689,9 +689,9 @@ func TestTURNV2NothingSecretInLogsStatusReportsOrErrors(t *testing.T) {
 	f.mu.Lock()
 	f.refuseAt = "/open"
 	f.mu.Unlock()
-	prov.mu.Lock()
+	prov.flow <- struct{}{}
 	prov.flows = nil
-	prov.mu.Unlock()
+	<-prov.flow
 	_, errRefused := prov.Fetch(context.Background())
 	_, _, errMgr := newCredManager(prov, logf).Get(context.Background())
 	for _, err := range []error{errRefused, errMgr} {

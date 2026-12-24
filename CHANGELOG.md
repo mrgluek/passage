@@ -2,11 +2,13 @@
 
 ## 0.9.27
 
-- A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. It has no system proxy switch yet.
+- A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. On GNOME and KDE it can add itself as the system proxy.
 - macOS: copied reports and other text in Russian no longer paste as unreadable characters.
 - Built with Go 1.27.5 and updated libraries, with fixes for known security issues in the Go standard library. `passage-cli` for macOS now needs macOS 13 or later.
 - A link that cannot be imported is explained in the app's language.
 - Windows and macOS: the update buttons in Settings no longer touch each other.
+- Relay credentials: routes with the same provider settings now use one guest together, so only one request runs at a time and the hourly limit, the registration pause and guest replacement apply to them as a whole, not to each route.
+- Report, relay routes: a failed credential request names the step it failed at and shows the HTTP status, what was wrong with the reply and whether a stored guest was kept, with the guest's age, the requests in the last hour, the time of the last success and when the network last changed.
 - Extended diagnostics: a run now takes at most 100 MB instead of 48 MB. With many routes every path is tried up to 1 MB first, then 2 MB and 4 MB follow while the limit lasts, so later routes are measured with larger files too. A run can take longer on a slow network, and is no longer cut off after 20 minutes.
 
 ## 0.9.26

@@ -53,6 +53,26 @@ type proxyService struct {
 	ProxyEnable   bool // a manual proxy is on
 	ProxyServer   string
 	AutoDetect    bool
+	Mode          string // the desktop's own setting, where it has one (KDE)
+}
+
+// The parts of a systemProxy only some platforms need.
+type (
+	// backupRestorer puts a backup back as a whole, not only its address.
+	backupRestorer interface{ Restore(sb serviceBackup) error }
+	// residueClearer removes our address where the user turned it off but
+	// left it in place.
+	residueClearer interface {
+		ClearResidue(ours string, sb serviceBackup) error
+	}
+	// switchable says whether this desktop has a setting Passage may change.
+	switchable interface{ Available() bool }
+)
+
+// systemSwitch: the window offers the system proxy switch.
+func systemSwitch(sp systemProxy) bool {
+	s, ok := sp.(switchable)
+	return sp != nil && (!ok || s.Available())
 }
 
 // ours: the service uses url now.
@@ -84,6 +104,7 @@ type serviceBackup struct {
 	ProxyEnable bool
 	ProxyServer string
 	AutoDetect  bool
+	Mode        string
 }
 
 func (b sysBackup) has(name string) bool {
@@ -172,7 +193,7 @@ func addServices(sp systemProxy, st proxyState, b *sysBackup) error {
 				return err
 			}
 		}
-		b.Services = append(b.Services, serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect})
+		b.Services = append(b.Services, serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode})
 	}
 	return nil
 }
@@ -227,10 +248,27 @@ func restoreServices(sp systemProxy, b sysBackup) (restoreResult, error) {
 	var first error
 	for _, sb := range b.Services {
 		for _, s := range services {
-			if s.Name != sb.Name || !s.ours(b.Ours) {
+			if s.Name != sb.Name {
 				continue
 			}
-			if err := sp.SetAutoConfig(s.Name, sb.PrevURL, false); err != nil {
+			if !s.ours(b.Ours) {
+				c, ok := sp.(residueClearer)
+				if !ok || s.AutoConfigOn || s.AutoConfigURL != b.Ours {
+					continue
+				}
+				if err := c.ClearResidue(b.Ours, sb); err != nil {
+					first = cmp.Or(first, err)
+					res.left = append(res.left, sb)
+				}
+				continue
+			}
+			var err error
+			if r, ok := sp.(backupRestorer); ok {
+				err = r.Restore(sb)
+			} else {
+				err = sp.SetAutoConfig(s.Name, sb.PrevURL, false)
+			}
+			if err != nil {
 				if first == nil {
 					first = err
 				}
@@ -305,7 +343,7 @@ func reapplySystemPAC(sp systemProxy, b *sysBackup) (set, already int, refusal, 
 				if prev == b.Ours {
 					prev = ""
 				}
-				b.Services = append(b.Services, serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect})
+				b.Services = append(b.Services, serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode})
 			}
 			set++
 		}

@@ -296,8 +296,16 @@ the program. In a terminal `passage -quit` does the same and `passage -url`
 prints the window's address. Without a
 desktop session (over SSH, for example) Passage prints the address instead of
 opening a browser; it answers only on `127.0.0.1` and only to your own user.
-The window has no system proxy switch: set the proxy in each app, or the
-auto-config address in the browser as the window shows.
+
+**System proxy.** When your subscription lists sites for the browser, GNOME
+and KDE show **Add Passage as the system proxy** under Browsers. It sets the
+desktop's automatic configuration (PAC) address and puts your previous
+settings back when you clear it, quit, or uninstall. A proxy or address you
+already have is left alone, as are settings you change afterwards. After a
+crash or a reboot the next start restores or sets it again; if Passage does
+not start at sign-in, a small sign-in entry restores the settings instead.
+On other desktops set the proxy in each app, or the auto-config address in
+the browser as the window shows.
 
 The settings, the app history and the encrypted link are in
 `~/.config/Passage` (or `$XDG_CONFIG_HOME/Passage`). For a portable copy,
@@ -319,8 +327,9 @@ download folder instead. To update by hand, quit Passage, unpack the new
 version and start it once; if the folder's name changed, turn start at
 sign-in on again.
 
-**Uninstall.** Run `passage -uninstall`, which stops Passage and removes the
-menu entry, the sign-in entry and the icon. Then delete the program's folder,
+**Uninstall.** Run `passage -uninstall`, which stops Passage, restores the
+system proxy settings and removes the menu entry, the sign-in entries and the
+icon. Then delete the program's folder,
 and `~/.config/Passage` to remove the settings too.
 
 Releases also have `passage-cli` for Linux and macOS (`amd64`, `arm64`) and

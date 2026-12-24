@@ -90,7 +90,7 @@ func (a *App) ensureBrowserPortLocked() {
 }
 
 func (a *App) browserViewLocked() browserView {
-	v := browserView{Sites: a.siteCountLocked(), System: a.sysProxy != nil}
+	v := browserView{Sites: a.siteCountLocked(), System: systemSwitch(a.sysProxy)}
 	if v.Sites > 0 {
 		v.SiteList = a.linkCfg.NumberedSites()
 	}
@@ -145,7 +145,7 @@ func (a *App) setSystemPAC(on bool) error {
 	defer a.sysMu.Unlock()
 	a.mu.Lock()
 	sp := a.sysProxy
-	if sp == nil {
+	if sp == nil || on && !systemSwitch(sp) {
 		a.mu.Unlock()
 		return errSysUnsupported
 	}
