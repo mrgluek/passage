@@ -296,6 +296,11 @@ func (m *credManager) offered(n *[numTransports]int) {
 type providerFault struct {
 	class, step string
 	at          time.Time
+	status      int
+	reply       string
+	code        int
+	hasCode     bool
+	kept        bool
 }
 
 // noteFaultLocked keeps the last error the service or the network caused.
@@ -311,17 +316,18 @@ func (m *credManager) noteFaultLocked(err error, now time.Time) {
 			return
 		}
 		f.class, f.step = providerClassText[pe.class], pe.step
+		f.status, f.reply, f.code, f.hasCode, f.kept = pe.status, pe.reply, pe.code, pe.hasCode, pe.kept
 	}
 	m.fault = f
 }
 
 // lastFault is the last provider error and its age; class is empty when
 // there was none.
-func (m *credManager) lastFault() (class, step string, age time.Duration) {
+func (m *credManager) lastFault() (providerFault, time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.fault.class == "" {
-		return "", "", 0
+		return providerFault{}, 0
 	}
-	return m.fault.class, m.fault.step, max(0, m.now().Sub(m.fault.at))
+	return m.fault, max(0, m.now().Sub(m.fault.at))
 }

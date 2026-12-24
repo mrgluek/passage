@@ -75,6 +75,9 @@ type TURNV2Options struct {
 	// Log receives short status lines. They never carry credentials,
 	// identifiers or relay addresses.
 	Log func(string)
+	// guests is where routes find a guest they share; nil shares it within
+	// the route only.
+	guests *guestShares
 }
 
 // turnV2Events counts what happened to the paths of a route. Counts only:
@@ -150,10 +153,16 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		v.total += n
 	}
 	v.total = min(v.total, 20)
+	if opt.guests == nil {
+		opt.guests = &guestShares{}
+	}
 	for i, e := range p.Providers {
 		provider, err := newTURNProvider(e, opt)
 		if err != nil {
 			return nil, err
+		}
+		if g, ok := provider.(*guestProvider); ok {
+			opt.guests.attach(g)
 		}
 		label := "relay provider"
 		if len(p.Providers) > 1 {
@@ -1128,6 +1137,20 @@ type TURNProviderStats struct {
 	Error     string `json:"error,omitempty"`
 	ErrorStep string `json:"error_step,omitempty"`
 	ErrorAgeS *int   `json:"error_age_s,omitempty"`
+	// Of that error: the HTTP status, what was wrong with the reply (not_json,
+	// missing_field or wrong_value), the service's numeric code if the route
+	// says where it is, and whether a rejected guest was kept.
+	ErrorHTTP  int    `json:"error_http,omitempty"`
+	ErrorReply string `json:"error_reply,omitempty"`
+	ErrorCode  *int   `json:"error_code,omitempty"`
+	GuestKept  bool   `json:"guest_kept,omitempty"`
+	// Of a stored guest: its age, the flows of the last hour (all routes that
+	// use it), the last success, and how long after the first rejection since
+	// then the network last changed (negative: before it).
+	GuestAge              string `json:"guest_age,omitempty"`
+	Flows1h               *int   `json:"flows_1h,omitempty"`
+	LastOKAgeS            *int   `json:"last_ok_age_s,omitempty"`
+	NetChangeAfterRejectS *int   `json:"net_change_after_reject_s,omitempty"`
 	// Set when paths that got no data made the client try another transport.
 	Preferred    string `json:"preferred_transport,omitempty"` // tcp or tls; udp when absent
 	Switches     int    `json:"transport_switches,omitempty"`
@@ -1231,9 +1254,16 @@ func (v *turnV2) snapshot(id string, now time.Time) *TURNPathStats {
 			ps.Paced, ps.NextS = what, int(next.Seconds())
 			pacedNotes = append(pacedNotes, " ("+pacedText(what, next)+")")
 		}
-		if class, step, ago := e.creds.lastFault(); class != "" {
+		if f, ago := e.creds.lastFault(); f.class != "" {
 			secs := int(ago.Seconds())
-			ps.Error, ps.ErrorStep, ps.ErrorAgeS = class, step, &secs
+			ps.Error, ps.ErrorStep, ps.ErrorAgeS = f.class, f.step, &secs
+			ps.ErrorHTTP, ps.ErrorReply, ps.GuestKept = f.status, f.reply, f.kept
+			if f.hasCode {
+				ps.ErrorCode = &f.code
+			}
+		}
+		if g, ok := e.creds.p.(*guestProvider); ok {
+			g.report(&ps)
 		}
 		if e.choice != nil {
 			e.choice.report(&ps)

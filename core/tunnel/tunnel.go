@@ -1114,6 +1114,7 @@ func (t *Tunnel) NetworkChanged() {
 		p.resetIPv6()
 		p.resetDirect()
 		p.resetTransports()
+		p.noteNetworkChange()
 	}
 	t.dropVerdict()
 	t.kickProbe()

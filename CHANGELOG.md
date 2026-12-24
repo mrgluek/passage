@@ -3,6 +3,8 @@
 ## 0.9.27
 
 - A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. It has no system proxy switch yet.
+- Relay credentials: routes with the same provider settings now use one guest together, so only one request runs at a time and the hourly limit, the registration pause and guest replacement apply to them as a whole, not to each route.
+- Report, relay routes: a failed credential request names the step it failed at and shows the HTTP status, what was wrong with the reply and whether a stored guest was kept, with the guest's age, the requests in the last hour, the time of the last success and when the network last changed.
 
 ## 0.9.26
 
