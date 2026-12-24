@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"strings"
 )
 
 const exeSuffix = ""
@@ -46,9 +45,7 @@ func (devPlatform) copyText(text string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("copy is not supported here")
 	}
-	cmd := exec.Command("pbcopy")
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
+	return pbcopy(text)
 }
 
 func (devPlatform) open(target string) error {

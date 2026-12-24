@@ -132,7 +132,7 @@ func (p linuxPlatform) manualUpdate(archive, version, dir string) error {
 	if graphical() {
 		_ = p.open(filepath.Dir(saved))
 	}
-	return errors.New(t.F("update_manual_writable_linux", dir, saved))
+	return manualInstall{t.F("update_manual_writable_linux", dir, saved)}
 }
 
 // finishUpdate runs after shutdown, when nothing of this process is left that

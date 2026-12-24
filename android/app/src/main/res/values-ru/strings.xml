@@ -16,6 +16,13 @@
     </plurals>
     <string name="link_invalid">Неверная ссылка: %1$s</string>
     <string name="link_error_toast">Ссылка: %1$s</string>
+    <string name="bad_link_not_a_link">это не ссылка Passage</string>
+    <string name="bad_link_damaged">неполная или повреждённая</string>
+    <string name="bad_link_newer">нужна новая версия Passage</string>
+    <string name="bad_link_untrusted">такие маршруты принимаются только от доверенного автора</string>
+    <string name="bad_link_needs_invite">для этих маршрутов нужна ссылка-подписка</string>
+    <string name="bad_link_route_limit">слишком много маршрутов</string>
+    <string name="bad_link_closed">владелец закрыл эту подписку</string>
     <string name="native_broken">Нативная библиотека не найдена или повреждена: %1$s</string>
 
     <string name="save">Сохранить</string>

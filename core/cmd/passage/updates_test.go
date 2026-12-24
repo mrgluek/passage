@@ -510,3 +510,46 @@ func TestFailedDownloadOfNewerReleaseDropsOldArchive(t *testing.T) {
 		t.Fatalf("%+v", v)
 	}
 }
+
+// An update to be installed by hand says so once and offers nothing to retry.
+func TestUpdateToInstallByHand(t *testing.T) {
+	a, p := testUpdateApp(t)
+	p.failure = manualInstall{"do it by hand"}
+	sum := sha256.Sum256([]byte("zip"))
+	offer := &update.Offer{Version: "1.0.1", File: update.File{Name: "app.zip", Size: 3, SHA256: hex.EncodeToString(sum[:])}}
+	a.updateTransport = fakeUpdateTransport{offer: offer}
+	check := func() {
+		t.Helper()
+		if err := a.checkUpdate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	waitUpdate(t, a, "available")
+	if err := a.downloadUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	waitUpdate(t, a, "ready")
+	if err := a.installUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	byHand := func() {
+		t.Helper()
+		v := waitUpdate(t, a, "manual")
+		if v.Error != "do it by hand" || v.Ready || v.HomeAction != "" || !v.HomeVisible || !v.CanDismiss {
+			t.Fatalf("%+v", v)
+		}
+	}
+	byHand()
+	check() // the same release: the same answer
+	byHand()
+
+	// A later release is offered for download again.
+	next := *offer
+	next.Version = "1.0.2"
+	a.updateTransport = fakeUpdateTransport{offer: &next}
+	check()
+	if v := waitUpdate(t, a, "available"); v.HomeAction != "updateDownload" || v.Error != "" {
+		t.Fatalf("%+v", v)
+	}
+}
