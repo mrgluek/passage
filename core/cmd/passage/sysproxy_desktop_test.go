@@ -54,6 +54,8 @@ type fakeKDE struct {
 	user         map[string]string
 	notified     int
 	ignoreWrites bool
+	fail         string // the key whose writes fail
+	late         bool   // a failing write is applied all the same
 }
 
 func (f *fakeKDE) write() {
@@ -80,6 +82,12 @@ func (f *fakeKDE) run(name string, args ...string) (string, error) {
 	if f.ignoreWrites {
 		return "", nil
 	}
+	var err error
+	if f.fail == key && args[len(args)-1] == kdeTypePAC {
+		if err = errors.New("kwriteconfig6: signal: killed"); !f.late {
+			return "", err
+		}
+	}
 	switch args[len(args)-1] {
 	case "--delete":
 		delete(f.user, key)
@@ -87,7 +95,7 @@ func (f *fakeKDE) run(name string, args ...string) (string, error) {
 		f.user[key] = args[len(args)-1]
 	}
 	f.write()
-	return "", nil
+	return "", err
 }
 
 func kdeDesktop(t *testing.T, user map[string]string) (*desktopProxy, *fakeKDE, kdeProxy) {
@@ -247,6 +255,30 @@ func TestKDERefusals(t *testing.T) {
 }
 
 // A backup is restored on the desktop it was made on, whatever runs now.
+// A write that fails, or is given up on after it went through, leaves the
+// settings as they were.
+func TestFailedSwitchOnLeavesTheSettings(t *testing.T) {
+	const previous = "http://old.example.org/p.pac"
+	sp, g := gnomeDesktop("none", previous)
+	g.fail = "mode"
+	if _, err := enableSystemPAC(sp, testPAC); err == nil {
+		t.Fatal("GNOME: no error")
+	}
+	if g.values["mode"] != "none" || g.values["autoconfig-url"] != previous {
+		t.Fatal("GNOME:", g.values)
+	}
+	for _, late := range []bool{false, true} {
+		sp, k, _ := kdeDesktop(t, map[string]string{kdeType: kdeTypeNone, kdeScript: previous})
+		k.fail, k.late = kdeType, late
+		if _, err := enableSystemPAC(sp, testPAC); err == nil {
+			t.Fatal("KDE: no error, late =", late)
+		}
+		if k.user[kdeType] != kdeTypeNone || k.user[kdeScript] != previous {
+			t.Fatal("KDE:", k.user, "late =", late)
+		}
+	}
+}
+
 func TestRestoreFromAnotherSession(t *testing.T) {
 	sp, f := gnomeDesktop("none", "")
 	b, err := enableSystemPAC(sp, testPAC)

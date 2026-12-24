@@ -182,7 +182,7 @@ func (a *App) setSystemPAC(on bool) error {
 	switch {
 	case on && err != nil:
 		a.sysNotice, a.sysError = noticeKey(err), noticeArg(err)
-		a.event("system proxy: not changed (%s)", a.sysNotice)
+		a.event("system proxy: not changed (%s): %v", a.sysNotice, err)
 		// A write that timed out may still have been applied: the next start looks.
 		a.settings.SysPending = !errors.Is(err, errSysForeignPAC) && !errors.Is(err, errSysManualProxy) && !errors.Is(err, errSysPolicy) && !errors.Is(err, errSysUnreadable)
 		a.saveSettings()

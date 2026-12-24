@@ -12,8 +12,9 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// toolTimeout bounds one call of a settings tool.
-const toolTimeout = 5 * time.Second
+// toolTimeout bounds one call of a settings tool. A write waits for the disk
+// to sync, which can take many seconds on a busy one.
+const toolTimeout = 20 * time.Second
 
 func runTool(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), toolTimeout)
