@@ -172,8 +172,13 @@ func askInstance(dir string, req instanceRequest, limit time.Duration) (instance
 			return reply, nil
 		}
 		// The holder left without answering, such as -restore-proxy does: the
-		// caller takes its place.
-		if instanceGone(dir, 0) {
+		// caller takes its place. It closes its socket before it lets go of
+		// the folder, so after a request that reached it, give it a moment.
+		var wait time.Duration
+		if sent {
+			wait = 2 * time.Second
+		}
+		if instanceGone(dir, wait) {
 			return instanceReply{}, errNotRunning
 		}
 		// A request that reached the other side is not sent twice.
