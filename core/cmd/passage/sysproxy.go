@@ -182,18 +182,22 @@ func extendSystemPAC(sp systemProxy, b *sysBackup) (added, skipped int, err erro
 
 // addServices sets url on each service in st that does not use it yet and
 // records the previous state in b, also for services already pointing at it.
+// A service whose write fails is put back and not recorded.
 func addServices(sp systemProxy, st proxyState, b *sysBackup) error {
 	for _, s := range st.Services {
 		prev := s.AutoConfigURL
 		if prev == b.Ours {
 			prev = "" // left by an earlier run: the state before it had none
 		}
+		sb := serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode}
 		if !s.ours(b.Ours) {
 			if err := sp.SetAutoConfig(s.Name, b.Ours, true); err != nil {
+				// The write may have gone through in part, or in full.
+				restoreSystemPAC(sp, sysBackup{Active: true, Ours: b.Ours, Services: []serviceBackup{sb}})
 				return err
 			}
 		}
-		b.Services = append(b.Services, serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode})
+		b.Services = append(b.Services, sb)
 	}
 	return nil
 }
