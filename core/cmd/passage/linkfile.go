@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +43,30 @@ type lineError struct {
 }
 
 func (e lineError) Error() string { return fmt.Sprintf("line %d: %v", e.line, e.err) }
+func (e lineError) Unwrap() error { return e.err }
+
+// linkMessage says in t's language why a link was refused. Errors that are
+// not about the link are shown as they are.
+func linkMessage(t tr, err error) string {
+	prefix := ""
+	var line lineError
+	if errors.As(err, &line) {
+		prefix, err = t.F("bad_link_line", line.line), line.err
+	}
+	if code := tunnel.LinkErrorCode(err); code != "" {
+		return prefix + t.F("bad_link_"+code)
+	}
+	return prefix + err.Error()
+}
+
+// localLinkError is linkMessage for the window's import calls.
+func (a *App) localLinkError(err error) error {
+	if err == nil || tunnel.LinkErrorCode(err) == "" {
+		return err
+	}
+	_, t := a.localization()
+	return errors.New(linkMessage(t, err))
+}
 
 // linkFile is link.txt in dir. Notepad with hidden file extensions saves
 // it as link.txt.txt, so that one is read when link.txt is missing.

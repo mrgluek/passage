@@ -22,8 +22,15 @@ type updateTransport interface {
 	DownloadFresh(context.Context, *update.Offer, string, string, func(update.File) string, func(int64, int64)) (*update.Offer, error)
 }
 
+// manualInstall is an update the program cannot install itself: its text says
+// what to do, and trying again would not help.
+type manualInstall struct{ text string }
+
+func (m manualInstall) Error() string { return m.text }
+
 type desktopUpdate struct {
 	state       string
+	manual      string // what to do by hand, for the offer it was said of
 	err, detail string
 	checkFailed bool
 	offer       *update.Offer
@@ -58,7 +65,7 @@ func (a *App) updatesEnabled() bool {
 
 func (a *App) updateViewLocked() updateView {
 	u := a.updater
-	v := updateView{Ready: u.archive != "" && u.cancel == nil && u.state != "installing", Enabled: a.updatesEnabled(), State: u.state, Error: u.err, Detail: u.detail, Done: u.done, Total: u.total, Managed: managedBy()}
+	v := updateView{Ready: u.archive != "" && u.cancel == nil && u.state != "installing" && u.state != "manual", Enabled: a.updatesEnabled(), State: u.state, Error: u.err, Detail: u.detail, Done: u.done, Total: u.total, Managed: managedBy()}
 	if v.State == "" {
 		v.State = "idle"
 	}
@@ -68,7 +75,7 @@ func (a *App) updateViewLocked() updateView {
 	}
 	v.HomeVisible = v.Enabled && v.Version != "" && (v.State == "downloading" || v.Version != a.settings.DismissedUpdate)
 	v.CanDismiss = v.Version != "" && canDismissUpdate(v.State)
-	if v.HomeVisible && v.CanDismiss && v.Managed == "" {
+	if v.HomeVisible && v.CanDismiss && v.Managed == "" && v.State != "manual" {
 		v.HomeAction = "updateDownload"
 		switch {
 		case u.checkFailed:
@@ -189,6 +196,7 @@ func (a *App) beginCheckLocked(now time.Time) {
 			keep := offer != nil && a.updater.offer != nil && offer.Version == a.updater.offer.Version && offer.File == a.updater.offer.File
 			a.updater.offer = offer
 			if !keep {
+				a.updater.manual = ""
 				a.updater.archive = ""
 				a.updater.done, a.updater.total = 0, 0
 			}
@@ -198,6 +206,10 @@ func (a *App) beginCheckLocked(now time.Time) {
 			}
 			if a.updater.archive != "" {
 				a.updater.state = "ready"
+			}
+			if a.updater.manual != "" {
+				a.updater.state, a.updater.err = "manual", a.updater.manual
+				download = false
 			}
 		}
 		a.mu.Unlock()
@@ -301,6 +313,10 @@ func (a *App) installUpdate() error {
 		if err != nil {
 			a.mu.Lock()
 			a.updater.state, a.updater.err = "error", err.Error()
+			var manual manualInstall
+			if errors.As(err, &manual) {
+				a.updater.state, a.updater.manual = "manual", manual.text
+			}
 			if !verified {
 				a.updater.archive = ""
 			}

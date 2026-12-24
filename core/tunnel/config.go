@@ -159,7 +159,7 @@ func ParseLink(link string) (Config, error) {
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return Config{}, fmt.Errorf("bad link: %w", err)
+		return Config{}, badLink(fmt.Errorf("bad link: %w", err))
 	}
 	var raw string
 	switch scheme := strings.ToLower(u.Scheme); {
@@ -168,19 +168,19 @@ func ParseLink(link string) (Config, error) {
 	case scheme == "https" && strings.EqualFold(u.Host, LinkHost) && strings.TrimSuffix(u.Path, "/") == LinkPath:
 		raw = u.EscapedFragment()
 	default:
-		return Config{}, errors.New("not a passage://tunnel link")
+		return Config{}, &linkError{LinkNotALink, errors.New("not a passage://tunnel link")}
 	}
 	q, err := url.ParseQuery(raw)
 	if err != nil {
-		return Config{}, fmt.Errorf("bad link: %w", err)
+		return Config{}, badLink(fmt.Errorf("bad link: %w", err))
 	}
 	if v := q.Get("v"); v != "" && v != "1" {
-		return Config{}, fmt.Errorf("unsupported link version %q", v)
+		return Config{}, &linkError{LinkNewer, fmt.Errorf("unsupported link version %q", v)}
 	}
 	cfg := Config{Zone: q.Get("zone"), Key: q.Get("key")}
 	if values, ok := q["ipv6"]; ok {
 		if len(values) != 1 || values[0] != "0" && values[0] != "1" {
-			return Config{}, errors.New("ipv6 must be 0 or 1")
+			return Config{}, badLink(errors.New("ipv6 must be 0 or 1"))
 		}
 		cfg.TunnelIPv6 = values[0] == "1"
 	}
@@ -192,7 +192,7 @@ func ParseLink(link string) (Config, error) {
 	}
 	n, err := cfg.Normalize()
 	if err != nil {
-		return Config{}, err
+		return Config{}, badLink(err)
 	}
 	return n, nil
 }

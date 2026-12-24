@@ -74,23 +74,23 @@ func importLink(existing Config, text string, replaceIDs, keepTrusted bool) (Imp
 	}
 	decoded, err := links.ParseURI(text, trusted)
 	if err != nil {
-		return result, err
+		return result, badLink(err)
 	}
 	if decoded.Bundle.Sub != nil {
-		return result, errors.New("subscription bundle requires an invite")
+		return result, &linkError{LinkNeedsInvite, errors.New("subscription bundle requires an invite")}
 	}
 	if decoded.Signature != "trusted_author" {
 		before := len(decoded.Bundle.Routes)
 		decoded.Bundle.Routes = withoutScripts(decoded.Bundle.Routes)
 		if before > 0 && len(decoded.Bundle.Routes) == 0 {
-			return result, errors.New("these routes are accepted only from the trusted author")
+			return result, &linkError{LinkUntrusted, errors.New("these routes are accepted only from the trusted author")}
 		}
 	}
 	count := len(decoded.Bundle.Routes)
 	if keepTrusted && decoded.Bundle.Mode == "merge" {
 		// An invalid bundle stays invalid, whatever would be left out of it.
 		if _, err := decoded.Bundle.Validate(); err != nil {
-			return result, err
+			return result, badLink(err)
 		}
 		held := map[string]bool{}
 		for _, sub := range existing.Subscriptions {
@@ -134,7 +134,7 @@ func importLink(existing Config, text string, replaceIDs, keepTrusted bool) (Imp
 		}
 	}
 	if err != nil {
-		return result, err
+		return result, badLink(err)
 	}
 	result.Signature = decoded.Signature
 	result.Mode = decoded.Bundle.Mode
@@ -182,7 +182,7 @@ func importLink(existing Config, text string, replaceIDs, keepTrusted bool) (Imp
 		result.Config.UpdateSources = decoded.Bundle.Updates
 	}
 	result.Config, err = result.Config.Normalize()
-	return result, err
+	return result, badLink(err)
 }
 
 // keepSubscriptions puts the subscriptions of existing, with the routes they
