@@ -23,7 +23,6 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"unsafe"
 
@@ -266,9 +265,7 @@ func showError(message string) {
 type macPlatform struct{}
 
 func (macPlatform) copyText(text string) error {
-	cmd := exec.Command("/usr/bin/pbcopy")
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
+	return pbcopy(text)
 }
 
 func (macPlatform) open(target string) error {
