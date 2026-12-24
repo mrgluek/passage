@@ -49,8 +49,8 @@ func TestLadderLines(t *testing.T) {
 		"WSS, source cdn: 256 KB passed; 1 MB failed: the reply was not the test file after 3 KB",
 		"wss-2, source cdn: test files not available",
 		"wss-3, source cdn: not allowed by this exit",
-		"My, source cdn: 2 MB passed; 4 MB left out (a run takes at most 48 MB)",
-		"x, source cdn: 2 MB, 4 MB left out (a run takes at most 48 MB)",
+		"My, source cdn: 2 MB passed; 4 MB left out (a run takes at most 100 MB)",
+		"x, source cdn: 2 MB, 4 MB left out (a run takes at most 100 MB)",
 		"Soar, source cdn: not tested: too much data to carry over DNS",
 		"y, source cdn: 64 KB passed; stopped",
 		"z, source cdn: not tested: stopped",
@@ -61,7 +61,7 @@ func TestLadderLines(t *testing.T) {
 	}
 	ru := strings.Join(LadderLines(Tr(Table("ru")), d), "\n")
 	for _, part := range []string{"Напрямую, источник cdn: прошли все размеры, до 4 МБ", "2 МБ за 2,0 с (1100 КБ/с)",
-		"256 КБ прошло; на 1 МБ сбой: загрузка остановилась после 512 КБ", "этот выход такого не разрешает", "4 МБ пропущено (за запуск не больше 48 МБ)"} {
+		"256 КБ прошло; на 1 МБ сбой: загрузка остановилась после 512 КБ", "этот выход такого не разрешает", "4 МБ пропущено (за запуск не больше 100 МБ)"} {
 		if !strings.Contains(ru, part) {
 			t.Errorf("no %q in\n%s", part, ru)
 		}
@@ -81,12 +81,12 @@ func TestLadderInfo(t *testing.T) {
 	want := "After the usual test, downloads files of 64 KB, 256 KB, 1 MB, 2 MB and 4 MB to find the size at which a connection stops.\n" +
 		"Directly, from every source: cdn, direct, cf.\n" +
 		"Through each route (3), from cdn only. Routes over DNS are left out.\n" +
-		"Extra traffic: up to about 47 MB. On a slow network this takes several minutes; you can stop it."
+		"Extra traffic: up to about 47 MB. On a slow network this can take tens of minutes; you can stop it."
 	if got != want {
 		t.Fatal(got)
 	}
-	got = LadderInfo(tr, tunnel.LadderPlan{Sources: []string{"cdn"}, Bytes: 48_000_000, Capped: true})
-	if strings.Contains(got, "Through each route") || !strings.HasSuffix(got, "A run takes at most 48 MB, so the largest sizes of some paths are left out.") {
+	got = LadderInfo(tr, tunnel.LadderPlan{Sources: []string{"cdn"}, Bytes: 100_000_000, Capped: true})
+	if strings.Contains(got, "Through each route") || !strings.HasSuffix(got, "A run takes at most 100 MB, so the largest sizes of some paths are left out.") {
 		t.Fatal(got)
 	}
 	p := tunnel.LadderPlan{Sources: []string{"cdn"}, Bytes: 7_667_712}
@@ -96,7 +96,7 @@ func TestLadderInfo(t *testing.T) {
 	if got := LadderConfirm(tr, p, true); !strings.HasPrefix(got, "This network is metered.") || !strings.Contains(got, "8 MB") {
 		t.Fatal(got)
 	}
-	ru := LadderInfo(Tr(Table("ru")), tunnel.LadderPlan{Sources: []string{"cdn", "cf"}, Routes: 1, Bytes: 48_000_000, Capped: true})
+	ru := LadderInfo(Tr(Table("ru")), tunnel.LadderPlan{Sources: []string{"cdn", "cf"}, Routes: 1, Bytes: 100_000_000, Capped: true})
 	if strings.Contains(ru, "%!") || !strings.Contains(ru, "64 КБ, 256 КБ, 1 МБ, 2 МБ и 4 МБ") {
 		t.Fatal(ru)
 	}

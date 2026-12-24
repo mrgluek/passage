@@ -27,9 +27,9 @@ import (
 var (
 	// ladderSizes is 7.7 MB for one climb: one path from one source.
 	ladderSizes = []int{64 << 10, 256 << 10, 1 << 20, 2 << 20, 4 << 20}
-	// ladderBudget caps the data of one run. It covers three sources
-	// directly and three routes.
-	ladderBudget = 48_000_000
+	// ladderBudget caps the data of one run. Every path there may be gets up
+	// to 1 MB from it, and 17 of them 2 MB as well.
+	ladderBudget = 100_000_000
 	// ladderConnect bounds the dial (a route may need to start a session),
 	// ladderIdle a later wait without progress, ladderStepLimit a whole step.
 	ladderConnect   = 15 * time.Second
@@ -40,9 +40,10 @@ var (
 const (
 	// DiagnoseTimeout bounds the usual network test, ExtendedTimeout a
 	// whole extended one: every download has its own limits, this one only
-	// ends a run that is stuck.
+	// ends a run that is stuck. It is above the usual test and every size on
+	// the most paths a configuration has, each taking ladderStepLimit.
 	DiagnoseTimeout = 60 * time.Second
-	ExtendedTimeout = 20 * time.Minute
+	ExtendedTimeout = 100 * time.Minute
 )
 
 // Why a ladder ended early without a failure of its path: LadderResult.Stop.
@@ -259,7 +260,8 @@ type ladderClimb struct {
 
 // diagLadder appends the ladder rows and returns the bytes received. One
 // download runs at a time, so climbs don't share the link, and every climb
-// takes a size before any takes the next, so the data limit is shared fairly.
+// takes a size before any takes the next, in path order. So every path goes up
+// to 1 MB before 2 MB and then 4 MB take what is left of the data limit.
 func (t *Tunnel) diagLadder(ctx context.Context, d *Diagnosis, sources []links.TestSource, paths []ladderPath, progress func(LadderProgress)) (used int) {
 	var climbs []*ladderClimb
 	downloading := 0

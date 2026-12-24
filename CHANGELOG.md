@@ -3,6 +3,7 @@
 ## 0.9.27
 
 - A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. It has no system proxy switch yet.
+- Extended diagnostics: a run now takes at most 100 MB instead of 48 MB. With many routes every path is tried up to 1 MB first, then 2 MB and 4 MB follow while the limit lasts, so later routes are measured with larger files too. A run can take longer on a slow network, and is no longer cut off after 20 minutes.
 
 ## 0.9.26
 

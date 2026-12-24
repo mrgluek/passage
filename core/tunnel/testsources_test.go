@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -197,6 +198,10 @@ func TestLadderPlan(t *testing.T) {
 		return []Subscription{{ID: "a", TestSources: list[:n]}}
 	}
 	routes := []links.Route{subRoute("one"), subRoute("two"), subRoute("three")}
+	var many []links.Route
+	for i := range 15 {
+		many = append(many, subRoute(fmt.Sprintf("r%d", i)))
+	}
 	soar := links.Route{ID: "dns", Type: "soar", Wire: "soar-v1", Priority: 100, Params: map[string]any{"zone": "t.example.org", "key": bytes.Repeat([]byte{4}, 32)}}
 	for name, c := range map[string]struct {
 		cfg    Config
@@ -208,7 +213,8 @@ func TestLadderPlan(t *testing.T) {
 		"direct only":         {Config{Subscriptions: sources(1)}, 0, climb, false},
 		"routes use one":      {Config{Subscriptions: sources(3), Routes: routes[:2]}, 2, 5 * climb, false},
 		"three and three":     {Config{Subscriptions: sources(3), Routes: routes}, 3, 6 * climb, false},
-		"more than the limit": {Config{Subscriptions: sources(4), Routes: routes, My: "127.0.0.1:9050"}, 4, 48_000_000, true},
+		"under the limit":     {Config{Subscriptions: sources(2), Routes: many[:11]}, 11, 13 * climb, false},
+		"more than the limit": {Config{Subscriptions: sources(2), Routes: many}, 15, 100_000_000, true},
 		"dns and off routes":  {Config{Subscriptions: sources(1), Routes: append([]links.Route{soar}, routes...), RouteEdits: map[string]RouteEdit{"one": {Off: true}}}, 2, 3 * climb, false},
 	} {
 		p := c.cfg.LadderPlan()
