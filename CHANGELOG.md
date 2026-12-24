@@ -3,6 +3,7 @@
 ## 0.9.27
 
 - A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. It has no system proxy switch yet.
+- macOS: copied reports and other text in Russian no longer paste as unreadable characters.
 
 ## 0.9.26
 
