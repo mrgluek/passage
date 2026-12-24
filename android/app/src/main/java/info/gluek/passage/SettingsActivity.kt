@@ -685,7 +685,7 @@ class SettingsActivity : ThemedActivity() {
             val text = try {
                 val cfg = if (settings.routesConfig.isNotEmpty()) org.json.JSONObject(settings.routesConfig) else Native.parse(link)
                 val err = cfg.optString("error")
-                if (err.isNotEmpty()) getString(R.string.link_invalid, err)
+                if (err.isNotEmpty()) getString(R.string.link_invalid, LinkImporter.errorText(this, cfg))
                 else {
                     ok = true
                     val routes = cfg.optJSONArray("routes")

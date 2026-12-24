@@ -3,8 +3,11 @@
 ## 0.9.27
 
 - A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. It has no system proxy switch yet.
+- macOS: copied reports and other text in Russian no longer paste as unreadable characters.
 - A connection that has received less than 4 KB is no longer closed when it goes quiet after an earlier reply, so an idle app does not reconnect about every 30 seconds.
 - Built with Go 1.27.5 and updated libraries, with fixes for known security issues in the Go standard library. `passage-cli` for macOS now needs macOS 13 or later.
+- A link that cannot be imported is explained in the app's language.
+- Windows and macOS: the update buttons in Settings no longer touch each other.
 
 ## 0.9.26
 

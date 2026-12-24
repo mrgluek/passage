@@ -72,8 +72,9 @@ h2 { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 .hint { color: var(--muted); font-size: 13px; margin: 2px 0; white-space: pre-line; }
 #statusCard .hint:not(#sReason) { margin-top: 10px; }
 #updateStatus { margin: 8px 0 0; }
-.web #updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-.web #updateSettings > div button { margin: 0; }
+#updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+#updateSettings > div button { margin: 0; }
+.manual { user-select: text; overflow-wrap: anywhere; }
 #updateDetail { overflow-wrap: anywhere; user-select: text; }
 #homeUpdateProgress { width: 100%; margin-top: 8px; }
 #staleRefresh:disabled, #staleAction:disabled { opacity: .55; cursor: default; }
@@ -574,7 +575,9 @@ function render(v) {
   renderPACNotice(v.pac_notice);
   setHidden("homeAutostart", !v.autostart_offer);
   $("updateSettings").classList.toggle("hidden", !u.enabled);
-  if (u.state === "error") restarting = false;
+  if (u.state === "error" || u.state === "manual") restarting = false;
+  // Instructions, with a path to copy.
+  $("updateStatus").classList.toggle("manual", u.state === "manual");
   $("updateStatus").textContent = u.error || updateText();
   const failures = u.detail.split("\n").filter(Boolean);
   $("updateDetail").textContent = failures.length > 1 ? failures.map(s => "• " + s).join("\n") : u.detail;
@@ -583,7 +586,7 @@ function render(v) {
   $("updateProgress").max = u.total || 1;
   $("updateProgress").value = u.done;
   $("updateCheck").disabled = ["checking", "downloading", "installing"].includes(u.state);
-  $("updateDownload").classList.toggle("hidden", !u.version || !!u.managed || ["checking", "downloading", "ready", "installing"].includes(u.state));
+  $("updateDownload").classList.toggle("hidden", !u.version || !!u.managed || ["checking", "downloading", "ready", "installing", "manual"].includes(u.state));
   $("updateInstall").classList.toggle("hidden", !u.ready);
   $("updateCancel").classList.toggle("hidden", !["checking", "downloading"].includes(u.state));
   $("line").textContent = v.line;
@@ -630,7 +633,9 @@ function renderHomeUpdate(u) {
   const managed = u.managed ? t("update_managed_" + u.managed, u.version) : "";
   const status = $("homeUpdateStatus");
   $("homeUpdateTitle").textContent = t("update_home_title", u.version);
+  status.classList.toggle("manual", u.state === "manual");
   if (u.state === "available") status.textContent = managed || t("update_home_text");
+  else if (u.state === "manual") status.textContent = u.error;
   else if (u.state === "error") status.textContent = (u.detail && u.error) || t("update_error");
   else status.textContent = t(verifying ? "update_verifying" : "update_" + u.state, u.version);
   if (downloading && u.total > 0 && !verifying) {
@@ -638,7 +643,7 @@ function renderHomeUpdate(u) {
   }
   if (managed && u.state !== "available") status.textContent += "\n" + managed;
   const reason = $("homeUpdateReason");
-  reason.textContent = (u.detail || u.error).split("\n").find(line => line.trim()) || "";
+  reason.textContent = u.state === "manual" ? "" : (u.detail || u.error).split("\n").find(line => line.trim()) || "";
   reason.title = reason.textContent;
   setHidden("homeUpdateReason", !reason.textContent);
   const progress = $("homeUpdateProgress");
@@ -1331,7 +1336,6 @@ const initialized = call("init").then(i => {
   page("home");
   refresh().then(renderLang);
   if (i.web) {
-    document.documentElement.classList.add("web");
     $("quitCard").classList.remove("hidden");
     // Links opened with passage://; each one is shown and confirmed first.
     call("takeImport").then(links => (links || []).forEach(window.passageImport), fail);
