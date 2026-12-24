@@ -926,11 +926,11 @@ func (t *Tunnel) autoRouteLocked(g *group) Route {
 	if blocked || inherited {
 		g.state, g.failStreak = "blocked", blockedAfter
 		if inherited && t.previous.Network == networkKey(t.cfg) {
-			t.log.add("%s: previous run used the tunnel: starting there", g.name)
+			t.log.add("%s: previous run used the tunnel: starting there", g.historyUnit())
 		} else if inherited {
-			t.log.add("%s: previous network used the tunnel: starting there", g.name)
+			t.log.add("%s: previous network used the tunnel: starting there", g.historyUnit())
 		} else {
-			t.log.add("%s used the tunnel on this network before: starting there", g.name)
+			t.log.add("%s used the tunnel on this network before: starting there", g.historyUnit())
 		}
 		route = RouteTunnel
 	}
@@ -1170,11 +1170,7 @@ func (t *Tunnel) setRouteLocked(g *group, r Route, reason string) {
 	g.routeSince = t.timeNow()
 	g.tunnelFails = 0
 	t.routeGen.Add(1)
-	name := g.name
-	if reason == "stalled" {
-		name = g.kind.String()
-	}
-	t.log.add("%s route %s -> %s (%s)", name, old, r, reason)
+	t.log.add("%s route %s -> %s (%s)", g.historyUnit(), old, r, reason)
 	for c := range t.conns {
 		if c.group == g && c.route != r {
 			// Close only wakes the pipes; their cleanup takes t.mu after we release it.
@@ -2542,7 +2538,7 @@ func (t *Tunnel) applyProbe(g *group, res probeResult) {
 		if res.TunnelChecked {
 			via += fmt.Sprintf(", via tunnel ok=%v", res.TunnelOK)
 		}
-		t.log.add("%s state %s -> %s (probe hosts %d/%d ok%s)", g.name, gs.state, state, res.RelayOK, res.Relays, via)
+		t.log.add("%s state %s -> %s (probe hosts %d/%d ok%s)", g.historyUnit(), gs.state, state, res.RelayOK, res.Relays, via)
 	}
 	if res.DirectHeld && directOK {
 		ok = gs.okStreak + 1
@@ -2575,6 +2571,9 @@ func (t *Tunnel) applyProbe(g *group, res probeResult) {
 		t.log.stalled(now, h, holdUnit(g, RouteDirect), "repeated failures", h.until.Sub(now), h.count)
 	}
 	t.setRouteLocked(g, route, state)
+	if directOK {
+		t.releaseDNSForTrialLocked(g)
+	}
 	// Keep verdicts and route changes in the same order.
 	switch {
 	case state == "blocked" && route == RouteTunnel && !directOK && !probeResult.SmartOK &&
@@ -3088,6 +3087,9 @@ func (t *Tunnel) statusLocked(n int) Status {
 		if t.client.Established() {
 			s.Tunnels[0].State = routeUp
 		}
+		if sc, ok := t.client.(*lazySoar); ok {
+			s.Tunnels[0].Streams = sc.streams()
+		}
 	}
 	if t.client != nil {
 		s.Session = t.client.Established()
@@ -3390,7 +3392,7 @@ func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string
 		if t.mode == ModeAuto && t.usableLocked(g, next) {
 			if noSmart && next == RouteTunnel {
 				g.plainCut = r == RouteDirect
-				t.log.add("%s: plain-start TLS port cut after the greeting, moving to the tunnel", g.name)
+				t.log.add("%s: plain-start TLS port cut after the greeting, moving to the tunnel", g.historyUnit())
 			}
 			t.setRouteLocked(g, next, "stalled")
 		}

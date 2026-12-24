@@ -21,9 +21,11 @@ type hold struct {
 	state      holdState
 	until      time.Time
 	trialUntil time.Time
-	step       int
-	count      int64
-	points     []struct {
+	// dnsReleased: DNS connections were already closed for this cycle's trial.
+	dnsReleased bool
+	step        int
+	count       int64
+	points      []struct {
 		key string
 		at  time.Time
 	}
@@ -41,6 +43,7 @@ func (s *hold) holdForStep(now time.Time) {
 	delays := [...]time.Duration{2 * time.Minute, 10 * time.Minute, 30 * time.Minute}
 	s.at = now
 	s.trialUntil = time.Time{}
+	s.dnsReleased = false
 	s.stepOnly = false
 	s.until = now.Add(delays[min(s.step, len(delays))-1])
 	s.state = Held
@@ -51,6 +54,7 @@ func (s *hold) clear() {
 	s.stepOnly = false
 	s.until = time.Time{}
 	s.trialUntil = time.Time{}
+	s.dnsReleased = false
 	s.points = nil
 	s.state = Open
 }

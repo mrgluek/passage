@@ -7,7 +7,11 @@ import (
 	"time"
 )
 
-const groupTrialWindow = 2 * time.Minute
+const (
+	groupTrialWindow = 2 * time.Minute
+	// trialGap is the least time between two trials of a group.
+	trialGap = 30 * time.Second
+)
 
 type groupTrial struct {
 	group     *group
@@ -76,7 +80,7 @@ func (t *Tunnel) startTrialLocked(g *group, usable func(Route) bool, fallback Ro
 	}
 	if t.mode != ModeAuto || strings.HasPrefix(t.only, "route:") || g.bare() ||
 		!usable(fallback) || g.trial != nil ||
-		!g.lastTrial.IsZero() && t.timeNow().Sub(g.lastTrial) < 30*time.Second {
+		!g.lastTrial.IsZero() && t.timeNow().Sub(g.lastTrial) < trialGap {
 		return nil
 	}
 	for _, r := range []Route{RouteDirect, RouteSmart} {
@@ -95,6 +99,40 @@ func (t *Tunnel) startTrialLocked(g *group, usable func(Route) bool, fallback Ro
 		}
 	}
 	return nil
+}
+
+// releaseDNSForTrialLocked closes g's connections over DNS routes once a held
+// route is ready for its trial. A trial needs a new connection: an app with one
+// idle connection opens none and would stay on the DNS route, which keeps the
+// phone awake. It runs after a good direct probe, only with a run of them, and
+// once per hold cycle. Caller holds t.mu.
+func (t *Tunnel) releaseDNSForTrialLocked(g *group) {
+	// probeBlind: real connections failed twice while probes were fine, so
+	// the DNS connection may be the only thing that works.
+	if t.mode != ModeAuto || strings.HasPrefix(t.only, "route:") || g.bare() || g.probeBlind ||
+		g.okStreak < recoveredAfter || g.trial != nil && !g.trial.released.Load() ||
+		!g.lastTrial.IsZero() && t.timeNow().Sub(g.lastTrial) < trialGap {
+		return
+	}
+	for _, r := range []Route{RouteDirect, RouteSmart} {
+		h := g.stalls[r]
+		if h == nil || h.state != Trial || h.dnsReleased {
+			continue
+		}
+		closed := 0
+		for c := range t.conns {
+			// A closed connection stays listed until its pipes end.
+			if c.group == g && c.route == RouteTunnel && c.via == "soar" && !c.teardown.Load() {
+				c.closeBoth()
+				closed++
+			}
+		}
+		if closed > 0 {
+			h.dnsReleased = true
+			t.log.add("%s: closed %d DNS connections for the trial", holdUnit(g, r), closed)
+		}
+		return
+	}
 }
 
 func (t *Tunnel) finishTrial(trial *groupTrial, stalled bool) {

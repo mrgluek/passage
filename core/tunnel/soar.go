@@ -24,6 +24,7 @@ type lazySoar struct {
 	mu        sync.Mutex
 	client    soarClient
 	users     int
+	open      int // users with a connection, not counting dials in progress
 	timer     *time.Timer
 	idleGen   uint64
 	closed    bool
@@ -83,13 +84,30 @@ func (c *lazySoar) DialContext(ctx context.Context, network, addr string) (net.C
 	}
 	c.mu.Lock()
 	closed := c.closed
+	if !closed {
+		c.open++
+	}
 	c.mu.Unlock()
 	if closed {
 		conn.Close()
 		c.release()
 		return nil, net.ErrClosed
 	}
-	return &soarConn{Conn: conn, release: c.release}, nil
+	return &soarConn{Conn: conn, release: c.closeStream}, nil
+}
+
+func (c *lazySoar) closeStream() {
+	c.mu.Lock()
+	c.open--
+	c.mu.Unlock()
+	c.release()
+}
+
+// streams is the number of open connections.
+func (c *lazySoar) streams() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open
 }
 
 func (c *lazySoar) release() {
