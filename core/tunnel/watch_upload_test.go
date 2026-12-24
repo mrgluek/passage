@@ -127,10 +127,10 @@ func TestSlowProgressingUploadIsNotClosedEarly(t *testing.T) {
 		received, sent int64
 		want           bool
 	}{
-		{20 * time.Second, 500, 188 << 10, false},
-		{20 * time.Second, 500, 1180 << 10, false},
-		{20 * time.Second, 500, 100 << 10, true},
-		{20 * time.Second, 500, 0, true},
+		{20 * time.Second, 8 << 10, 188 << 10, false},
+		{20 * time.Second, 8 << 10, 1180 << 10, false},
+		{20 * time.Second, 8 << 10, 100 << 10, true},
+		{20 * time.Second, 8 << 10, 0, true},
 	} {
 		if got := earlyFreeze(c.age, c.received, c.sent); got != c.want {
 			t.Errorf("age %v received %d sent %d: %v, want %v", c.age, c.received, c.sent, got, c.want)

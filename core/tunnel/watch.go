@@ -15,17 +15,20 @@ const (
 
 // A quiet period after a late write closes the connection only while it looks
 // like the early freeze the rule was made for: a young connection that has
-// received little. Anything older or bigger stays open.
+// received some data, but not much. Anything older, bigger or smaller stays
+// open: after a short exchange an idle client is the likelier cause.
 const (
-	earlyFreezeAge   = time.Minute
-	earlyFreezeBytes = 32 << 10
+	earlyFreezeAge      = time.Minute
+	earlyFreezeMinBytes = 4 << 10
+	earlyFreezeBytes    = 32 << 10
 	// A connection that sent more than this is an upload: a small reply
 	// after a big request is normal and slow to come.
 	earlyFreezeUpload = 128 << 10
 )
 
 func earlyFreeze(age time.Duration, received, sent int64) bool {
-	return age <= earlyFreezeAge && received <= earlyFreezeBytes && sent <= earlyFreezeUpload
+	return age <= earlyFreezeAge && received >= earlyFreezeMinBytes &&
+		received <= earlyFreezeBytes && sent <= earlyFreezeUpload
 }
 
 // tlsHandshakeByte starts a TLS handshake record.
