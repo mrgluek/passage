@@ -79,7 +79,11 @@ func result(env *C.JNIEnv, v any) C.jbyteArray {
 }
 
 func fail(env *C.JNIEnv, err error) C.jbyteArray {
-	return result(env, map[string]string{"error": err.Error()})
+	out := map[string]string{"error": err.Error()}
+	if code := tunnel.LinkErrorCode(err); code != "" {
+		out["error_code"] = code
+	}
+	return result(env, out)
 }
 
 // parseLink validates a passage://tunnel link and returns its config.
