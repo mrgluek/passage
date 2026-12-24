@@ -1,7 +1,7 @@
-//go:build !windows && !darwin
+//go:build !windows && !darwin && !linux
 
 package main
 
-// newSystemProxy: only Windows and macOS have a system switch; elsewhere the window
-// shows the address to paste.
+// newSystemProxy: no system switch here; the window shows the address to
+// paste.
 func newSystemProxy() systemProxy { return nil }

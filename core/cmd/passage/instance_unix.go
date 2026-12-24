@@ -171,7 +171,9 @@ func askInstance(dir string, req instanceRequest, limit time.Duration) (instance
 			}
 			return reply, nil
 		}
-		if !sent && instanceGone(dir, 0) {
+		// The holder left without answering, such as -restore-proxy does: the
+		// caller takes its place.
+		if instanceGone(dir, 0) {
 			return instanceReply{}, errNotRunning
 		}
 		// A request that reached the other side is not sent twice.

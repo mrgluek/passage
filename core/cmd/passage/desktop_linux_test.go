@@ -53,7 +53,7 @@ func TestLinuxDesktopFiles(t *testing.T) {
 	if err := p.setAutostart(true); err != nil {
 		t.Fatal(err)
 	}
-	uninstall(t.TempDir())
+	uninstall(t.TempDir(), "")
 	for _, f := range []string{menu, icon, path} {
 		if _, err := os.Stat(f); !os.IsNotExist(err) {
 			t.Fatal("left behind:", f)
