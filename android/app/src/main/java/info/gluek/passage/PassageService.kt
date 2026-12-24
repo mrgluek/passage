@@ -225,7 +225,7 @@ class PassageService : Service() {
      * get incoming data and let the phone sleep. Changes go to the log.
      */
     private fun updateWakeLock(status: JSONObject? = null) {
-        val reason = if (active && soarInUse(status)) "soar in use" else null
+        val reason = if (active && SoarRoutes.inUse(status)) "soar in use" else null
         val held = wakeLock?.isHeld == true
         if (reason != null && !held) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -233,19 +233,11 @@ class PassageService : Service() {
                 setReferenceCounted(false)
                 acquire()
             }
-            Diagnostics.event("wake lock on: $reason")
+            Diagnostics.event("wake lock on: $reason${SoarRoutes.describe(status)}")
         } else if (reason == null && held) {
             wakeLock?.release()
             wakeLock = null
-            Diagnostics.event("wake lock off")
-        }
-    }
-
-    private fun soarInUse(status: JSONObject?): Boolean {
-        val tunnels = status?.optJSONArray("tunnels") ?: return false
-        return (0 until tunnels.length()).any {
-            val t = tunnels.getJSONObject(it)
-            t.optString("type") == "soar" && t.optString("state") == "up"
+            Diagnostics.event("wake lock off${SoarRoutes.describe(status)}")
         }
     }
 

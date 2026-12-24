@@ -91,7 +91,7 @@ func TestPreviousNetworkStart(t *testing.T) {
 				if tc.name == "same network" {
 					source = "run"
 				}
-				if events := tt.log.last(30); len(events) != 1 || events[0].Msg != "relay.example.org: previous "+source+" used the tunnel: starting there" {
+				if events := tt.log.last(30); len(events) != 1 || events[0].Msg != g.historyUnit()+": previous "+source+" used the tunnel: starting there" {
 					t.Fatal("missing inherited start log")
 				}
 			}

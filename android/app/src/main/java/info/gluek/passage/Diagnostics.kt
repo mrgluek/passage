@@ -18,7 +18,7 @@ import java.util.TimeZone
 
 /** Bounded, local history that survives router and process restarts. */
 object Diagnostics {
-    private const val MAX_EVENTS = 128
+    private const val MAX_EVENTS = 256
     private var file: AtomicFile? = null
     private var history = JSONObject()
     private var version = "?"

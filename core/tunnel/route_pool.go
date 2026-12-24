@@ -202,6 +202,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			client = c
 			server = wssServer(params, c)
 		case "iroh":
+			restarted := "iroh helper " + r.ID
 			client = &irohClient{route: r, binary: cfg.IrohBinary, dir: cfg.PrivateDir, dns: cfg.SystemResolvers,
 				now: p.clock, onIdle: func(now time.Time) {
 					if p.log != nil {
@@ -209,7 +210,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 					}
 				}, onRestart: func(now time.Time) {
 					if p.log != nil {
-						p.log.addAt(now, "%s", historyLine(historyTransition{prefix: "restarted", unit: "iroh helper", reason: "no answer"}))
+						p.log.addAt(now, "%s", historyLine(historyTransition{prefix: "restarted", unit: restarted, reason: "no answer"}))
 					}
 				}}
 			if r.Direct {
@@ -776,6 +777,8 @@ type RouteState struct {
 	// Direct is the route's own setting: set with no IrohPath means no path
 	// was reported yet.
 	Direct bool `json:"direct,omitempty"`
+	// Streams counts the open connections of a soar route.
+	Streams int `json:"streams,omitempty"`
 	// IrohPath is set for an iroh route once its helper reported a path.
 	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 	// Paths is set for a turn-v2 route.
@@ -813,6 +816,9 @@ func (p *routePool) states() []RouteState {
 		}
 		if i < len(p.recent) {
 			out[i].Recent = p.recent[i].snapshot()
+		}
+		if sc, ok := c.(*lazySoar); ok {
+			out[i].Streams = sc.streams()
 		}
 		if ic, ok := c.(*irohClient); ok {
 			out[i].Direct = ic.route.Direct

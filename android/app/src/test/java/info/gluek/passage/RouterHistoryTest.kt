@@ -71,6 +71,48 @@ class RouterHistoryTest {
     }
 
     @Test
+    fun copiesRouteAndVerdictLinesWithNeutralNamesOnly() {
+        val history = RouterHistory()
+        val kept = listOf(
+            "relay-1 route direct -> tunnel (blocked)",
+            "telegram state unknown -> direct (probe hosts 5/5 ok, network ok=true)",
+            "relay-2 state blocked -> relays-down (probe hosts 0/1 ok, network ok=true)",
+            "relay-3: previous network used the tunnel: starting there",
+            "relay-3 used the tunnel on this network before: starting there",
+            "relay-3: plain-start TLS port cut after the greeting, moving to the tunnel",
+            "relay-1 direct: closed 1 DNS connections for the trial",
+            "reference verdict: limited=true",
+        ).map { "2026-01-01T00:00:01Z" to it }
+        val named = listOf(
+            "mail.example.org route direct -> tunnel (blocked)",
+            "mail.example.org state unknown -> direct (probe hosts 1/1 ok, network ok=true)",
+            "mail.example.org: previous run used the tunnel: starting there",
+            "tunnel dial mail.example.org:993 failed: timeout",
+        ).map { "2026-01-01T00:00:02Z" to it }
+        assertEquals(kept, history.select(named + kept))
+    }
+
+    @Test
+    fun boundsRouteAndVerdictLinesForTenMinutes() {
+        val history = RouterHistory()
+        fun routes(minute: String, count: Int) =
+            (1..count).map { "2026-01-01T00:$minute:00Z" to "relay-$it route direct -> tunnel (blocked)" }
+        fun verdicts(minute: String, count: Int) =
+            (1..count).map { "2026-01-01T00:$minute:00Z" to "relay-$it state direct -> blocked (probe hosts 0/1 ok, network ok=true)" }
+        assertEquals(routes("01", ROUTE_LINES), history.select(routes("01", ROUTE_LINES + 2)))
+        // Verdicts have their own limit and carry the count of what was left out.
+        val first = history.select(verdicts("02", VERDICT_LINES + 1))
+        assertEquals(VERDICT_LINES, first.size)
+        assertEquals(verdicts("02", 1)[0].second + " (+2 route or verdict lines not saved)", first[0].second)
+        val stall = "2026-01-01T00:02:00Z" to "stalled: relay-1 direct (first reply), paused for 2 min, count=1"
+        assertEquals(listOf(stall), history.select(listOf(stall)))
+        // The next ten minutes start over.
+        val later = history.select(routes("11", 1))
+        assertEquals(listOf(routes("11", 1)[0].first to routes("11", 1)[0].second + " (+1 route or verdict lines not saved)"), later)
+        assertEquals(emptyList<Pair<String, String>>(), history.select(routes("01", ROUTE_LINES + 2)))
+    }
+
+    @Test
     fun boundsSavedKeys() {
         val history = RouterHistory()
         val events = (1..1025).map { "2026-01-01T00:00:01Z" to "stalled: relay-$it direct" }
