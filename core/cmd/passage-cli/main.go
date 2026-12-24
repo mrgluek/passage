@@ -90,7 +90,7 @@ func main() {
 	stateDirFlag := flag.String("state-dir", "", "absolute directory for subscription state, router state and iroh files (default: user cache directory/passage; env "+stateDirEnv+")")
 	refresh := flag.Bool("subscribe-refresh", false, "refresh subscriptions now")
 	test := flag.Bool("test", false, "run the network test once, print it as JSON and exit")
-	extended := flag.Bool("extended", false, "extended diagnostics (implies -test), when a subscription gives test sources: also download files of growing size, directly from every source and through each route from the first; about 8 MB for each, at most 48 MB per run; the cost and progress go to stderr, Ctrl-C stops it")
+	extended := flag.Bool("extended", false, "extended diagnostics (implies -test), when a subscription gives test sources: also download files of growing size, directly from every source and through each route from the first; about 8 MB for each, at most 100 MB per run; the cost and progress go to stderr, Ctrl-C stops it")
 	ladderURL := flag.String("ladder-url", "", "with -extended: an https address of test files, used as the only source instead of the subscription's")
 	smart := flag.Bool("smart", true, "tuned direct connections for listed sites (default on); -smart=false turns them off: sites the list marks smart use plain direct, sites it allows on the proxy use direct and the route pool, and apps get no tuned route")
 	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")

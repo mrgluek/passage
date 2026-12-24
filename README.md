@@ -350,7 +350,7 @@ the options. Keep `passage-iroh` next to `passage-cli`: some links need it.
 `-test` runs the network test once and prints it as JSON; `-extended` adds
 extended diagnostics when a subscription gives test sources: files of growing
 size are downloaded directly from every source and through each route from the
-first (about 8 MB for each, at most 48 MB per run).
+first (about 8 MB for each, at most 100 MB per run).
 `passage-cli` keeps its subscription state, what the router learned and the
 iroh files in the user cache directory (`passage` inside it); `-state-dir
 <path>` or the `PASSAGE_STATE_DIR` environment variable chooses another

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"runtime"
@@ -494,9 +495,96 @@ func TestSizeLadderDefaultSizes(t *testing.T) {
 			t.Errorf("file %q for %d", ladderFile(s), s)
 		}
 	}
-	// Three sources directly and three routes fit in a run.
-	if !slices.IsSorted(ladderSizes) || sum != 7_667_712 || ladderBudget != 48_000_000 || 6*sum > ladderBudget {
+	if !slices.IsSorted(ladderSizes) || sum != 7_667_712 || ladderBudget != 100_000_000 {
 		t.Fatalf("sizes %v (%d), budget %d", ladderSizes, sum, ladderBudget)
+	}
+	// The most climbs there can be: four sources directly, and one through each
+	// of 32 routes and the own one. All of them get up to 1 MB, and even if
+	// each download takes its whole limit the run is not cut off.
+	const most = 4 + 32 + 1
+	if upTo1MB := most * (64<<10 + 256<<10 + 1<<20); upTo1MB > ladderBudget {
+		t.Fatalf("%d bytes up to 1 MB, budget %d", upTo1MB, ladderBudget)
+	}
+	if worst := DiagnoseTimeout + time.Duration(most*len(ladderSizes))*ladderStepLimit; worst > ExtendedTimeout {
+		t.Fatalf("a run may take %v, the limit is %v", worst, ExtendedTimeout)
+	}
+}
+
+// With 15 routes and two sources every path gets 2 MB, and 4 MB goes in path
+// order until the data limit. A path that failed below is not tried above.
+func TestSizeLadderManyRoutes(t *testing.T) {
+	first, firstRequests := ladderSite(t, nil)
+	second, secondRequests := ladderSite(t, nil)
+	const routes, broken = 15, 2
+	pool := &routePool{}
+	want := []string{"direct cdn", "direct cf"}
+	for i := range routes {
+		dial := dialFunc(plainDial)
+		if i == broken {
+			dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := plainDial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &cutConn{Conn: c, left: 600 << 10}, nil
+			}
+		}
+		id := fmt.Sprintf("r%d", i)
+		pool.clients = append(pool.clients, &poolFixture{dial: dial})
+		pool.ipv6 = append(pool.ipv6, false)
+		pool.kinds = append(pool.kinds, "wss")
+		pool.ids = append(pool.ids, id)
+		want = append(want, id+" cdn")
+	}
+	tt := ladderTunnel(t, "", plainDial, nil)
+	tt.client = pool
+	tt.cfg.Subscriptions = []Subscription{{ID: strings.Repeat("01", 16), TestSources: []links.TestSource{{Label: "cdn", URL: first}, {Label: "cf", URL: second}}}}
+	asked := map[int][]string{}
+	rows := ladderRows(tt.DiagnoseExtended(context.Background(), func(p LadderProgress) {
+		if p.Size > 0 {
+			asked[p.Size] = append(asked[p.Size], p.Way+" "+p.Source)
+		}
+	}))
+	working := slices.DeleteFunc(slices.Clone(want), func(s string) bool { return s == "r2 cdn" })
+	for size, paths := range map[int][]string{64 << 10: want, 256 << 10: want, 1 << 20: want, 2 << 20: working, 4 << 20: working[:10]} {
+		if !slices.Equal(asked[size], paths) {
+			t.Errorf("%s asked of %v, want %v", ladderFile(size), asked[size], paths)
+		}
+	}
+	total := 0
+	var got []string
+	for _, r := range rows {
+		l := r.Ladder
+		name := l.Way + " " + l.Source
+		got = append(got, name)
+		for _, s := range l.Steps {
+			total += s.Bytes
+		}
+		switch i := slices.Index(working, name); {
+		case i < 0:
+			if l.Passed != 256<<10 || l.Failed != 1<<20 || l.Stop != "" || len(l.Left) != 0 {
+				t.Errorf("broken route: %+v", l)
+			}
+		case i < 10:
+			if l.Passed != 4<<20 || l.Stop != "" {
+				t.Errorf("%s: %+v", name, l)
+			}
+		default:
+			if l.Passed != 2<<20 || l.Stop != LadderStopBudget || !slices.Equal(l.Left, []int{4 << 20}) {
+				t.Errorf("%s: %+v", name, l)
+			}
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rows %v", got)
+	}
+	if total > 100_000_000 || total < 95_000_000 {
+		t.Errorf("%d bytes", total)
+	}
+	// The second source is measured directly only, the first by every path:
+	// five sizes for nine, three for the broken route, four for seven.
+	if a, b := firstRequests.Load(), secondRequests.Load(); a != 9*5+3+6*4 || b != 5 {
+		t.Errorf("%d and %d requests", a, b)
 	}
 }
 
