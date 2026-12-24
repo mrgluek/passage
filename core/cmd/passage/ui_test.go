@@ -35,3 +35,18 @@ func TestExtendedSwitchIsHiddenByDefault(t *testing.T) {
 		}
 	}
 }
+
+// The update buttons keep a gap in every window, and instructions for an
+// update by hand are not repeated as an error.
+func TestUpdateCards(t *testing.T) {
+	for _, part := range []string{
+		"#updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }",
+		`"installing", "manual"].includes(u.state)`,
+		`else if (u.state === "manual") status.textContent = u.error;`,
+		`reason.textContent = u.state === "manual" ? ""`,
+	} {
+		if !strings.Contains(indexHTML, part) {
+			t.Errorf("window misses %q", part)
+		}
+	}
+}

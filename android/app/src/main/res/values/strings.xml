@@ -16,6 +16,13 @@
     </plurals>
     <string name="link_invalid">Invalid link: %1$s</string>
     <string name="link_error_toast">Link: %1$s</string>
+    <string name="bad_link_not_a_link">this is not a Passage link</string>
+    <string name="bad_link_damaged">incomplete or damaged</string>
+    <string name="bad_link_newer">needs a newer version of Passage</string>
+    <string name="bad_link_untrusted">these routes are accepted only from the trusted author</string>
+    <string name="bad_link_needs_invite">these routes need a subscription link</string>
+    <string name="bad_link_route_limit">too many routes</string>
+    <string name="bad_link_closed">the subscription was closed by its owner</string>
     <string name="native_broken">Native library missing or broken: %1$s</string>
 
     <string name="save">Save</string>

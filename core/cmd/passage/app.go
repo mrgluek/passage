@@ -84,7 +84,8 @@ type App struct {
 	browserPort            *tunnel.BrowserPort
 	linkStamp              fileStamp
 	linkCfg                tunnel.Config
-	linkErr                string
+	linkErr                string // in English, for the report
+	linkCause              error  // the same, to show in the window's language
 	results                []tunnel.ImportResult
 	network                networkChange
 	checking               time.Time
@@ -206,7 +207,7 @@ func (a *App) saveSettings() {
 func (a *App) loadLink() {
 	a.subscriptionEpoch++
 	a.linkStamp = stampOf(linkFile(a.dir))
-	a.linkCfg, a.results, a.linkErr = tunnel.Config{}, nil, ""
+	a.linkCfg, a.results, a.linkErr, a.linkCause = tunnel.Config{}, nil, "", nil
 	text, fromFile := a.readLinkTxt()
 	if !fromFile {
 		text = a.linkText()
@@ -231,7 +232,7 @@ func (a *App) loadLink() {
 	}
 	a.linkCfg.RouteEdits = tunnel.MinimalEdits(a.linkCfg.Routes, a.settings.Edits)
 	if err != nil {
-		a.linkErr = err.Error()
+		a.linkErr, a.linkCause = err.Error(), err
 		a.event("link file: %v", err)
 	}
 }
@@ -716,7 +717,7 @@ func (a *App) viewLocked() (view, bool) {
 		full = "⚠ " + a.lastErr + "\n\n" + full
 	}
 	if a.linkErr != "" {
-		full = "⚠ " + a.t.F("link_error", a.linkErr) + "\n\n" + full
+		full = "⚠ " + a.t.F("link_error", linkMessage(a.t, a.linkCause)) + "\n\n" + full
 	}
 	if !a.lastTest.Time.IsZero() {
 		v.LocalTest = a.t.F("test_last") + "\n" + diagnosisLocal(a.t, a.lastTest)
@@ -780,7 +781,7 @@ func (a *App) linkView(withText bool) linkView {
 	}
 	switch {
 	case a.linkErr != "":
-		v.Error = a.t.F("link_invalid", a.linkErr)
+		v.Error = a.t.F("link_invalid", linkMessage(a.t, a.linkCause))
 	case v.Has:
 		v.Info = describeLink(a.t, a.linkCfg)
 	default:
@@ -1219,7 +1220,8 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	case "link":
 		return a.linkView(flag()), nil
 	case "importPreview":
-		return a.previewImport(str())
+		preview, err := a.previewImport(str())
+		return preview, a.localLinkError(err)
 	case "importLink":
 		var in struct {
 			Link      string `json:"link"`
@@ -1230,9 +1232,9 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 			return nil, err
 		}
 		if in.Subscribe {
-			return nil, a.subscribe(in.Link, in.Replace)
+			return nil, a.localLinkError(a.subscribe(in.Link, in.Replace))
 		}
-		return nil, a.saveLink(in.Link)
+		return nil, a.localLinkError(a.saveLink(in.Link))
 	case "dismissSubscriptionNotice":
 		a.mu.Lock()
 		a.settings.RoutesNotice = ""
@@ -1254,7 +1256,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		}
 		return nil, a.saveRouteEdits(routes)
 	case "saveLink":
-		return nil, a.saveLink(str())
+		return nil, a.localLinkError(a.saveLink(str()))
 	case "updateCheck":
 		return nil, a.checkUpdate()
 	case "updateDownload":

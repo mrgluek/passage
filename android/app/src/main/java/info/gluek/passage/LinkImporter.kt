@@ -2,6 +2,7 @@ package info.gluek.passage
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.widget.Toast
 import java.util.concurrent.Executor
 
@@ -19,7 +20,7 @@ object LinkImporter {
                     return Native.json(Native.importLink(request.toString().toByteArray(Charsets.UTF_8)))
                 }
                 val preview = prepare(false)
-                if (preview.has("error")) throw IllegalArgumentException(preview.optString("error"))
+                if (preview.has("error")) throw IllegalArgumentException(errorText(activity, preview))
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val subscribing = preview.optString("mode") == "subscribe"
@@ -37,7 +38,7 @@ object LinkImporter {
                                 try {
                                     if (settings.routesConfig != previous || settings.link != previousLink) throw IllegalStateException("Settings changed; retry import")
                                     val result = prepare(if (subscribing) preview.optBoolean("collision") else true, subscribing)
-                                    if (result.has("error")) throw IllegalArgumentException(result.optString("error"))
+                                    if (result.has("error")) throw IllegalArgumentException(errorText(activity, result))
                                     synchronized(Settings.configLock) {
                                         if (settings.routesConfig != previous || settings.link != previousLink) throw IllegalStateException("Settings changed; retry import")
                                         settings.saveRoutes(if (subscribing) previousLink else incoming, result.getJSONObject("config").toString())
@@ -51,6 +52,22 @@ object LinkImporter {
                 }
             } catch (e: Throwable) { runOnUiThread { Toast.makeText(this, getString(R.string.link_error_toast, e.message), Toast.LENGTH_LONG).show() } }
         }
+    }
+
+    /** Why the core refused a link, in the app's language. */
+    fun errorText(context: Context, result: org.json.JSONObject): String =
+        errorResource(result.optString("error_code"))?.let(context::getString) ?: result.optString("error")
+
+    /** The string for the core's reason code, or null to show its own words. */
+    internal fun errorResource(code: String): Int? = when (code) {
+        "not_a_link" -> R.string.bad_link_not_a_link
+        "damaged" -> R.string.bad_link_damaged
+        "newer" -> R.string.bad_link_newer
+        "untrusted" -> R.string.bad_link_untrusted
+        "needs_invite" -> R.string.bad_link_needs_invite
+        "route_limit" -> R.string.bad_link_route_limit
+        "closed" -> R.string.bad_link_closed
+        else -> null
     }
 
     private fun Activity.subscriptionPreview(preview: org.json.JSONObject): String {

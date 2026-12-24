@@ -237,8 +237,9 @@ def run(work, arch):
             folder.chmod(0o555)
             try:
                 install("9.0.4")
-                update = window.update_state("error")
-                check(str(folder) in update["error"], update)
+                update = window.update_state("error", "manual")
+                check(update["state"] == "manual" and str(folder) in update["error"], update)
+                check(not update["ready"] and not update["home_action"], update)
                 saved = home / "Downloads" / f"passage-9.0.4-linux-{arch}.tar.gz"
                 check(digest(saved) == digest(dist / saved.name), "the archive is not in Downloads")
                 check(window.call("init")["run"] == third["run"], "restarted")
