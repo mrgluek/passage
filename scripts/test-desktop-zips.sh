@@ -40,4 +40,21 @@ for t in $targets; do : > "$tmp/rc/passage-0.9.18-rc1-$t.zip"; done
 "$root/desktop-zips.sh" 0.9.18-rc1 "$tmp/rc" "$tmp/rcdest" 2> /dev/null || fail "pre-release with no older versions"
 [ "$(names "$tmp/rcdest" | wc -l)" -eq 3 ] || fail "pre-release file count"
 
+# From 0.9.27 the Linux archives belong to a release too.
+mkdir "$tmp/linux" "$tmp/linuxdest" "$tmp/linuxdest2"
+for v in 0.9.26 0.9.27 0.9.28; do
+  for t in $targets; do : > "$tmp/linux/passage-$v-$t.zip"; done
+done
+for v in 0.9.27 0.9.28; do
+  : > "$tmp/linux/passage-$v-linux-amd64.tar.gz"
+  : > "$tmp/linux/passage-$v-linux-arm64.tar.gz"
+done
+: > "$tmp/linux/passage-cli-0.9.28-linux-amd64.tar.gz" # not the app
+"$root/desktop-zips.sh" 0.9.28 "$tmp/linux" "$tmp/linuxdest" 2> "$tmp/warn"
+[ "$(names "$tmp/linuxdest" | wc -l)" -eq 13 ] || fail "file count with Linux $(names "$tmp/linuxdest" | wc -l)"
+[ -f "$tmp/linuxdest/passage-0.9.27-linux-arm64.tar.gz" ] || fail "old Linux archive"
+[ ! -s "$tmp/warn" ] || fail "warning for a release without Linux apps: $(cat "$tmp/warn")"
+rm "$tmp/linux/passage-0.9.28-linux-arm64.tar.gz"
+if "$root/desktop-zips.sh" 0.9.28 "$tmp/linux" "$tmp/linuxdest2" 2> /dev/null; then fail "accepted a missing Linux archive"; fi
+
 echo ok

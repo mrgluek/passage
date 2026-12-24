@@ -70,7 +70,7 @@ func TestWebUI(t *testing.T) {
 	_, out := webCall(t, srv, ui.token, "init", nil)
 	result := out["result"].(map[string]any)
 	strs := result["strings"].(map[string]any)
-	if result["web"] != true || strs["autostart_help"] != texts["en"]["autostart_help_linux"] ||
+	if result["web"] != true || result["run"] != ui.run || ui.run == "" || strs["autostart_help"] != texts["en"]["autostart_help_linux"] ||
 		strs["folder_help"] != texts["en"]["folder_help_linux"] || strs["link_file_help"] != texts["en"]["link_file_help_linux"] {
 		t.Fatal("init:", result["web"], strs["autostart_help"])
 	}
@@ -121,6 +121,8 @@ func TestWindowOfTheBrowser(t *testing.T) {
 		`<section class="card hidden" id="quitCard">`,
 		`<div id="stopped" class="hidden" role="alert">`,
 		`call("takeImport")`,
+		`if (i.run !== info.run) location.reload()`,
+		`if (info.web) watchRestart()`,
 		`info.web ? copyByHand(text, message) : fail(e)`,
 		`r.copy_text`,
 	} {

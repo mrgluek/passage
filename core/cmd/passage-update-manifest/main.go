@@ -60,10 +60,13 @@ func sign(version, dir string) error {
 		return errors.New("PASSAGE_UPDATE_KEY matches neither PASSAGE_UPDATE_PUBLIC_KEY nor PASSAGE_UPDATE_NEXT_PUBLIC_KEY")
 	}
 	m := update.Manifest{Version: version, Files: map[string]update.File{}}
-	for _, target := range []string{"arm64", "armv7", "x86_64", "windows-amd64", "darwin-arm64", "darwin-amd64"} {
+	for _, target := range []string{"arm64", "armv7", "x86_64", "windows-amd64", "darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64"} {
 		ext := "zip"
-		if target == "arm64" || target == "armv7" || target == "x86_64" {
+		switch target {
+		case "arm64", "armv7", "x86_64":
 			ext = "apk"
+		case "linux-amd64", "linux-arm64":
+			ext = "tar.gz"
 		}
 		file, err := describe(dir, fmt.Sprintf("passage-%s-%s.%s", version, target, ext))
 		if err != nil {

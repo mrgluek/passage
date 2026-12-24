@@ -2,7 +2,7 @@
 
 ## 0.9.27
 
-- A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a menu entry, `passage://` links and start at sign-in. It has no tray icon, system proxy switch or in-app update yet.
+- A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. It has no system proxy switch yet.
 
 ## 0.9.26
 

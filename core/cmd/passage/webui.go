@@ -20,6 +20,7 @@ const (
 type webUI struct {
 	app   *App
 	token string
+	run   string // tells the page that it talks to a restarted program
 	quit  func()
 
 	mu      sync.Mutex
@@ -27,7 +28,7 @@ type webUI struct {
 }
 
 func newWebUI(a *App, quit func()) *webUI {
-	return &webUI{app: a, token: randomHex(16), quit: quit}
+	return &webUI{app: a, token: randomHex(16), run: randomHex(8), quit: quit}
 }
 
 func (u *webUI) url(addr net.Addr) string { return fmt.Sprintf("http://%s/?t=%s", addr, u.token) }
@@ -100,7 +101,7 @@ func (u *webUI) call(method string, arg json.RawMessage) (any, error) {
 	}
 	res, err := u.app.call(method, arg)
 	if m, ok := res.(map[string]any); ok && method == "init" {
-		m["web"] = true
+		m["web"], m["run"] = true, u.run
 	}
 	return res, err
 }

@@ -129,7 +129,9 @@ fi
 # The generic xdg-open of window managers reads the entry itself.
 if [[ -x /usr/bin/xdg-open && -x /usr/bin/xdg-mime ]]; then
   echo "== xdg-open passage://"
-  generic=(env "PATH=$system_path" XDG_CURRENT_DESKTOP=X-Generic)
+  # Older xdg-utils split their folders at spaces, so a path without one.
+  ln -s "$HOME/.local/share" "$work/data"
+  generic=(env "PATH=$system_path" XDG_CURRENT_DESKTOP=X-Generic "XDG_DATA_HOME=$work/data")
   "${generic[@]}" /usr/bin/xdg-mime default info.gluek.passage.desktop x-scheme-handler/passage
   "${generic[@]}" timeout 20 /usr/bin/xdg-open 'passage://add/#v2.xdg' >"$work/xdg.log" 2>&1 </dev/null || true
   call takeImport | grep -q 'passage://add#v2.xdg' || fail "xdg-open did not reach Passage"
