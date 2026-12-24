@@ -42,7 +42,8 @@ import (
 // "headers" (a JSON object, see parseRouteHeaders) adds a few more;
 // "relay_transport" ("auto", the default, "udp", "tcp" or "turns") keeps the
 // scheme and transport the service offered, or forces one;
-// "refuse_words" adds comma-separated words that mark a refusal.
+// "refuse_words" adds comma-separated words that mark a refusal; "error_code"
+// is a dotted path to a numeric code in a failed reply, shown in reports.
 //
 // A step is {"method","url","kind":"json"|"form","body","header","take","check"}:
 // take maps a variable name to a dotted path in the JSON reply (taken in
@@ -102,22 +103,36 @@ type guestProvider struct {
 	reg, call   []guestStep
 	cfg         map[string]string
 	refuseWords []string
+	codePath    string      // the route's "error_code" setting
 	headers     http.Header // the route's "headers" setting
 	dir         string
-	file        string // name of the guest file in dir; differs per provider entry
+	file        string // name of the guest file in dir; see guestFileName
 	client      *http.Client
 	allowHTTP   bool // tests only
 	floor       time.Duration
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) error
+	netKey      string    // short key of the network the route was built on
+	born        time.Time // when it was built
 
-	mu     sync.Mutex // one flow at a time
-	guest  *guestRecord
-	loaded bool
-	lastAt time.Time
-	flows  []time.Time
 	// reached: the flow under way got a connection to the service.
-	reached  atomic.Bool
+	reached atomic.Bool
+
+	*guestShare
+}
+
+// guestShare is the guest and its pacing, common to the provider entries that
+// use one guest file: one flow at a time, one hourly cap and one registration
+// backoff, whichever route asks.
+type guestShare struct {
+	// flow holds a value while a flow runs; it guards the fields down to seenMu.
+	flow  chan struct{}
+	stale atomic.Bool // another entry attached: read the files again
+
+	guest    *guestRecord
+	loaded   bool
+	lastAt   time.Time
+	flows    []time.Time
 	regAt    time.Time // last registration attempt the service answered
 	regFails int       // failed attempts in a row where the service answered
 	// regNetFails counts failed attempts in a row that got no reply, the last
@@ -125,6 +140,48 @@ type guestProvider struct {
 	regNetFails int
 	regNetAt    time.Time
 	network     string // short key of the network the state belongs to
+
+	seenMu sync.Mutex // never held during a request
+	seen   guestSeen
+}
+
+// guestSeen is what a report reads while a flow may be running.
+type guestSeen struct {
+	loaded     bool
+	registered int64 // of the guest held; 0 without one
+	flows      []time.Time
+	okAt       time.Time // last flow that gave credentials
+	rejectAt   time.Time // first rejection since then
+	netAt      time.Time // last change of network noticed
+}
+
+// guestShares hands out one guestShare for each guest file.
+type guestShares struct {
+	mu sync.Mutex
+	m  map[string]*guestShare
+}
+
+// fileGuests covers the guests kept on disk: a router that is restarted waits
+// for a flow its predecessor has not finished.
+var fileGuests = &guestShares{}
+
+// attach makes g use the share of its guest file, as the first entry made it.
+func (s *guestShares) attach(g *guestProvider) {
+	key := g.file
+	if g.dir != "" {
+		key = filepath.Join(g.dir, g.file)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if have := s.m[key]; have != nil {
+		have.stale.Store(true)
+		g.guestShare = have
+		return
+	}
+	if s.m == nil {
+		s.m = map[string]*guestShare{}
+	}
+	s.m[key] = g.guestShare
 }
 
 var guestStepKey = regexp.MustCompile(`^(reg|call)[1-9]$`)
@@ -132,7 +189,9 @@ var guestTemplate = regexp.MustCompile(`\{([a-z0-9_]+)\}`)
 var guestRequired = []string{"turn_user", "turn_cred", "turn_urls"}
 
 func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider, error) {
-	g := &guestProvider{cfg: map[string]string{}, dir: opt.Dir, network: opt.Network[:min(len(opt.Network), 8)], floor: guestFloor, now: time.Now, sleep: sleepContext, file: guestFileName(cfg)}
+	network := opt.Network[:min(len(opt.Network), 8)]
+	g := &guestProvider{cfg: map[string]string{}, dir: opt.Dir, netKey: network, born: time.Now(), floor: guestFloor, now: time.Now, sleep: sleepContext, file: guestFileName(cfg),
+		guestShare: &guestShare{flow: make(chan struct{}, 1), network: network}}
 	bad := &providerError{class: classConfig}
 	parse := func(prefix string, limit int) ([]guestStep, error) {
 		var steps []guestStep
@@ -172,6 +231,8 @@ func newGuestProvider(cfg map[string]string, opt TURNV2Options) (*guestProvider,
 	for k, v := range cfg {
 		switch {
 		case guestStepKey.MatchString(k):
+		case k == "error_code":
+			g.codePath = v
 		case k == "headers":
 			h, ok := parseRouteHeaders(v)
 			if !ok {
@@ -277,14 +338,19 @@ func publicAddr(ip netip.Addr) bool {
 }
 
 // Fixed is false: the credentials come from a call and expire.
-func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := g.now()
-	if !g.loaded {
-		g.guest, g.loaded = g.loadGuest(), true
-		g.loadState(now)
+func (g *guestProvider) Fetch(ctx context.Context) (cred Credentials, err error) {
+	gaveUp := &providerError{class: classNetwork, cancelled: true}
+	select {
+	case g.flow <- struct{}{}:
+		defer func() { <-g.flow }()
+	case <-ctx.Done():
+		return Credentials{}, gaveUp
 	}
+	if stopped(ctx) {
+		return Credentials{}, gaveUp // the route closed while it waited
+	}
+	now := g.now()
+	g.open(now)
 	if g.guest == nil && g.registerPaced(now) {
 		return Credentials{}, &providerError{step: "reg", class: classPaced} // not a flow: nothing was asked
 	}
@@ -301,7 +367,11 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 	g.flows = append(g.flows, now)
 	g.saveState()
 	g.reached.Store(false)
-	defer g.settleFlow()
+	defer func() {
+		g.noteResult(err)
+		g.settleFlow()
+		g.saveState()
+	}()
 	fresh := false
 	if g.guest == nil {
 		if err := g.register(ctx); err != nil {
@@ -314,9 +384,12 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 		// Only a step that authenticates the guest (marked "auth") can say the
 		// service no longer knows it; a 5xx, a timeout or a changed reply is
 		// not that. Even then a guest is replaced once per guestReregisterFloor.
-		if class, _ := providerClassOf(err); class == classGuest {
+		var pe *providerError
+		if errors.As(err, &pe) && pe.class == classGuest {
 			if age := now.Sub(time.Unix(g.guest.Registered, 0)); age < guestReregisterFloor {
-				return Credentials{}, &providerError{step: "guest", class: classRejected}
+				kept := *pe
+				kept.class, kept.kept = classRejected, true
+				return Credentials{}, &kept
 			}
 			g.forgetGuest()
 			if err := g.register(ctx); err != nil {
@@ -328,6 +401,104 @@ func (g *guestProvider) Fetch(ctx context.Context) (Credentials, error) {
 	return c, err
 }
 
+// open reads the guest and the pacing before the first flow, and again after
+// another entry attached to the file, as a new router would.
+func (g *guestProvider) open(now time.Time) {
+	again := g.stale.Swap(false) && g.dir != ""
+	if g.loaded && !again {
+		return
+	}
+	g.flows, g.regAt, g.regFails, g.regNetFails, g.regNetAt = nil, time.Time{}, 0, 0, time.Time{}
+	g.network = g.netKey
+	g.seenMu.Lock()
+	if again {
+		g.seen.okAt, g.seen.rejectAt = time.Time{}, time.Time{} // the file has them
+	}
+	g.seenMu.Unlock()
+	g.guest, g.loaded = g.loadGuest(), true
+	g.loadState(now)
+	g.publish()
+}
+
+// publish copies what a report reads. The caller holds flow.
+func (g *guestProvider) publish() {
+	g.seenMu.Lock()
+	defer g.seenMu.Unlock()
+	g.seen.loaded = g.loaded
+	g.seen.flows = append(g.seen.flows[:0], g.flows...)
+	g.seen.registered = 0
+	if g.guest != nil {
+		g.seen.registered = g.guest.Registered
+	}
+}
+
+// noteResult keeps the times of the last success and of the first rejection
+// since it.
+func (g *guestProvider) noteResult(err error) {
+	now := g.now()
+	class, _ := providerClassOf(err)
+	g.seenMu.Lock()
+	defer g.seenMu.Unlock()
+	switch {
+	case err == nil:
+		g.seen.okAt, g.seen.rejectAt = now, time.Time{}
+	case (class == classRejected || class == classGuest) && g.seen.rejectAt.IsZero():
+		g.seen.rejectAt = now
+	}
+}
+
+// noteNetworkChange records a change of network the host reported.
+func (g *guestProvider) noteNetworkChange() {
+	now := g.now()
+	g.seenMu.Lock()
+	g.seen.netAt = now
+	g.seenMu.Unlock()
+}
+
+// guestAgeBucket is how old the stored guest is, in coarse steps.
+func guestAgeBucket(age time.Duration) string {
+	switch {
+	case age < 30*time.Minute:
+		return "under 30 min"
+	case age < 2*time.Hour:
+		return "30 min-2 h"
+	case age < guestReregisterFloor:
+		return "2-6 h"
+	case age < 24*time.Hour:
+		return "6-24 h"
+	}
+	return "over 24 h"
+}
+
+// report adds the guest's counters to s: numbers and fixed words only.
+func (g *guestProvider) report(s *TURNProviderStats) {
+	now := g.now()
+	g.seenMu.Lock()
+	defer g.seenMu.Unlock()
+	v := &g.seen
+	if !v.loaded {
+		return
+	}
+	n := 0
+	for _, t := range v.flows {
+		if now.Sub(t) < time.Hour {
+			n++
+		}
+	}
+	s.Flows1h = &n
+	if v.registered > 0 {
+		s.GuestAge = guestAgeBucket(now.Sub(time.Unix(v.registered, 0)))
+	}
+	if !v.okAt.IsZero() {
+		age := max(0, int(now.Sub(v.okAt).Seconds()))
+		s.LastOKAgeS = &age
+	}
+	if !v.rejectAt.IsZero() && !v.netAt.IsZero() {
+		d := int(v.netAt.Sub(v.rejectAt).Seconds())
+		s.NetChangeAfterRejectS = &d
+	}
+}
+
 // settleFlow gives back the hourly slot of a flow that never connected to the
 // service: the cap is there to spare the service, and a network outage must
 // not use it up. The caller's backoff spaces such attempts.
@@ -336,7 +507,6 @@ func (g *guestProvider) settleFlow() {
 		return
 	}
 	g.flows = g.flows[:len(g.flows)-1]
-	g.saveState()
 }
 
 // registerPaced reports a registration that must wait: attempts are spaced
@@ -363,10 +533,12 @@ func (g *guestProvider) registerNext() time.Time {
 // paced says what keeps the provider from asking now, and until when. It
 // returns at once, with nothing, while a flow holds the provider.
 func (g *guestProvider) paced(now time.Time) (string, time.Time) {
-	if !g.mu.TryLock() {
+	select {
+	case g.flow <- struct{}{}:
+		defer func() { <-g.flow }()
+	default:
 		return "", time.Time{}
 	}
-	defer g.mu.Unlock()
 	if !g.loaded {
 		return "", time.Time{}
 	}
@@ -594,13 +766,31 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, guestReplyLimit))
 	if err != nil {
-		return &providerError{step: label, class: classNetwork, transport: !stopped(ctx), cancelled: stopped(ctx)}
+		return &providerError{step: label, class: classNetwork, status: resp.StatusCode, transport: !stopped(ctx), cancelled: stopped(ctx)}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var reply any
+	isJSON := dec.Decode(&reply) == nil
+	// detail adds to a failure what a report may keep of the reply: the status,
+	// a fixed word, and a number from the route's own path.
+	detail := func(e error, word string) error {
+		var pe *providerError
+		if errors.As(e, &pe) {
+			pe.status, pe.reply = resp.StatusCode, word
+			if !isJSON {
+				pe.reply = "not_json"
+			} else if r.g.codePath != "" {
+				pe.code, pe.hasCode = errorCode(reply, r.g.codePath)
+			}
+		}
+		return e
 	}
 	ok2xx := resp.StatusCode >= 200 && resp.StatusCode <= 299
 	// The built-in words are read in an error reply or a reply that lacks what
 	// the step needs: a successful reply may contain them as a field name.
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden || r.g.refusal(raw, !ok2xx) {
-		return fail(classRefused)
+		return detail(fail(classRefused), "")
 	}
 	denied := func() error {
 		if r.g.refusal(raw, true) {
@@ -609,36 +799,33 @@ func (r *guestRun) step(ctx context.Context, s guestStep, label string) error {
 		return rejected()
 	}
 	if resp.StatusCode >= 500 {
-		return fail(classNetwork) // the service is down or confused; the guest is not at fault
+		return detail(fail(classNetwork), "") // the service is down or confused; the guest is not at fault
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return rejected()
+		return detail(rejected(), "")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var reply any
-	if err := dec.Decode(&reply); err != nil {
-		return fail(classRejected)
+	if !isJSON {
+		return detail(fail(classRejected), "")
 	}
 	for _, c := range s.Check {
 		v, ok := jsonPath(reply, c.Path)
 		if !ok {
 			if c.Need {
-				return denied()
+				return detail(denied(), "missing_field")
 			}
 			continue
 		}
 		if text := jsonText(v); text != c.Eq {
 			if text == "403" || text == "429" {
-				return fail(classRefused)
+				return detail(fail(classRefused), "wrong_value")
 			}
-			return denied()
+			return detail(denied(), "wrong_value")
 		}
 	}
 	for name, path := range s.Take {
 		v, ok := jsonPath(reply, path)
 		if !ok {
-			return denied()
+			return detail(denied(), "missing_field")
 		}
 		r.vars[name] = jsonText(v)
 	}
@@ -696,6 +883,24 @@ func jsonPath(v any, path string) (any, bool) {
 		}
 	}
 	return v, v != nil
+}
+
+// errorCode reads a short whole number at path, and nothing else: a longer
+// one could name an account.
+func errorCode(reply any, path string) (int, bool) {
+	v, _ := jsonPath(reply, path)
+	text := ""
+	switch v := v.(type) {
+	case json.Number:
+		text = v.String()
+	case string:
+		text = v
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < -999999 || n > 999999 {
+		return 0, false
+	}
+	return n, true
 }
 
 func jsonText(v any) string {
@@ -888,6 +1093,20 @@ type guestState struct {
 	RegNetFails int    `json:"reg_net_fails,omitempty"`
 	RegNetAt    int64  `json:"reg_net_at,omitempty"`
 	Net         string `json:"net,omitempty"`
+	// For reports: the last success, the first rejection since it and the last
+	// change of network.
+	OKAt     int64 `json:"ok_at,omitempty"`
+	RejectAt int64 `json:"reject_at,omitempty"`
+	NetAt    int64 `json:"net_at,omitempty"`
+}
+
+// unixPast is the time of a saved stamp; zero when there is none or it lies
+// ahead of now.
+func unixPast(sec int64, now time.Time) time.Time {
+	if at := time.Unix(sec, 0); sec > 0 && !at.After(now) {
+		return at
+	}
+	return time.Time{}
 }
 
 func (g *guestProvider) statePath() string {
@@ -910,6 +1129,16 @@ func (g *guestProvider) loadState(now time.Time) {
 	if json.Unmarshal(raw, &st) != nil {
 		return
 	}
+	g.seenMu.Lock()
+	g.seen.okAt, g.seen.rejectAt = unixPast(st.OKAt, now), unixPast(st.RejectAt, now)
+	netAt := unixPast(st.NetAt, now)
+	if g.network != "" && st.Net != "" && st.Net != g.network {
+		netAt = g.born // the router started on another network
+	}
+	if netAt.After(g.seen.netAt) {
+		g.seen.netAt = netAt
+	}
+	g.seenMu.Unlock()
 	for _, t := range st.Flows {
 		if at := time.Unix(t, 0); now.Sub(at) >= 0 && now.Sub(at) < time.Hour && len(g.flows) < 64 {
 			g.flows = append(g.flows, at)
@@ -930,6 +1159,7 @@ func (g *guestProvider) loadState(now time.Time) {
 }
 
 func (g *guestProvider) saveState() {
+	g.publish()
 	p := g.statePath()
 	if p == "" {
 		return
@@ -944,6 +1174,16 @@ func (g *guestProvider) saveState() {
 	if g.regNetFails > 0 {
 		st.RegNetAt = g.regNetAt.Unix()
 	}
+	g.seenMu.Lock()
+	for _, x := range []struct {
+		to *int64
+		at time.Time
+	}{{&st.OKAt, g.seen.okAt}, {&st.RejectAt, g.seen.rejectAt}, {&st.NetAt, g.seen.netAt}} {
+		if !x.at.IsZero() {
+			*x.to = x.at.Unix()
+		}
+	}
+	g.seenMu.Unlock()
 	if raw, err := json.Marshal(st); err == nil {
 		writePrivateFile(g.dir, p, raw)
 	}
@@ -951,13 +1191,15 @@ func (g *guestProvider) saveState() {
 
 func (g *guestProvider) forgetGuest() {
 	g.guest = nil
+	g.publish()
 	if p := g.path(); p != "" {
 		os.Remove(p)
 	}
 }
 
 // guestFileName names a provider entry's guest file after its settings, so
-// two entries never share a guest and a reordered list keeps each guest.
+// entries of different services never share a guest and a reordered list keeps
+// each guest. Entries with the same file share a guestShare.
 func guestFileName(cfg map[string]string) string {
 	// Only what identifies the guest: its registration steps and "guest_id".
 	// Changing a header or a call step in a subscription keeps the guest.

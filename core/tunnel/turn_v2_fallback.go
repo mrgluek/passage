@@ -401,3 +401,16 @@ func (p *routePool) resetTransports() {
 		}
 	}
 }
+
+// noteNetworkChange tells the guest providers the network changed.
+func (p *routePool) noteNetworkChange() {
+	for _, client := range p.clients {
+		if wc, ok := client.(*WSSClient); ok && wc.turnV2 != nil {
+			for _, e := range wc.turnV2.entries {
+				if g, ok := e.creds.p.(*guestProvider); ok {
+					g.noteNetworkChange()
+				}
+			}
+		}
+	}
+}

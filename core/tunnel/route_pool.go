@@ -100,6 +100,10 @@ func newRoutePool(cfg Config) (soarClient, error) {
 		}
 		routes = slices.Insert(routes, at, links.Route{ID: "my", Type: "my", Priority: myPriority, IPv6: true})
 	}
+	guests := fileGuests
+	if cfg.PrivateDir == "" {
+		guests = &guestShares{} // in memory: for this router only
+	}
 	for _, r := range routes {
 		var client soarClient
 		var server routeServer
@@ -134,7 +138,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				if err != nil {
 					continue // an unusable optional route must not take the others down
 				}
-				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, Network: networkKey(cfg), Log: func(s string) {
+				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, guests: guests, Network: networkKey(cfg), Log: func(s string) {
 					if p.log != nil {
 						p.log.add("relay route %s: %s", r.ID, s)
 					}
