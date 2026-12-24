@@ -3,8 +3,9 @@
 
 Builds versions of the app, serves a signed update.json on 127.0.0.1 and
 drives the running app through its window: an update, one whose program does
-not start, a wrong signature and a folder that cannot be written. Needs Linux
-and Go; nothing outside a temporary folder is touched.
+not start, a wrong signature and a folder that cannot be written, with the
+system proxy switch on (a stand-in gsettings). Needs Linux and Go; nothing
+outside a temporary folder is touched.
 """
 import functools
 import hashlib
@@ -24,6 +25,21 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 CORE = ROOT / "core"
 ROLLED_BACK = "The new version did not start, so Passage went back to the previous one."
+OLD_PAC = "http://old.example.org/p.pac"
+# gsettings keeping org.gnome.system.proxy in a file.
+GSETTINGS = """#!/usr/bin/env python3
+import json, pathlib, sys
+store = pathlib.Path(sys.argv[0]).with_name("gsettings.json")
+values = json.loads(store.read_text())
+command, key = sys.argv[1], sys.argv[3]
+if command == "get":
+    print("'" + values[key] + "'")
+elif command == "writable":
+    print("true")
+elif command == "set":
+    values[key] = sys.argv[4].strip("'")
+    store.write_text(json.dumps(values))
+"""
 
 
 def go(*args, **kwargs):
@@ -164,7 +180,14 @@ def run(work, arch):
     ini = home / ".config/Passage/passage.ini"
     ini.write_text("[proxy]\nrunning=false\nauth=true\nport=24567\nuser=keep\npass=keep\nauto_update=false\n")
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")}
-    env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+    bin_dir = work / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gsettings").write_text(GSETTINGS)
+    (bin_dir / "gsettings").chmod(0o755)
+    proxy = bin_dir / "gsettings.json"
+    proxy.write_text(json.dumps({"mode": "none", "autoconfig-url": OLD_PAC}))
+    env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CURRENT_DESKTOP="GNOME",
+               PATH=f"{bin_dir}{os.pathsep}{env['PATH']}")
     log = (work / "app.log").open("w")
 
     def address():
@@ -181,6 +204,9 @@ def run(work, arch):
         first = window.call("init")
         check(first["version"] == "9.0.1", first["version"])
         window.call("setAutostart", True)
+        window.call("setSystemPAC", True)
+        ours = json.loads(proxy.read_text())
+        check(ours["mode"] == "auto" and ours["autoconfig-url"].endswith("/proxy.pac"), f"system proxy: {ours}")
 
         def files(version, what):
             check(digest(app) == digest(programs[version]), f"{what}: program")
@@ -206,6 +232,7 @@ def run(work, arch):
             check("port=24567" in text and "user=keep" in text, f"{what}: settings changed: {text}")
             view = window.call("view")
             check(view["pass"] == "keep", f"{what}: password changed")
+            window.wait(f"{what}: the system proxy", lambda: json.loads(proxy.read_text()) == ours, 30)
             files(version, what)
 
         print("== update")
@@ -251,6 +278,8 @@ def run(work, arch):
 
         window.call("quit")
         check(process.wait(timeout=30) == 0, "quit")
+        after = json.loads(proxy.read_text())
+        check(after == {"mode": "none", "autoconfig-url": OLD_PAC}, f"system proxy after quit: {after}")
         print("test-linux-update: ok")
     except BaseException:
         log.flush()

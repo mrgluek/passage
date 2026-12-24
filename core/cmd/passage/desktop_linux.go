@@ -33,6 +33,7 @@ var (
 	urlFlag       = flag.Bool("url", false, "print the address of the running window")
 	quitFlag      = flag.Bool("quit", false, "stop the running Passage")
 	uninstallFlag = flag.Bool("uninstall", false, "stop Passage and remove its menu, sign-in and icon files; settings stay")
+	restoreFlag   = flag.Bool("restore-proxy", false, "put back system proxy settings that a stopped Passage left set")
 )
 
 //go:embed icons/passage.svg
@@ -49,7 +50,11 @@ func runDesktop(dir string, autostart bool) {
 		override = dir
 	}
 	if *uninstallFlag {
-		uninstall(dir)
+		uninstall(dir, override)
+		return
+	}
+	if *restoreFlag {
+		restoreProxy(dir, override)
 		return
 	}
 	// These two only talk to a running Passage: they never take its place.
@@ -137,7 +142,13 @@ func runDesktop(dir string, autostart bool) {
 	var tray *linuxTray
 	if !start.trial && graphical() {
 		tray = startTray(a, func() { openWindow(window) }, stop)
-		a.changed = tray.update
+	}
+	keeper := &restoreEntry{platform: linuxPlatform{dir: override}}
+	if !start.trial {
+		a.changed = func() {
+			tray.update()
+			keeper.sync(a)
+		}
 	}
 	done := make(chan struct{})
 	go func() { a.run(ctx); close(done) }()
@@ -186,6 +197,8 @@ func runDesktop(dir string, autostart bool) {
 	if !waitDone(done, quitWaitLimit) {
 		tunnel.KillHelpers() // no helper may outlive the app
 		a.event("app quit: stop did not finish in %s", quitWaitLimit)
+	} else if !start.trial {
+		keeper.sync(a) // gone once the settings are restored
 	}
 	update := run.finished()
 	if update == nil {
@@ -552,11 +565,71 @@ func runQuiet(name string, args ...string) {
 	_ = exec.CommandContext(ctx, name, args...).Run()
 }
 
-func uninstall(dir string) {
+// restoreEntry is the sign-in entry that puts the system proxy settings back
+// after a crash or a reboot. It is there while the settings are Passage's and
+// Passage itself does not start at sign-in.
+type restoreEntry struct {
+	platform linuxPlatform
+	mu       sync.Mutex
+}
+
+const restoreEntryName = appID + "-restore-proxy.desktop"
+
+func restoreEntryPath() (string, error) {
+	path, err := autostartPath()
+	return filepath.Join(filepath.Dir(path), restoreEntryName), err
+}
+
+func (r *restoreEntry) sync(a *App) {
+	a.mu.Lock()
+	set := a.settings.SysBackup.Active
+	a.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	path, err := restoreEntryPath()
+	if err != nil {
+		return
+	}
+	if !set || r.platform.autostart() {
+		_ = os.Remove(path)
+		return
+	}
+	exe, err := programExe()
+	if err != nil {
+		return
+	}
+	command, err := restoreCommand(exe, r.platform.dir)
+	if err == nil {
+		err = writeShared(path, []byte(autostartEntry(exe, command)))
+	}
+	if err != nil {
+		a.event("system proxy: sign-in restore not written: %v", err)
+	}
+}
+
+// restoreProxy puts the settings back where a stopped Passage left them; a
+// running one looks after its own.
+func restoreProxy(dir, override string) {
+	inst, err := claimInstance(dir, os.Getenv("XDG_RUNTIME_DIR"))
+	if err != nil {
+		fatal(err)
+	}
+	if inst == nil {
+		return
+	}
+	defer inst.close()
+	platform := linuxPlatform{dir: override, run: &linuxRun{stop: func() {}}}
+	a := newApp(dir, version, irohHelper(), language(posixLocale(os.Getenv)), platform)
+	a.restoreOnQuit(quitRestoreLimit)
+	(&restoreEntry{platform: platform}).sync(a)
+}
+
+func uninstall(dir, override string) {
 	*quitFlag = true
 	if err := talkToRunning(dir, false); err != nil && !errors.Is(err, errNotRunning) {
 		fatal(err)
 	}
+	restoreProxy(dir, override)
 	entry, icon, err := desktopPaths()
 	if err != nil {
 		fatal(err)
@@ -565,7 +638,7 @@ func uninstall(dir string) {
 	if err != nil {
 		fatal(err)
 	}
-	for _, path := range []string{entry, icon, auto} {
+	for _, path := range []string{entry, icon, auto, filepath.Join(filepath.Dir(auto), restoreEntryName)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			fatal(err)
 		}

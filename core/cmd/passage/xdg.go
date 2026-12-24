@@ -107,6 +107,13 @@ X-GNOME-Autostart-enabled=true
 `
 }
 
+// restoreCommand is the Exec line of the entry that restores the system
+// proxy settings at sign-in.
+func restoreCommand(exe, dir string) (string, error) {
+	cmd, err := autostartCommand(exe, dir)
+	return strings.TrimSuffix(cmd, "-autostart") + "-restore-proxy", err
+}
+
 // autostartEnabled reports whether a sign-in entry runs command. Desktop
 // settings turn an entry off with Hidden or their own key.
 func autostartEnabled(entry, command string) bool {

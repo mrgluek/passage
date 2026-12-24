@@ -61,7 +61,8 @@ type Settings struct {
 	// same so the auto-config address does not change.
 	BrowserPort int
 	// SystemPAC is the wish to use Passage in the system proxy settings
-	// (Windows, macOS); SysBackup is kept while the system address is ours.
+	// (Windows, macOS, GNOME, KDE); SysBackup is kept while the system
+	// address is ours.
 	SystemPAC bool
 	// BrowserConfirmed: the user said the browser is set up by hand.
 	BrowserConfirmed bool
@@ -361,7 +362,11 @@ smart_off=%t
 			if sb.Name == "" {
 				text += fmt.Sprintf("sys_backup_prev=%s\nsys_backup_enable=%t\nsys_backup_server=%s\nsys_backup_detect=%t\n", oneLineValue(sb.PrevURL), sb.ProxyEnable, oneLineValue(sb.ProxyServer), sb.AutoDetect)
 			} else {
-				text += "sys_backup_service=" + strconv.Quote(sb.Name) + " " + strconv.Quote(sb.PrevURL) + "\n"
+				text += "sys_backup_service=" + strconv.Quote(sb.Name) + " " + strconv.Quote(sb.PrevURL)
+				if sb.Mode != "" {
+					text += " " + strconv.Quote(sb.Mode)
+				}
+				text += "\n"
 			}
 		}
 	}
@@ -379,11 +384,15 @@ func oneLineValue(v string) string { return strings.NewReplacer("\r", "", "\n", 
 func parseServiceBackup(v string) (serviceBackup, bool) {
 	if q, err := strconv.QuotedPrefix(v); err == nil {
 		name, _ := strconv.Unquote(q)
-		prev, err := strconv.Unquote(strings.TrimSpace(v[len(q):]))
-		if err != nil {
-			prev = ""
+		sb := serviceBackup{Name: name}
+		rest := strings.TrimSpace(v[len(q):])
+		if p, err := strconv.QuotedPrefix(rest); err == nil {
+			sb.PrevURL, _ = strconv.Unquote(p)
+			if mode, err := strconv.Unquote(strings.TrimSpace(rest[len(p):])); err == nil {
+				sb.Mode = mode
+			}
 		}
-		return serviceBackup{Name: name, PrevURL: prev}, name != ""
+		return sb, name != ""
 	}
 	name, prev, _ := strings.Cut(v, "\t")
 	return serviceBackup{Name: name, PrevURL: prev}, name != ""

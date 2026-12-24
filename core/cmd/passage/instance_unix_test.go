@@ -134,3 +134,17 @@ func shortDir(t *testing.T) string {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	return dir
 }
+
+// A holder that leaves without answering, as -restore-proxy does, leaves the
+// folder to the one that asked.
+func TestInstanceHolderThatDoesNotAnswer(t *testing.T) {
+	dir := t.TempDir()
+	holder, err := claimInstance(dir, shortDir(t))
+	if err != nil || holder == nil {
+		t.Fatal(holder, err)
+	}
+	time.AfterFunc(300*time.Millisecond, holder.close)
+	if _, err := askInstance(dir, instanceRequest{Cmd: "open"}, 5*time.Second); !errors.Is(err, errNotRunning) {
+		t.Fatal(err)
+	}
+}

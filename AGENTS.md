@@ -17,7 +17,8 @@ other apps on the phone. It has two parts:
   `~/Library/Application Support/Passage`. On Linux (`desktop_linux.go`)
   the window opens in the default browser from a loopback server, one
   instance per settings folder (`~/.config/Passage`), with a tray icon over
-  D-Bus (`tray_linux.go`) and in-app updates (`update_linux.go`). Other
+  D-Bus (`tray_linux.go`), in-app updates (`update_linux.go`) and the system
+  proxy switch for GNOME and KDE (`sysproxy_desktop.go`). Other
   platforms, and macOS without cgo, serve the same window on loopback for
   development.
 - `android/`: the Kotlin app (`info.gluek.passage`), a foreground service
@@ -78,7 +79,9 @@ c.example.org:443` (the next trusted refresh replaces them).
 `scripts/test-linux.sh <passage-...-linux-<arch>.tar.gz>` runs the Linux app
 from its archive with throwaway settings, and
 `python3 -I scripts/test-linux-update.py` checks its update with a throwaway
-key and a local release (both on Linux; CI runs them). The tray test needs
+key and a local release, and `scripts/test-linux-proxy.sh <archive>` its
+system proxy switch with the GNOME and KDE settings tools on a session bus of
+its own (all on Linux; CI runs them). The tray test needs
 `dbus-daemon` and runs without `-race`.
 
 macOS app bundle (macOS 13+, Xcode command line tools and Rust):
