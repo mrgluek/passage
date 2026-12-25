@@ -11,6 +11,7 @@ require (
 require (
 	fyne.io/systray v1.12.2
 	github.com/coder/websocket v1.8.17
+	github.com/flynn/noise v1.1.0
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/getlantern/soar v0.2.6
 	github.com/godbus/dbus/v5 v5.2.4
