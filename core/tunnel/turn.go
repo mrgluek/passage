@@ -634,7 +634,7 @@ func NewTURNClient(p links.TURNParams) (*WSSClient, error) {
 	if _, err := links.ValidateRoute(r); err != nil {
 		return nil, err
 	}
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key}, nil)
 	if err != nil {
 		return nil, err
 	}

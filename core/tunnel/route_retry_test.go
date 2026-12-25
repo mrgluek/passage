@@ -228,7 +228,7 @@ func TestCheckRouteNamesTheKindOfTheLastAddress(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			params := links.HTTPParams{Endpoint: "https://route.example.org:" + port + "/x", Key: wssTestKey, DialIP: "127.0.0.1"}
 			open := func() (*WSSClient, error) {
-				c, err := NewHTTPClient(params)
+				c, err := NewHTTPClient(params, nil)
 				if err == nil {
 					// No lookup leaves the test.
 					c.pin.lookup = func(context.Context, string) ([]string, error) { return tt.resolved, nil }

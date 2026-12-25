@@ -240,7 +240,7 @@ func (c Config) Normalize() (Config, error) {
 		}
 		seen := map[string]bool{}
 		for _, r := range c.Routes {
-			supported, err := links.ValidateRoute(r)
+			supported, err := usableRoute(r)
 			if err != nil {
 				return Config{}, err
 			}

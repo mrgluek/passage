@@ -108,6 +108,15 @@ func newRoutePool(cfg Config) (soarClient, error) {
 		var client soarClient
 		var server routeServer
 		lazy := false
+		// A route that names an exit key never runs without it.
+		if links.HasExitFields(r) || links.RequiresExitKey(r) {
+			if ok, err := usableRoute(r); !ok || err != nil {
+				continue
+			}
+			if _, err := exitPublicKey(r.ExitPub); err != nil {
+				continue // the codec checks the length only
+			}
+		}
 		switch r.Type {
 		case "my":
 			c, err := newMyClient(cfg.My)
@@ -172,14 +181,14 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				p.Close()
 				return nil, err
 			}
-			c, err := NewHTTPClient(params)
+			c, err := NewHTTPClient(params, r.ExitPub)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
 			c.setResolvers(cfg.Effective())
 			client = c
-			server = httpServer(params, c)
+			server = httpServer(params, r.ExitPub, c)
 		case "wss":
 			if supported, err := links.ValidateRoute(r); err != nil || !supported {
 				p.Close()
@@ -193,14 +202,14 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				p.Close()
 				return nil, err
 			}
-			c, err := NewWSSClient(params)
+			c, err := NewWSSClient(params, r.ExitPub)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
 			c.setResolvers(cfg.Effective())
 			client = c
-			server = wssServer(params, c)
+			server = wssServer(params, r.ExitPub, c)
 		case "iroh":
 			restarted := "iroh helper " + r.ID
 			client = &irohClient{route: r, binary: cfg.IrohBinary, dir: cfg.PrivateDir, dns: cfg.SystemResolvers,
@@ -783,6 +792,8 @@ type RouteState struct {
 	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 	// Paths is set for a turn-v2 route.
 	Paths *TURNPathStats `json:"paths,omitempty"`
+	// ExitKey is set when the route's sessions require the exit's own key.
+	ExitKey bool `json:"exit_key,omitempty"`
 }
 
 func (p *routePool) states() []RouteState {
@@ -824,8 +835,11 @@ func (p *routePool) states() []RouteState {
 			out[i].Direct = ic.route.Direct
 			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
 		}
-		if wc, ok := c.(*WSSClient); ok && wc.turnV2 != nil {
-			out[i].Paths = wc.turnV2.snapshot(out[i].ID, now)
+		if wc, ok := c.(*WSSClient); ok {
+			out[i].ExitKey = wc.exit != nil
+			if wc.turnV2 != nil {
+				out[i].Paths = wc.turnV2.snapshot(out[i].ID, now)
+			}
 		}
 	}
 	return out

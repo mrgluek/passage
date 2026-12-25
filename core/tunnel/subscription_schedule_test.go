@@ -172,7 +172,7 @@ func TestSubscriptionFirstRefresh(t *testing.T) {
 
 func TestInitialSubscriptionRefreshSharedWithStartup(t *testing.T) {
 	sub, _, _ := subFixture(t)
-	sub.Revision, sub.ETag, sub.Schema = 1, "one", subscriptionSchema
+	sub.Revision, sub.ETag, sub.Schema, sub.ExitFields = 1, "one", subscriptionSchema, true
 	var requests atomic.Int32
 	entered, release := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

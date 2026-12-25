@@ -23,6 +23,7 @@ import (
 
 	"github.com/coder/websocket"
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 )
 
 var wssTestKey = bytes.Repeat([]byte{7}, 32)
@@ -31,13 +32,34 @@ var wssTestKey = bytes.Repeat([]byte{7}, 32)
 // to a loopback TCP server that runs handler.
 type wssExit struct {
 	*httptest.Server
-	mu       sync.Mutex
-	sessions []*wssSession
-	opened   int
+	mu         sync.Mutex
+	sessions   []*wssSession
+	opened     int
+	tokens     []string
+	recordings []*recording // one per session
+}
+
+// wssOptions is what a test sets about the two ends and their exit keys.
+type wssOptions struct {
+	exitKeys []handshake.PrivateKey // held by the exit
+	clientOf links.ExitKey          // the route's exit_pub
+	pieces   bool                   // the exit sends its first bytes one by one
 }
 
 func wssFixture(t *testing.T, limit int, handler func(net.Conn)) (*WSSClient, *wssExit) {
 	t.Helper()
+	return wssFixtureWith(t, limit, wssOptions{}, handler)
+}
+
+func wssFixtureWith(t *testing.T, limit int, o wssOptions, handler func(net.Conn)) (*WSSClient, *wssExit) {
+	t.Helper()
+	var keyed *handshake.Responder
+	if len(o.exitKeys) > 0 {
+		var err error
+		if keyed, err = handshake.NewResponder(wssTestKey, handshake.WSS, o.exitKeys...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -55,15 +77,43 @@ func wssFixture(t *testing.T, limit int, handler func(net.Conn)) (*WSSClient, *w
 	exit := &wssExit{}
 	exit.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get("Sec-WebSocket-Protocol")
+		exit.mu.Lock()
+		exit.tokens = append(exit.tokens, token)
+		exit.mu.Unlock()
 		raw, err := base64.RawURLEncoding.DecodeString(token)
-		if err != nil || len(raw) != 24+wssTag {
+		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		mac := hmac.New(sha256.New, wssKey(wssTestKey, nil, "auth"))
-		mac.Write(raw[:24])
-		sent := time.Unix(int64(binary.BigEndian.Uint64(raw[16:24])), 0)
-		if !hmac.Equal(mac.Sum(nil)[:wssTag], raw[24:]) || time.Since(sent).Abs() > 5*time.Minute {
+		seen := &recording{token: token}
+		rec := &wssRecords{}
+		var first []byte
+		switch {
+		case len(raw) == 24+wssTag:
+			mac := hmac.New(sha256.New, wssKey(wssTestKey, nil, "auth"))
+			mac.Write(raw[:24])
+			sent := time.Unix(int64(binary.BigEndian.Uint64(raw[16:24])), 0)
+			if !hmac.Equal(mac.Sum(nil)[:wssTag], raw[24:]) || time.Since(sent).Abs() > 5*time.Minute {
+				http.NotFound(w, r)
+				return
+			}
+			first = make([]byte, wssSalt)
+			rand.Read(first)
+			rec.open, rec.seal = wssAEAD(wssKey(wssTestKey, raw[:16], "c2s")), wssAEAD(wssKey(wssTestKey, slices.Concat(raw[:16], first), "s2c"))
+		case keyed != nil:
+			request, err := keyed.Accept(raw, nil, time.Now())
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			response, keys, err := request.Reply()
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			first = response
+			rec.open, rec.seal = wssAEAD(keys.ClientToExit[:]), wssAEAD(keys.ExitToClient[:])
+		default:
 			http.NotFound(w, r)
 			return
 		}
@@ -71,9 +121,6 @@ func wssFixture(t *testing.T, limit int, handler func(net.Conn)) (*WSSClient, *w
 		if err != nil {
 			return
 		}
-		salt := make([]byte, wssSalt)
-		rand.Read(salt)
-		rec := &wssRecords{open: wssAEAD(wssKey(wssTestKey, raw[:16], "c2s")), seal: wssAEAD(wssKey(wssTestKey, slices.Concat(raw[:16], salt), "s2c"))}
 		s := newWSSSession(context.Background(), ws, rec, limit, func(host string, port uint16) (net.Conn, byte) {
 			exit.mu.Lock()
 			exit.opened++
@@ -90,10 +137,21 @@ func wssFixture(t *testing.T, limit int, handler func(net.Conn)) (*WSSClient, *w
 			}
 			return c, 0
 		}, nil)
+		rec.conn = &recordingConn{Conn: rec.conn, c: seen}
 		exit.mu.Lock()
 		exit.sessions = append(exit.sessions, s)
+		exit.recordings = append(exit.recordings, seen)
 		exit.mu.Unlock()
-		if _, err = rec.conn.Write(salt); err != nil || s.send(frameHello, 0, binary.BigEndian.AppendUint16(nil, uint16(limit))) != nil {
+		if o.pieces {
+			for i := range first {
+				if _, err = rec.conn.Write(first[i : i+1]); err != nil {
+					break
+				}
+			}
+		} else {
+			_, err = rec.conn.Write(first)
+		}
+		if err != nil || s.send(frameHello, 0, binary.BigEndian.AppendUint16(nil, uint16(limit))) != nil {
 			s.fail(io.ErrUnexpectedEOF)
 			return
 		}
@@ -107,7 +165,7 @@ func wssFixture(t *testing.T, limit int, handler func(net.Conn)) (*WSSClient, *w
 			s.fail(net.ErrClosed)
 		}
 	})
-	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss" + strings.TrimPrefix(exit.URL, "https") + "/passage", Key: wssTestKey})
+	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss" + strings.TrimPrefix(exit.URL, "https") + "/passage", Key: wssTestKey}, o.clientOf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +358,7 @@ func TestWSSPendingHandshakeCanceledByClose(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss" + strings.TrimPrefix(server.URL, "https"), Key: wssTestKey})
+	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss" + strings.TrimPrefix(server.URL, "https"), Key: wssTestKey}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +413,22 @@ func TestWSSExitInterop(t *testing.T) {
 	if endpoint == "" {
 		t.Skip("local exit runtime not requested")
 	}
-	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/passage", Key: wssTestKey})
+	t.Run("wss-v1", func(t *testing.T) { wssExitInterop(t, endpoint, nil) })
+	t.Run("exit key", func(t *testing.T) {
+		text := os.Getenv("PASSAGE_WSS_TEST_EXIT_PUB")
+		if text == "" {
+			t.Skip("the exit runtime has no key")
+		}
+		key, err := base64.StdEncoding.DecodeString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wssExitInterop(t, endpoint, key)
+	})
+}
+
+func wssExitInterop(t *testing.T, endpoint string, exit links.ExitKey) {
+	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/passage", Key: wssTestKey}, exit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +471,7 @@ func TestWSSExitInterop(t *testing.T) {
 	if sessions != 1 {
 		t.Fatalf("%d sessions, want 1", sessions)
 	}
-	other, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/passage", Key: bytes.Repeat([]byte{8}, 32)})
+	other, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/passage", Key: bytes.Repeat([]byte{8}, 32)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

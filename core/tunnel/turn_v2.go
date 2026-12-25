@@ -172,7 +172,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		cm.label = label
 		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, publicOnly: publicOnly(provider), cooldown: map[string]time.Time{}, choice: newTransportChoice(e)})
 	}
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key}, nil)
 	if err != nil {
 		return nil, err
 	}

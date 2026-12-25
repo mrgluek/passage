@@ -28,6 +28,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/getlantern/soar"
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 )
 
 const (
@@ -73,6 +74,8 @@ type WSSClient struct {
 	httpMode    bool
 	httpSilence time.Duration
 	params      links.WSSParams
+	routeKey    []byte               // the route's own key; params.Key may be derived from it
+	exit        *handshake.PublicKey // set: only the keyed protocol is spoken
 	httpClient  *http.Client
 	pin         *pinnedAddr
 	dialed      *atomic.Pointer[net.IP] // see notingDial; wss and http only
@@ -91,9 +94,14 @@ func (c *WSSClient) setResolvers(list []string) {
 	}
 }
 
-func NewWSSClient(params links.WSSParams) (*WSSClient, error) {
+// NewWSSClient takes the exit_pub of the route, nil for a route without one.
+func NewWSSClient(params links.WSSParams, exitKey links.ExitKey) (*WSSClient, error) {
 	r := links.Route{ID: "web", Type: "wss", Wire: "wss-v2", Params: map[string]any{"endpoint": params.Endpoint, "key": params.Key, "dial_ip": params.DialIP, "sni": params.SNI}}
 	if _, err := links.ValidateRoute(r); err != nil {
+		return nil, err
+	}
+	exit, err := exitPublicKey(exitKey)
+	if err != nil {
 		return nil, err
 	}
 	life, cancel := context.WithCancel(context.Background())
@@ -121,7 +129,7 @@ func NewWSSClient(params links.WSSParams) (*WSSClient, error) {
 	dialed := new(atomic.Pointer[net.IP])
 	transport.DialContext = notingDial(countingDial(transport.DialContext), dialed)
 	announceHTTP1(transport)
-	return &WSSClient{dialed: dialed, pin: pin, params: params, httpClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, life: life, cancel: cancel}, nil
+	return &WSSClient{dialed: dialed, pin: pin, params: params, routeKey: params.Key, exit: exit, httpClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, life: life, cancel: cancel}, nil
 }
 
 func wssKey(secret, salt []byte, info string) []byte {
@@ -293,7 +301,11 @@ var errWSSFailed = errors.New("WSS handshake failed")
 var errWSSUpgrade = errors.New("WSS upgrade refused")
 
 func (c *WSSClient) dialWSSSession(ctx context.Context) (*wssSession, error) {
-	token, nonce := wssToken(c.params.Key, time.Now())
+	rec := &wssRecords{}
+	token, prepare, err := c.authenticate(handshake.WSS, rec)
+	if err != nil {
+		return nil, err
+	}
 	var wire *countingConn
 	trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 		if secure, ok := info.Conn.(*tls.Conn); ok {
@@ -320,17 +332,9 @@ func (c *WSSClient) dialWSSSession(ctx context.Context) (*wssSession, error) {
 		ws.CloseNow()
 		return nil, errors.New("WSS handshake refused")
 	}
-	key := c.params.Key
-	s := newWSSSession(c.life, ws, &wssRecords{seal: wssAEAD(wssKey(key, nonce, "c2s"))}, 1, nil, c.forget)
+	s := newWSSSession(c.life, ws, rec, 1, nil, c.forget)
 	s.wire = wire
-	go s.run(func() error {
-		salt := make([]byte, wssSalt)
-		if _, err := io.ReadFull(s.rec.conn, salt); err != nil {
-			return err
-		}
-		s.rec.open = wssAEAD(wssKey(key, slices.Concat(nonce, salt), "s2c"))
-		return nil
-	})
+	go s.run(prepare)
 	// The server sends its stream limit right after the upgrade.
 	select {
 	case <-s.ready:

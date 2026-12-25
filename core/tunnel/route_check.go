@@ -100,9 +100,9 @@ type freshSession struct {
 	close    func()
 }
 
-func wssServer(p links.WSSParams, client *WSSClient) routeServer {
+func wssServer(p links.WSSParams, exit links.ExitKey, client *WSSClient) routeServer {
 	s := webServer(p.Endpoint, p.DialIP, p.SNI)
-	return sessionServer(s, client, func() (*WSSClient, error) { return NewWSSClient(p) })
+	return sessionServer(s, client, func() (*WSSClient, error) { return NewWSSClient(p, exit) })
 }
 
 func turnServer(p links.TURNParams, client *WSSClient) routeServer {
@@ -122,9 +122,9 @@ func turnServer(p links.TURNParams, client *WSSClient) routeServer {
 	return sessionServer(s, client, func() (*WSSClient, error) { return NewTURNClient(p) })
 }
 
-func httpServer(p links.HTTPParams, client *WSSClient) routeServer {
+func httpServer(p links.HTTPParams, exit links.ExitKey, client *WSSClient) routeServer {
 	s := webServer(p.Endpoint, p.DialIP, p.SNI)
-	return sessionServer(s, client, func() (*WSSClient, error) { return NewHTTPClient(p) })
+	return sessionServer(s, client, func() (*WSSClient, error) { return NewHTTPClient(p, exit) })
 }
 
 // webServer is where an http or wss route connects and which name it sends.

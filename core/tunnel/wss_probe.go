@@ -15,9 +15,10 @@ import (
 	links "github.com/mrgluek/passage-link/link"
 )
 
-// ProbeWSS checks an application exchange through a single WSS route.
-func ProbeWSS(ctx context.Context, params links.WSSParams, target, protocol string) error {
-	client, err := NewWSSClient(params)
+// ProbeWSS checks an application exchange through a single WSS route. The
+// probes take the exit_pub of the route, nil for a route without one.
+func ProbeWSS(ctx context.Context, params links.WSSParams, exit links.ExitKey, target, protocol string) error {
+	client, err := NewWSSClient(params, exit)
 	if err != nil {
 		return err
 	}
@@ -26,8 +27,8 @@ func ProbeWSS(ctx context.Context, params links.WSSParams, target, protocol stri
 }
 
 // ProbeHTTP checks an application exchange through one HTTP route.
-func ProbeHTTP(ctx context.Context, params links.HTTPParams, target, protocol string) error {
-	client, err := NewHTTPClient(params)
+func ProbeHTTP(ctx context.Context, params links.HTTPParams, exit links.ExitKey, target, protocol string) error {
+	client, err := NewHTTPClient(params, exit)
 	if err != nil {
 		return err
 	}
@@ -96,8 +97,8 @@ func probeStream(ctx context.Context, client *WSSClient, target, protocol string
 
 // ProbeWSSDownload fetches one HTTPS path through a single WSS route and
 // returns the body bytes received, also when the transfer breaks off.
-func ProbeWSSDownload(ctx context.Context, params links.WSSParams, target, path string) (int64, error) {
-	client, err := NewWSSClient(params)
+func ProbeWSSDownload(ctx context.Context, params links.WSSParams, exit links.ExitKey, target, path string) (int64, error) {
+	client, err := NewWSSClient(params, exit)
 	if err != nil {
 		return 0, err
 	}
@@ -106,8 +107,8 @@ func ProbeWSSDownload(ctx context.Context, params links.WSSParams, target, path 
 }
 
 // ProbeHTTPDownload fetches an HTTPS path through one HTTP route.
-func ProbeHTTPDownload(ctx context.Context, params links.HTTPParams, target, path string) (int64, error) {
-	client, err := NewHTTPClient(params)
+func ProbeHTTPDownload(ctx context.Context, params links.HTTPParams, exit links.ExitKey, target, path string) (int64, error) {
+	client, err := NewHTTPClient(params, exit)
 	if err != nil {
 		return 0, err
 	}

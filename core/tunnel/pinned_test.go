@@ -27,7 +27,7 @@ func pinnedFixture(t *testing.T, badHandler http.HandlerFunc) (*WSSClient, *atom
 	bad := httptest.NewTLSServer(badHandler)
 	t.Cleanup(bad.Close)
 	u, _ := url.Parse(goodServer.URL)
-	client, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.com:" + u.Port() + "/passage", Key: wssTestKey, DialIP: "192.0.2.1"})
+	client, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.com:" + u.Port() + "/passage", Key: wssTestKey, DialIP: "192.0.2.1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestPinnedFallbackWSS(t *testing.T) {
 	bad := httptest.NewTLSServer(http.HandlerFunc(resetHandler))
 	t.Cleanup(bad.Close)
 	u, _ := url.Parse(exit.URL)
-	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.com:" + u.Port() + "/passage", Key: wssTestKey, DialIP: "192.0.2.1"})
+	client, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.com:" + u.Port() + "/passage", Key: wssTestKey, DialIP: "192.0.2.1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestPinnedLookupRefreshes(t *testing.T) {
 
 func TestPinnedFallbackLooksUpEndpointHostWithSNI(t *testing.T) {
 	// The endpoint host is looked up even when TLS uses another name.
-	c, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.com/passage", Key: wssTestKey, DialIP: "192.0.2.1", SNI: "sni.example.net"})
+	c, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.com/passage", Key: wssTestKey, DialIP: "192.0.2.1", SNI: "sni.example.net"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

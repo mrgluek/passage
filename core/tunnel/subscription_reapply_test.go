@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -335,5 +336,66 @@ func TestSubscriptionKeepsIssuedAt(t *testing.T) {
 	}
 	if got := subscriptionStatuses(cfg)[0].IssuedAt; got != bundle.IssuedAt {
 		t.Fatalf("issued at %d", got)
+	}
+}
+
+// A copy that a release without the newer fields wrote back keeps its schema:
+// the next refresh asks for the file again and applies it, from the compressed
+// file as from the first-format one.
+func TestCopyRewrittenByOlderReleaseDownloadsOnce(t *testing.T) {
+	for name, z := range map[string]bool{"compressed": true, "first format": false} {
+		t.Run(name, func(t *testing.T) {
+			sub, key, bundle := subFixture(t)
+			seal := links.SealSubFile
+			suffix := ".bin"
+			if z {
+				seal, suffix = links.SealSubFileZ, ".z.bin"
+			}
+			raw, err := seal(bundle, bundle.Sub, sub.ReadKey, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var seen []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, sub.ID+suffix) {
+					http.NotFound(w, r)
+					return
+				}
+				mu.Lock()
+				seen = append(seen, r.Header.Get("If-None-Match"))
+				mu.Unlock()
+				if r.Header.Get("If-None-Match") == `"one"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"one"`)
+				w.Write(raw)
+			}))
+			defer server.Close()
+			subscriptionTestHTTP, subscriptionTestNoZ = true, !z
+			t.Cleanup(func() { subscriptionTestHTTP, subscriptionTestNoZ = false, true })
+			sub.Sources = []string{server.URL}
+			cfg, err := ApplySubFileZ(Config{Subscriptions: []Subscription{sub}}, sub, bundle, z)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// What the older release leaves: the schema and the tag, not the mark.
+			stored := &cfg.Subscriptions[0]
+			stored.ExitFields = false
+			stored.ETag, stored.ETagSource, stored.ETagZ = `"one"`, server.URL, z
+
+			var ref SubscriptionRefresher
+			first := ref.Refresh(context.Background(), cfg, nil)
+			if got := first.Config.Subscriptions[0]; !got.current() || got.LastError != "unchanged" {
+				t.Fatalf("not applied again: schema %d, mark %v, error %q", got.Schema, got.ExitFields, got.LastError)
+			}
+			ref.Refresh(context.Background(), first.Config, nil)
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(seen, []string{"", `"one"`}) {
+				t.Fatalf("If-None-Match headers %q", seen)
+			}
+		})
 	}
 }

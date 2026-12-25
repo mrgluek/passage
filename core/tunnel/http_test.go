@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"io"
 	"net"
 	"net/http"
@@ -28,6 +29,13 @@ func httpFixture(t *testing.T) (*WSSClient, *HTTPExit, *httptest.Server) {
 // httpFixtureWith changes each request before the exit sees it.
 func httpFixtureWith(t *testing.T, rewrite func(*http.Request)) (*WSSClient, *HTTPExit, *httptest.Server) {
 	t.Helper()
+	return httpFixtureKeyed(t, nil, nil, rewrite, nil)
+}
+
+// httpFixtureKeyed gives the exit keys and the client its route's exit_pub;
+// wrap, when set, sees each response.
+func httpFixtureKeyed(t *testing.T, exitKeys []handshake.PrivateKey, exitKey links.ExitKey, rewrite func(*http.Request), wrap func(http.ResponseWriter, *http.Request) http.ResponseWriter) (*WSSClient, *HTTPExit, *httptest.Server) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +50,7 @@ func httpFixtureWith(t *testing.T, rewrite func(*http.Request)) (*WSSClient, *HT
 			go func() { defer c.Close(); io.Copy(c, c) }()
 		}
 	}()
-	exit, err := NewHTTPExit(wssTestKey, "/passage", func(host string, port uint16) (net.Conn, byte) {
+	exit, err := NewHTTPExit(wssTestKey, "/passage", exitKeys, func(host string, port uint16) (net.Conn, byte) {
 		if host != "mail.example.org" || port != 443 {
 			return nil, 1
 		}
@@ -64,9 +72,12 @@ func httpFixtureWith(t *testing.T, rewrite func(*http.Request)) (*WSSClient, *HT
 		if rewrite != nil {
 			rewrite(r)
 		}
+		if wrap != nil {
+			w = wrap(w, r)
+		}
 		exit.ServeHTTP(w, r)
 	}))
-	client, err := NewHTTPClient(links.HTTPParams{Endpoint: server.URL + "/passage", Key: wssTestKey})
+	client, err := NewHTTPClient(links.HTTPParams{Endpoint: server.URL + "/passage", Key: wssTestKey}, exitKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +142,7 @@ func TestHTTPCloseCancelsHandshake(t *testing.T) {
 	started := make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done() }))
 	defer server.Close()
-	client, err := NewHTTPClient(links.HTTPParams{Endpoint: server.URL + "/passage", Key: wssTestKey})
+	client, err := NewHTTPClient(links.HTTPParams{Endpoint: server.URL + "/passage", Key: wssTestKey}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +250,7 @@ func TestHTTPPinnedIPPreservesTLSName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.com:" + port + "/passage", Key: wssTestKey, DialIP: "127.0.0.1"})
+	client, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.com:" + port + "/passage", Key: wssTestKey, DialIP: "127.0.0.1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +282,7 @@ func TestHTTPSNIOverridesEndpointHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sni := range []string{"example.com", "example.net"} {
-		client, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.org:" + port + "/passage", Key: wssTestKey, DialIP: ip, SNI: sni})
+		client, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://example.org:" + port + "/passage", Key: wssTestKey, DialIP: ip, SNI: sni}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +306,7 @@ func TestHTTPUploadWindowOrderingAndRetries(t *testing.T) {
 	local, bridge := net.Pipe()
 	defer local.Close()
 	defer bridge.Close()
-	exit, err := NewHTTPExit(wssTestKey, "/passage", func(string, uint16) (net.Conn, byte) { return nil, 1 })
+	exit, err := NewHTTPExit(wssTestKey, "/passage", nil, func(string, uint16) (net.Conn, byte) { return nil, 1 })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +487,7 @@ func TestHTTPReceivedCountsWireBytes(t *testing.T) {
 				client.Close()
 				u, _ := url.Parse(server.URL)
 				var err error
-				client, err = NewHTTPClient(links.HTTPParams{Endpoint: "https://example.org:" + u.Port() + "/passage", Key: wssTestKey, DialIP: u.Hostname()})
+				client, err = NewHTTPClient(links.HTTPParams{Endpoint: "https://example.org:" + u.Port() + "/passage", Key: wssTestKey, DialIP: u.Hostname()}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

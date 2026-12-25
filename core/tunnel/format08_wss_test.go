@@ -31,7 +31,7 @@ func TestWSSV2DialIPAndSNI(t *testing.T) {
 	for _, sni := range []string{"example.com", "wrong.example.org", ""} {
 		t.Run("sni="+sni, func(t *testing.T) {
 			params := links.WSSParams{Endpoint: "wss://endpoint.example.org:" + port + "/passage", Key: wssTestKey, DialIP: ip, SNI: sni}
-			client, err := NewWSSClient(params)
+			client, err := NewWSSClient(params, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestWSSV2DialIPAndSNI(t *testing.T) {
 			if _, err = io.ReadFull(conn, got); err != nil || string(got) != "hello" {
 				t.Fatal("WSS round trip", err)
 			}
-			first := wssServer(params, client)
+			first := wssServer(params, nil, client)
 			if first.addr != server.Listener.Addr().String() || first.name != sni || !first.tls {
 				t.Fatal("diagnostic endpoint overrides missing")
 			}

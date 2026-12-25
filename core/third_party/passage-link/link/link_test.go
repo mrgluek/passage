@@ -164,6 +164,8 @@ func FuzzDecode(f *testing.F) {
 	raw, _ := Encode(bundle(fixture("dns")), nil)
 	f.Add(raw)
 	f.Add([]byte{0xd2})
+	raw, _ = Encode(bundle(withExit(exitRoute("wss-v3")), fixture("dns")), nil)
+	f.Add(raw)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > MaxBytes {
 			return

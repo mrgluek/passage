@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mrgluek/passage/core/internal/exitpolicy"
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
@@ -28,6 +29,11 @@ type config struct {
 func run() error {
 	configFile := flag.String("config", "", "private JSON configuration file")
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address behind the reverse proxy")
+	var exitKeyFiles []string
+	flag.Func("exit-key", "file with the exit's private key; repeat once while replacing a key", func(path string) error {
+		exitKeyFiles = append(exitKeyFiles, path)
+		return nil
+	})
 	flag.Parse()
 	data, err := os.ReadFile(*configFile)
 	if err != nil {
@@ -47,7 +53,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	exit, err := tunnel.NewHTTPExit(key, cfg.Path, dial)
+	exitKeys, err := readExitKeys(exitKeyFiles)
+	if err != nil {
+		return err
+	}
+	exit, err := tunnel.NewHTTPExit(key, cfg.Path, exitKeys, dial)
 	if err != nil {
 		return err
 	}
@@ -62,6 +72,22 @@ func run() error {
 	}
 	return err
 }
+func readExitKeys(paths []string) ([]handshake.PrivateKey, error) {
+	var keys []handshake.PrivateKey
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("cannot read exit key")
+		}
+		key, err := handshake.ParsePrivateKey(strings.TrimSpace(string(data)))
+		if err != nil {
+			return nil, errors.New("invalid exit key")
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "passage-http-exit:", err)

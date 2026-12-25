@@ -53,7 +53,7 @@ func TestWSSUpgradeRefusalAndCutAreDistinct(t *testing.T) {
 	key := make([]byte, 32)
 	refuse := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusForbidden) }))
 	defer refuse.Close()
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://" + strings.TrimPrefix(refuse.URL, "https://"), Key: key})
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://" + strings.TrimPrefix(refuse.URL, "https://"), Key: key}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestWSSUpgradeRefusalAndCutAreDistinct(t *testing.T) {
 	// A server that is not TLS at all: the TLS stage fails, no HTTP answer.
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer plain.Close()
-	c2, _ := NewWSSClient(links.WSSParams{Endpoint: "wss://" + strings.TrimPrefix(plain.URL, "http://"), Key: key})
+	c2, _ := NewWSSClient(links.WSSParams{Endpoint: "wss://" + strings.TrimPrefix(plain.URL, "http://"), Key: key}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err = c2.dialWSSSession(ctx)
@@ -133,9 +133,9 @@ func stageClient(t *testing.T, endpoint string, http bool) *WSSClient {
 	var c *WSSClient
 	var err error
 	if http {
-		c, err = NewHTTPClient(links.HTTPParams{Endpoint: endpoint, Key: key})
+		c, err = NewHTTPClient(links.HTTPParams{Endpoint: endpoint, Key: key}, nil)
 	} else {
-		c, err = NewWSSClient(links.WSSParams{Endpoint: endpoint, Key: key})
+		c, err = NewWSSClient(links.WSSParams{Endpoint: endpoint, Key: key}, nil)
 	}
 	if err != nil {
 		t.Fatal(err)

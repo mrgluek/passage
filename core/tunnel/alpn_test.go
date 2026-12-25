@@ -43,7 +43,7 @@ func wantALPN(t *testing.T, got chan []string, want ...string) {
 
 func TestWSSAnnouncesHTTP1(t *testing.T) {
 	addr, got := helloListener(t)
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://" + addr + "/w", Key: wssTestKey})
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://" + addr + "/w", Key: wssTestKey}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestWSSAnnouncesHTTP1(t *testing.T) {
 
 func TestHTTPRouteKeepsH2(t *testing.T) {
 	addr, got := helloListener(t)
-	c, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://" + addr + "/p", Key: wssTestKey})
+	c, err := NewHTTPClient(links.HTTPParams{Endpoint: "https://" + addr + "/p", Key: wssTestKey}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
