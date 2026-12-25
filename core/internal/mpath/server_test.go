@@ -341,3 +341,29 @@ func TestForgottenPathIDsCannotBeReplayed(t *testing.T) {
 		t.Fatalf("%d paths after a fresh hello", n.srv.Paths())
 	}
 }
+
+// Whether a session starts with a handshake is what its first hello says, and
+// the tag covers it.
+func TestServerKeyedSession(t *testing.T) {
+	n := newTestNet(t, ServerConfig{})
+	for i, flags := range []byte{0, flagKeyed} {
+		id := [16]byte{byte(i + 1)}
+		pk := packet{typ: typeHello, flags: flags, session: id, pseq: 1, seq: noSeq, wnd: 512, pathID: [8]byte{1}, unix: time.Now().Unix()}
+		raw := pk.marshal(nil, newMac(n.key, "c2s", id))
+		p := newProbe(string(rune('a' + i)))
+		changed := bytes.Clone(raw)
+		changed[1] ^= flagKeyed
+		n.srv.Input(changed, p.addr, p.send)
+		if n.srv.Sessions() != i {
+			t.Fatal("a changed flag was accepted")
+		}
+		n.srv.Input(raw, p.addr, p.send)
+		c, err := n.srv.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Keyed() != (flags == flagKeyed) {
+			t.Errorf("flags %d: keyed %v", flags, c.Keyed())
+		}
+	}
+}

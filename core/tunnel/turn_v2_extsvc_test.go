@@ -631,13 +631,13 @@ func TestTURNStreamFraming(t *testing.T) {
 func TestExtServicesRouteBuilds(t *testing.T) {
 	p := links.TURNV2Params{Exit: "8.8.8.8:443", Key: make([]byte, 32),
 		Providers: []links.ProviderEntry{{Kind: "external-services", Cfg: map[string]string{"site": "meet.example.org", "relay": "tls"}}}}
-	c, err := NewTURNV2Client(p, TURNV2Options{})
+	c, err := NewTURNV2Client(p, nil, TURNV2Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
 	p.Providers[0].Cfg["relay"] = "quic"
-	if _, err := NewTURNV2Client(p, TURNV2Options{}); err == nil {
+	if _, err := NewTURNV2Client(p, nil, TURNV2Options{}); err == nil {
 		t.Fatal("bad relay preference accepted")
 	}
 }

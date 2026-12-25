@@ -64,7 +64,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	exit, err := tunnel.NewTURNExit(key, dial)
+	exit, err := tunnel.NewTURNExit(key, nil, dial)
 	if err != nil {
 		return err
 	}

@@ -84,6 +84,9 @@ type Config struct {
 	Key []byte
 	// Session is the session id; random when zero. A rejoin reuses it.
 	Session [16]byte
+	// Keyed (client only) tells the exit, in every hello, that the stream
+	// starts with a handshake request. The exit reads it with Conn.Keyed.
+	Keyed bool
 
 	// Dial opens one more path (client only). It is called one at a time.
 	// A returned Path may also implement Rater to announce its own pacing rate.

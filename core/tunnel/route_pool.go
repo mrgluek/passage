@@ -110,7 +110,7 @@ func newRoutePool(cfg Config) (soarClient, error) {
 		lazy := false
 		// A route that names an exit key never runs without it.
 		if links.HasExitFields(r) || links.RequiresExitKey(r) {
-			if ok, err := usableRoute(r); !ok || err != nil {
+			if ok, err := links.ValidateRoute(r); !ok || err != nil {
 				continue
 			}
 			if _, err := exitPublicKey(r.ExitPub); err != nil {
@@ -142,12 +142,12 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			probe := newIPv6Probe(hasIPv6Route)
 			client = newLazySoar(soar.Config{Zone: params.Zone, ServerKey: ed25519.PublicKey(params.Key), Resolvers: resolvers, TCP: "auto", SafeQName: cmp.Or(cfg.SafeQName, soarSafeQName), MaxPathWindow: soarPathWindow, ListenPacket: soarListenPacket(probe), DialTCP: soarDialTCP(probe), StreamOnly: isDoT, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		case "turn":
-			if r.Wire == "turn-v2" {
+			if isTURNV2(r) {
 				params, err := links.Params[links.TURNV2Params](r)
 				if err != nil {
 					continue // an unusable optional route must not take the others down
 				}
-				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, guests: guests, Network: networkKey(cfg), Log: func(s string) {
+				c, err := NewTURNV2Client(params, r.ExitPub, TURNV2Options{Dir: cfg.PrivateDir, guests: guests, Network: networkKey(cfg), Log: func(s string) {
 					if p.log != nil {
 						p.log.add("relay route %s: %s", r.ID, s)
 					}
@@ -168,13 +168,13 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				p.Close()
 				return nil, err
 			}
-			c, err := NewTURNClient(params)
+			c, err := NewTURNClient(params, r.ExitPub)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
 			client = c
-			server = turnServer(params, c)
+			server = turnServer(params, r.ExitPub, c)
 		case "http":
 			params, err := links.Params[links.HTTPParams](r)
 			if err != nil {

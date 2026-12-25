@@ -1,11 +1,13 @@
 package tunnel
 
 import (
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
@@ -105,11 +107,86 @@ func (x *turnExitV2) start(e *TURNExit) error {
 			if err != nil {
 				return
 			}
-			id := c.Session()
-			go e.records(c, func() { c.Close() }, x.recKey, id[:], turnV2Streams)
+			go e.multipathSession(c, x.recKey)
 		}
 	}()
 	return nil
+}
+
+// multipathSession serves one turn-v2 session with the protocol its hello
+// named. The other one is never tried.
+func (e *TURNExit) multipathSession(c *mpath.Conn, recKey []byte) {
+	closer := func() { c.Close() }
+	id := c.Session()
+	if !c.Keyed() {
+		e.records(c, closer, recKey, id[:], turnV2Streams)
+		return
+	}
+	c.SetReadDeadline(time.Now().Add(e.requestWait))
+	rec, response, err := e.answer(c, id[:])
+	if err != nil {
+		closer()
+		return
+	}
+	e.serveRecords(rec, closer, response, turnV2Streams, func() { c.SetReadDeadline(time.Time{}) })
+}
+
+// answer reads the handshake request at the start of the stream of session id
+// and returns the keyed records and the response to send ahead of them.
+func (e *TURNExit) answer(conn net.Conn, id []byte) (*wssRecords, []byte, error) {
+	if e.keyed == nil {
+		return nil, nil, errors.New("no exit key")
+	}
+	raw, err := handshake.ReadRequest(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	requestID, err := handshake.RequestID(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if e.wasAnswered(requestID) { // before it costs a key agreement
+		return nil, nil, errRepeatedRequest
+	}
+	request, err := e.keyed.Accept(raw, id, time.Now())
+	if err != nil {
+		return nil, nil, err
+	}
+	if !e.remember(request) {
+		return nil, nil, errRepeatedRequest
+	}
+	response, keys, err := request.Reply()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &wssRecords{conn: conn, open: wssAEAD(keys.ClientToExit[:]), seal: wssAEAD(keys.ExitToClient[:])}, response, nil
+}
+
+var errRepeatedRequest = errors.New("repeated request")
+
+func (e *TURNExit) wasAnswered(id [16]byte) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.answered[id]
+	return ok
+}
+
+// remember adds a request to the table, or reports false when it is there
+// already or the table is full.
+func (e *TURNExit) remember(request *handshake.Request) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	for id, expires := range e.answered {
+		if now.After(expires) {
+			delete(e.answered, id)
+		}
+	}
+	if _, ok := e.answered[request.ID]; ok || len(e.answered) >= 4096 {
+		return false
+	}
+	e.answered[request.ID] = request.Expires
+	return true
 }
 
 func (x *turnExitV2) close() {

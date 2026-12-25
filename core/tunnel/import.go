@@ -107,7 +107,6 @@ func importLink(existing Config, text string, replaceIDs, keepTrusted bool) (Imp
 			return held[r.ID]
 		})
 	}
-	decoded.Bundle.Routes = skipUnusable(decoded.Bundle.Routes)
 	for _, r := range decoded.Bundle.Routes {
 		result.IDs = append(result.IDs, r.ID)
 	}

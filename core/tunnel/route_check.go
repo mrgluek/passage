@@ -105,7 +105,7 @@ func wssServer(p links.WSSParams, exit links.ExitKey, client *WSSClient) routeSe
 	return sessionServer(s, client, func() (*WSSClient, error) { return NewWSSClient(p, exit) })
 }
 
-func turnServer(p links.TURNParams, client *WSSClient) routeServer {
+func turnServer(p links.TURNParams, exit links.ExitKey, client *WSSClient) routeServer {
 	s := routeServer{}
 	if u, err := links.TURNURL(p.Relay); err == nil && (u.Scheme == "turns" || u.Query().Get("transport") == "tcp") {
 		port := u.Port()
@@ -119,7 +119,7 @@ func turnServer(p links.TURNParams, client *WSSClient) routeServer {
 		s.name = cmp.Or(p.SNI, u.Hostname())
 		s.tls = u.Scheme == "turns"
 	}
-	return sessionServer(s, client, func() (*WSSClient, error) { return NewTURNClient(p) })
+	return sessionServer(s, client, func() (*WSSClient, error) { return NewTURNClient(p, exit) })
 }
 
 func httpServer(p links.HTTPParams, exit links.ExitKey, client *WSSClient) routeServer {

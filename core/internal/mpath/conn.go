@@ -163,6 +163,7 @@ type Conn struct {
 	cfg    Config
 	id     [16]byte
 	client bool
+	keyed  bool // set before the Conn is handed out, fixed after
 
 	mu     sync.Mutex
 	txMac  hash.Hash
@@ -232,7 +233,7 @@ func newConn(cfg Config, id [16]byte, client bool) *Conn {
 		tx, rx = rx, tx
 	}
 	c := &Conn{
-		cfg: cfg, id: id, client: client,
+		cfg: cfg, id: id, client: client, keyed: client && cfg.Keyed,
 		txMac:   hmac.New(sha256.New, deriveKey(cfg.Key, tx, id)),
 		rxMac:   hmac.New(sha256.New, deriveKey(cfg.Key, rx, id)),
 		rcv:     newReorder(cfg.RecvWindow),
@@ -256,6 +257,9 @@ func (c *Conn) kick() { signal(c.wake) }
 
 // Session returns the session id.
 func (c *Conn) Session() [16]byte { return c.id }
+
+// Keyed reports whether the session started with Config.Keyed set.
+func (c *Conn) Keyed() bool { return c.keyed }
 
 // Done is closed when the session has ended.
 func (c *Conn) Done() <-chan struct{} { return c.done }
@@ -814,6 +818,9 @@ func (c *Conn) build(p *path, t *txPkt, flags byte, now time.Time) []byte {
 		pk.rate = uint32(p.baseRate)
 		if c.heard {
 			pk.flags |= flagRejoin
+		}
+		if c.keyed {
+			pk.flags |= flagKeyed
 		}
 	}
 	p.ring[pk.pseq%uint32(len(p.ring))] = struct {

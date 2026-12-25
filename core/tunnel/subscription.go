@@ -280,7 +280,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 	takeover := map[string]bool{}
 	if trustedAuthor {
 		for _, r := range bundle.Routes {
-			supported, _ := usableRoute(r)
+			supported, _ := links.ValidateRoute(r)
 			if supported && !otherOwned[r.ID] {
 				takeover[r.ID] = true
 			}
@@ -298,7 +298,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 	sub.Collided = nil
 	sub.LastError = ""
 	for _, r := range bundle.Routes {
-		supported, _ := usableRoute(r)
+		supported, _ := links.ValidateRoute(r)
 		if !supported {
 			continue
 		}

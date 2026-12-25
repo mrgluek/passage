@@ -101,7 +101,7 @@ func TestTURNV2DialIPIsPerProvider(t *testing.T) {
 	// The second provider has a relay name and no dial_ip: it must not be sent to the first one's address.
 	p.Providers[1].DialIP = ""
 	p.Providers[1].Relays = []string{"turn:turn.invalid:3478"}
-	c, err := NewTURNV2Client(p, TURNV2Options{})
+	c, err := NewTURNV2Client(p, nil, TURNV2Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

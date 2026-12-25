@@ -21,6 +21,9 @@ const (
 	// flagBacklog marks a packet of a sender whose own queue is backed up:
 	// the receiver may open more paths. Older peers ignore it.
 	flagBacklog byte = 32
+	// flagKeyed marks the hellos of a client whose stream starts with a
+	// handshake request (Config.Keyed). Older peers ignore it.
+	flagKeyed byte = 64
 
 	noSeq     uint32 = 0xffffffff
 	fixedLen         = 39

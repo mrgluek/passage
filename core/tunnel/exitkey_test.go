@@ -480,12 +480,12 @@ func TestRoutePoolExitKeys(t *testing.T) {
 		exitTestRoute("web1", "http", "http-v1", public),
 		exitTestRoute("web2", "http", "http-v2", public),
 		exitTestRoute("plain", "wss", "wss-v2", nil),
-		// None of these may run, with the key or without.
-		exitTestRoute("short", "wss", "wss-v2", public[:31]),
 		exitTestRoute("relay2", "turn", "turn-v2", public),
 		exitTestRoute("relay3", "turn", "turn-v3", public),
+		// None of these may run, with the key or without.
+		exitTestRoute("short", "wss", "wss-v2", public[:31]),
 		exitTestRoute("relay1", "turn", "turn-v1", public),
-		suiteOnly, noKey,
+		suiteOnly, noKey, exitTestRoute("nokey3", "turn", "turn-v3", nil),
 	}}
 	client, err := newRoutePool(cfg)
 	if err != nil {
@@ -497,7 +497,7 @@ func TestRoutePoolExitKeys(t *testing.T) {
 	for _, s := range p.states() {
 		got[s.ID] = s.ExitKey
 	}
-	want := map[string]bool{"wss2": true, "wss3": true, "web1": true, "web2": true, "plain": false}
+	want := map[string]bool{"wss2": true, "wss3": true, "web1": true, "web2": true, "plain": false, "relay2": true, "relay3": true}
 	if len(got) != len(want) {
 		t.Fatalf("routes %v", got)
 	}
@@ -509,17 +509,20 @@ func TestRoutePoolExitKeys(t *testing.T) {
 	// The sessions of the network test use the key too.
 	for i, c := range p.clients {
 		wc := c.(*WSSClient)
+		if (wc.exit != nil) != want[p.ids[i]] {
+			t.Errorf("%s: client key %v", p.ids[i], wc.exit != nil)
+		}
+		if wc.turnV2 != nil {
+			continue // it has no sessions of its own for the network test
+		}
 		session, err := p.servers[i].fresh()
 		if err != nil || session.dial == nil {
 			t.Fatal(p.ids[i], err)
 		}
 		session.close()
-		if (wc.exit != nil) != want[p.ids[i]] {
-			t.Errorf("%s: client key %v", p.ids[i], wc.exit != nil)
-		}
 	}
 	// And Normalize refuses to install what cannot run.
-	for _, r := range cfg.Routes[5:] {
+	for _, r := range cfg.Routes[7:] {
 		if _, err := (Config{Routes: []links.Route{r}}).Normalize(); err == nil {
 			t.Errorf("%s: installed", r.ID)
 		}
@@ -558,8 +561,8 @@ func TestSubscriptionExitKeys(t *testing.T) {
 	old := AuthorKey
 	AuthorKey = base64.RawURLEncoding.EncodeToString(s.Signer)
 	t.Cleanup(func() { AuthorKey = old })
-	plain := []links.Route{exitTestRoute("web", "wss", "wss-v2", nil), exitTestRoute("relay", "turn", "turn-v2", nil), exitTestRoute("manual", "turn", "turn-v2", nil)}
-	b.Routes = plain[:2]
+	plain := []links.Route{exitTestRoute("web", "wss", "wss-v2", nil), exitTestRoute("relay", "turn", "turn-v2", nil)}
+	b.Routes = plain
 	cfg, err := ApplySubFile(Config{Subscriptions: []Subscription{s}}, s, b)
 	if err != nil || len(cfg.Routes) != 2 {
 		t.Fatal(cfg.Routes, err)
@@ -571,10 +574,15 @@ func TestSubscriptionExitKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(next.Routes) != 1 || next.Routes[0].ID != "web" || !bytes.Equal(next.Routes[0].ExitPub, public) || next.Subscriptions[0].Schema != 9 {
+	if len(next.Routes) != 2 || next.Subscriptions[0].Schema != 9 {
 		t.Fatalf("routes %+v, schema %d", next.Routes, next.Subscriptions[0].Schema)
 	}
-	if !slices.Equal(next.Subscriptions[0].RouteIDs, []string{"web"}) {
+	for _, r := range next.Routes {
+		if !bytes.Equal(r.ExitPub, public) {
+			t.Fatalf("%s: exit key %x", r.ID, r.ExitPub)
+		}
+	}
+	if !slices.Equal(next.Subscriptions[0].RouteIDs, []string{"web", "relay"}) {
 		t.Fatal(next.Subscriptions[0].RouteIDs)
 	}
 }
@@ -594,8 +602,13 @@ func TestImportLinkExitKeys(t *testing.T) {
 			t.Fatal(mode, err)
 		}
 		got := result.Config.Routes
-		if len(got) != 1 || got[0].ID != "web" || !bytes.Equal(got[0].ExitPub, public) || got[0].ExitSuite != links.ExitSuite1 {
+		if len(got) != 2 {
 			t.Fatalf("%s: %+v", mode, got)
+		}
+		for _, r := range got {
+			if !bytes.Equal(r.ExitPub, public) || r.ExitSuite != links.ExitSuite1 {
+				t.Fatalf("%s: %+v", mode, r)
+			}
 		}
 	}
 }

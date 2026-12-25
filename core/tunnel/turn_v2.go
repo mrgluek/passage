@@ -14,6 +14,7 @@ import (
 	"time"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
@@ -136,8 +137,9 @@ type turnV2 struct {
 	rateB  int64
 }
 
-// NewTURNV2Client returns a client for a turn-v2 route.
-func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error) {
+// NewTURNV2Client returns a client for a turn-v2 route. It takes the exit_pub
+// of the route, nil for a route without one.
+func NewTURNV2Client(p links.TURNV2Params, exitKey links.ExitKey, opt TURNV2Options) (*WSSClient, error) {
 	r := links.Route{ID: "turn", Type: "turn", Wire: "turn-v2", Params: turnV2RouteParams(p)}
 	if ok, err := links.ValidateRoute(r); err != nil || !ok {
 		return nil, errors.New("invalid TURN route")
@@ -172,7 +174,7 @@ func NewTURNV2Client(p links.TURNV2Params, opt TURNV2Options) (*WSSClient, error
 		cm.label = label
 		v.entries = append(v.entries, &turnV2Entry{idx: i, kind: e.Kind, creds: cm, rateKB: cmp.Or(int(e.RateKB), turnV2DefaultRateKB), want: plan[i], dialIP: e.DialIP, sni: e.SNI, publicOnly: publicOnly(provider), cooldown: map[string]time.Time{}, choice: newTransportChoice(e)})
 	}
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key}, nil)
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key}, exitKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1076,6 +1078,7 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 		},
 		SendWindow: v.window(),
 		RecvWindow: v.window(),
+		Keyed:      c.exit != nil,
 	})
 	if err != nil {
 		sess.cancel()
@@ -1088,8 +1091,13 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 	go sess.watch()
 	go sess.maintain()
 	stopLife := context.AfterFunc(c.life, func() { conn.Close() })
-	id := conn.Session()
-	s := newWSSSession(c.life, nil, &wssRecords{conn: conn, seal: wssAEAD(wssKey(c.params.Key, id[:], "c2s"))}, turnV2Streams, nil, c.forget)
+	rec := &wssRecords{conn: conn}
+	prepare, err := c.startStream(conn, rec)
+	if err != nil {
+		conn.Abort()
+		return nil, err
+	}
+	s := newWSSSession(c.life, nil, rec, turnV2Streams, nil, c.forget)
 	s.wire = sess.agg
 	s.noRotate = true
 	stop := context.AfterFunc(s.life, func() { conn.Close() })
@@ -1099,14 +1107,7 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 		stopLife()
 		s.fail(net.ErrClosed)
 	}()
-	go s.run(func() error {
-		salt := make([]byte, 16)
-		if _, err := io.ReadFull(conn, salt); err != nil {
-			return err
-		}
-		s.rec.open = wssAEAD(wssKey(c.params.Key, slices.Concat(id[:], salt), "s2c"))
-		return nil
-	})
+	go s.run(prepare)
 	select {
 	case <-s.ready:
 		return s, nil
@@ -1118,6 +1119,33 @@ func (c *WSSClient) dialTURNV2Session(ctx context.Context) (*wssSession, error) 
 		conn.Abort() // no FIN linger: it would keep dialing and hold allocation slots
 		return nil, ctx.Err()
 	}
+}
+
+// startStream keys rec for one multipath session and returns the step that
+// reads what the exit sends before its first record. With an exit key, the
+// request goes first in the stream and rec has no keys until the exit has
+// answered it.
+func (c *WSSClient) startStream(conn *mpath.Conn, rec *wssRecords) (func() error, error) {
+	id := conn.Session()
+	if c.exit == nil {
+		rec.seal = wssAEAD(wssKey(c.params.Key, id[:], "c2s"))
+		return func() error {
+			salt := make([]byte, wssSalt)
+			if _, err := io.ReadFull(conn, salt); err != nil {
+				return err
+			}
+			rec.open = wssAEAD(wssKey(c.params.Key, slices.Concat(id[:], salt), "s2c"))
+			return nil
+		}, nil
+	}
+	pending, request, err := handshake.Start(c.routeKey, *c.exit, handshake.TURN, id[:], nil, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(request); err != nil {
+		return nil, err
+	}
+	return func() error { return finishExchange(pending, rec) }, nil
 }
 
 // TURNProviderStats is one provider of a turn-v2 route.

@@ -139,7 +139,7 @@ func (c Config) LadderPlan() LadderPlan {
 		return p
 	}
 	for _, r := range Edited(c.Routes, c.RouteEdits) {
-		if ok, err := usableRoute(r); ok && err == nil && r.Type != "soar" {
+		if ok, err := links.ValidateRoute(r); ok && err == nil && r.Type != "soar" {
 			p.Routes++
 		}
 	}

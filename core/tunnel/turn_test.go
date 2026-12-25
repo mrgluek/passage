@@ -258,7 +258,7 @@ func turnFixture(t *testing.T, mode string, loss bool) (*WSSClient, *TURNExit, *
 			go func() { defer c.Close(); io.Copy(c, c) }()
 		}
 	}()
-	exit, err := NewTURNExit(wssTestKey, func(host string, port uint16) (net.Conn, byte) {
+	exit, err := NewTURNExit(wssTestKey, nil, func(host string, port uint16) (net.Conn, byte) {
 		if host != "mail.example.org" || port != 443 {
 			return nil, 1
 		}
@@ -355,7 +355,7 @@ func turnFixture(t *testing.T, mode string, loss bool) (*WSSClient, *TURNExit, *
 		p.Username = "user"
 		p.Credential = "password"
 	}
-	client, err := NewTURNClient(p)
+	client, err := NewTURNClient(p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestTURNRoutePoolAndCheck(t *testing.T) {
 	}
 	p.Relay = "turns:turn.example.com:443"
 	p.SNI = "example.org"
-	s := turnServer(p, client)
+	s := turnServer(p, nil, client)
 	if !s.tls || s.name != "example.org" || s.addr != net.JoinHostPort(p.DialIP, "443") {
 		t.Fatalf("TLS server: %+v", s)
 	}
@@ -514,7 +514,7 @@ func TestTURNSTUNIntegrityAndIPv6(t *testing.T) {
 }
 
 func TestTURNInitReplayAndAuthenticatedMigration(t *testing.T) {
-	exit, err := NewTURNExit(wssTestKey, func(string, uint16) (net.Conn, byte) { return nil, 1 })
+	exit, err := NewTURNExit(wssTestKey, nil, func(string, uint16) (net.Conn, byte) { return nil, 1 })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestTURNCloseCancelsAllocate(t *testing.T) {
 	}
 	defer socket.Close()
 	host, port, _ := net.SplitHostPort(socket.LocalAddr().String())
-	client, err := NewTURNClient(links.TURNParams{Secret: turnTestSecret, Relay: "turn:turn.example.com:" + port, DialIP: host, Exit: "192.0.2.1:34780", Key: wssTestKey})
+	client, err := NewTURNClient(links.TURNParams{Secret: turnTestSecret, Relay: "turn:turn.example.com:" + port, DialIP: host, Exit: "192.0.2.1:34780", Key: wssTestKey}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

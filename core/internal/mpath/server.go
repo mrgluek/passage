@@ -266,6 +266,7 @@ func (s *Server) Input(b []byte, a net.Addr, send func([]byte) error) {
 			return
 		}
 		c := newConn(s.cfg.Config, id, false)
+		c.keyed = pk.flags&flagKeyed != 0
 		c.global = s.global
 		c.capPacer = &pacer{rate: float64(s.cfg.SessionRate)}
 		c.ingress = &dropper{rate: float64(s.cfg.SessionRate), burst: float64(s.cfg.SessionRate) / 4}

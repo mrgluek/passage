@@ -11,29 +11,6 @@ import (
 	"github.com/mrgluek/passage/core/internal/handshake"
 )
 
-// usableRoute is links.ValidateRoute narrowed to what this build can run. A
-// route that names an exit key runs with that key or not at all, and relay
-// routes cannot use one yet.
-func usableRoute(r links.Route) (bool, error) {
-	ok, err := links.ValidateRoute(r)
-	if !ok || err != nil {
-		return ok, err
-	}
-	return r.Type != "turn" || !links.HasExitFields(r), nil
-}
-
-// skipUnusable makes links.Apply leave out the routes this build cannot run:
-// without its suite a route with an exit key is one the codec does not support.
-func skipUnusable(routes []links.Route) []links.Route {
-	out := slices.Clone(routes)
-	for i, r := range out {
-		if ok, err := usableRoute(r); err == nil && !ok {
-			out[i].ExitSuite = 0
-		}
-	}
-	return out
-}
-
 // exitPublicKey is the key a client was given, nil for a route without one.
 func exitPublicKey(key links.ExitKey) (*handshake.PublicKey, error) {
 	if key == nil {
@@ -69,16 +46,19 @@ func (c *WSSClient) authenticate(transport handshake.Transport, rec *wssRecords)
 	if err != nil {
 		return "", nil, err
 	}
-	return base64.RawURLEncoding.EncodeToString(request), func() error {
-		response := make([]byte, handshake.ResponseSize)
-		if _, err := io.ReadFull(rec.conn, response); err != nil {
-			return err
-		}
-		keys, err := pending.Finish(response)
-		if err != nil {
-			return err
-		}
-		rec.seal, rec.open = wssAEAD(keys.ClientToExit[:]), wssAEAD(keys.ExitToClient[:])
-		return nil
-	}, nil
+	return base64.RawURLEncoding.EncodeToString(request), func() error { return finishExchange(pending, rec) }, nil
+}
+
+// finishExchange reads the exit's response and keys rec.
+func finishExchange(pending *handshake.Initiator, rec *wssRecords) error {
+	response := make([]byte, handshake.ResponseSize)
+	if _, err := io.ReadFull(rec.conn, response); err != nil {
+		return err
+	}
+	keys, err := pending.Finish(response)
+	if err != nil {
+		return err
+	}
+	rec.seal, rec.open = wssAEAD(keys.ClientToExit[:]), wssAEAD(keys.ExitToClient[:])
+	return nil
 }
