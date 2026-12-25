@@ -126,6 +126,11 @@ func (e *TURNExit) multipathSession(c *mpath.Conn, recKey []byte) {
 	closer := func() { c.Close() }
 	id := c.Session()
 	if !c.Keyed() {
+		if e.required {
+			closer()
+			return
+		}
+		e.sessionsV2.Add(1)
 		e.records(c, closer, recKey, id[:], turnV2Streams)
 		return
 	}
@@ -135,6 +140,7 @@ func (e *TURNExit) multipathSession(c *mpath.Conn, recKey []byte) {
 		closer()
 		return
 	}
+	e.sessionsKeyed.Add(1)
 	e.serveRecords(rec, closer, response, turnV2Streams, func() { c.SetReadDeadline(time.Time{}) })
 }
 

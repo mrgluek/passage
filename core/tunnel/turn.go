@@ -736,14 +736,16 @@ type TURNExit struct {
 	answered map[[16]byte]time.Time // handshake requests answered, until they expire
 	// requestWait is how long a session that starts with a request may take
 	// to send it and its first record.
-	requestWait time.Duration
-	dial        func(string, uint16) (net.Conn, byte)
-	mu          sync.Mutex
-	sessions    map[string]*turnExitSession
-	used        map[string]time.Time
-	conn        net.PacketConn
-	conns       []net.PacketConn // ServeV2 sockets
-	closed      bool
+	requestWait                           time.Duration
+	required                              bool // only sessions with the exit key are served
+	sessionsV1, sessionsV2, sessionsKeyed atomic.Uint64
+	dial                                  func(string, uint16) (net.Conn, byte)
+	mu                                    sync.Mutex
+	sessions                              map[string]*turnExitSession
+	used                                  map[string]time.Time
+	conn                                  net.PacketConn
+	conns                                 []net.PacketConn // ServeV2 sockets
+	closed                                bool
 }
 type turnExitSession struct {
 	arq  *turnARQ
@@ -766,6 +768,26 @@ func NewTURNExit(key []byte, exitKeys []handshake.PrivateKey, dial func(string, 
 	}
 	return e, nil
 }
+
+// TURNExitSessions counts the sessions a TURN exit has started, by protocol:
+// turn-v1, turn-v2 without the exit key and turn-v2 with it.
+type TURNExitSessions struct{ V1, V2, V2Keyed uint64 }
+
+// Sessions returns the counts since the exit was made.
+func (e *TURNExit) Sessions() TURNExitSessions {
+	return TURNExitSessions{V1: e.sessionsV1.Load(), V2: e.sessionsV2.Load(), V2Keyed: e.sessionsKeyed.Load()}
+}
+
+// RequireExitKey refuses clients that do not use the exit key, turn-v1 ones
+// included. Call it before Serve.
+func (e *TURNExit) RequireExitKey() error {
+	if e.keyed == nil {
+		return errNoExitKey
+	}
+	e.required = true
+	return nil
+}
+
 func (e *TURNExit) Close() error {
 	e.mu.Lock()
 	e.closed = true
@@ -835,7 +857,7 @@ func (e *TURNExit) read(conn net.PacketConn, v1 bool) error {
 		b = b[:n]
 		if e.v2.handles(b) {
 			e.v2.packet(b, addr, conn)
-		} else if v1 && n <= 1200 {
+		} else if v1 && !e.required && n <= 1200 {
 			e.packet(b, addr)
 		}
 	}
@@ -886,6 +908,7 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 		}
 		e.sessions[id] = entry
 		e.used[id] = sent.Add(5 * time.Minute)
+		e.sessionsV1.Add(1)
 		a.cleanup = func() { e.mu.Lock(); delete(e.sessions, id); e.mu.Unlock() }
 		go a.run()
 		go e.session(a)

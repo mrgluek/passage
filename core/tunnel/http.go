@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -282,14 +283,16 @@ func httpDownload(body io.Reader, dst io.Writer, alive func()) error {
 // enforce the deployment's destination policy.
 // It returns status 1 for a policy refusal and 2 for a connection failure.
 type HTTPExit struct {
-	key      []byte
-	keyed    *handshake.Responder // nil without an exit key
-	path     string
-	dial     func(string, uint16) (net.Conn, byte)
-	mu       sync.Mutex
-	sessions map[string]*httpExitSession
-	used     map[string]time.Time
-	closed   bool
+	key                          []byte
+	keyed                        *handshake.Responder // nil without an exit key
+	required                     bool                 // only sessions with the exit key are served
+	sessionsPlain, sessionsKeyed atomic.Uint64
+	path                         string
+	dial                         func(string, uint16) (net.Conn, byte)
+	mu                           sync.Mutex
+	sessions                     map[string]*httpExitSession
+	used                         map[string]time.Time
+	closed                       bool
 }
 type httpExitSession struct {
 	conn    net.Conn
@@ -342,6 +345,27 @@ func (e *HTTPExit) expireLocked() {
 	}
 }
 
+// HTTPExitSessions counts the sessions an HTTP exit has started, without and
+// with its exit key.
+type HTTPExitSessions struct{ Plain, Keyed uint64 }
+
+// Sessions returns the counts since the exit was made.
+func (e *HTTPExit) Sessions() HTTPExitSessions {
+	return HTTPExitSessions{Plain: e.sessionsPlain.Load(), Keyed: e.sessionsKeyed.Load()}
+}
+
+// RequireExitKey refuses clients that do not use the exit key. Call it before
+// the exit serves.
+func (e *HTTPExit) RequireExitKey() error {
+	if e.keyed == nil {
+		return errNoExitKey
+	}
+	e.required = true
+	return nil
+}
+
+var errNoExitKey = errors.New("no exit key to require")
+
 func (e *HTTPExit) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -376,7 +400,7 @@ func (e *HTTPExit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var request *handshake.Request // nil: the token of a route without an exit key
 	var expires time.Time          // until when the token has to be remembered
 	switch {
-	case len(raw) == 40:
+	case len(raw) == 40 && !e.required:
 		sent := time.Unix(int64(binary.BigEndian.Uint64(raw[16:24])), 0)
 		expires = sent.Add(5 * time.Minute)
 		mac := hmac.New(sha256.New, wssKey(e.key, nil, "auth"))
@@ -416,6 +440,11 @@ func (e *HTTPExit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.sessions[token] = entry
 	e.used[token] = expires
 	e.mu.Unlock()
+	if request == nil {
+		e.sessionsPlain.Add(1)
+	} else {
+		e.sessionsKeyed.Add(1)
+	}
 	defer func() {
 		cancel()
 		local.Close()

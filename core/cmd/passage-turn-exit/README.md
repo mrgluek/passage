@@ -6,12 +6,51 @@ client asks for through the destination policy (`allowed`).
 
 ```
 passage-turn-exit -config /path/to/exit.json [-listen 0.0.0.0:34780]
+                  [-exit-key /path/to/exit.key] [-keyed-only] [-sessions-report 1h]
 ```
 
 `turn-v1` and `turn-v2` share the listener, the key and the policy. A `turn-v2`
 client reaches the exit from several relay source addresses at once and the
 exit sends the answers back to those addresses, so a session is a set of
 addresses, not one.
+
+## Exit key
+
+Routes that carry `exit_pub` need the exit to hold the matching private key.
+Make it on the exit host:
+
+```
+passage-turn-exit genkey /path/to/exit.key
+```
+
+This writes the private key to a new file that only its owner can read and
+prints the public key as `exit-public:…`, which goes into the route. The
+private key stays on the host. Give the file to the service with `-exit-key`, for example as a systemd
+credential (`LoadCredential=`). While a key is being replaced, `-exit-key` may
+be given twice.
+
+Update the exit before routes carry `exit_pub`: a client of such a route gets
+no answer from an exit without the key. If the key file is lost, make a new key
+and publish the routes again with its public key.
+
+`turn-v2` clients with and without an exit key are served side by side.
+`turn-v1` has no use for it. `-keyed-only` refuses every client that does not
+use the exit key, `turn-v1` included; it needs `-exit-key`.
+
+`passage-http-exit` has the same `genkey`, `-exit-key`, `-keyed-only` and
+`-sessions-report`.
+
+## Session counts
+
+Every `-sessions-report` interval (one hour by default, `0` for never), and
+when it stops, the exit prints how many sessions it has started since it began,
+by protocol, to standard error:
+
+```
+sessions turn-v1=0 turn-v2=12 turn-v2-keyed=340
+```
+
+`passage-http-exit` prints `sessions http=… http-keyed=…`.
 
 ## Configuration
 

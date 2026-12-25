@@ -1,4 +1,5 @@
-// Command passage-http-exit serves encrypted streams behind an HTTPS reverse proxy.
+// Command passage-http-exit serves encrypted streams behind an HTTPS reverse
+// proxy. "passage-http-exit genkey <file>" makes its key.
 package main
 
 import (
@@ -15,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/exitcli"
 	"github.com/mrgluek/passage/core/internal/exitpolicy"
-	"github.com/mrgluek/passage/core/internal/handshake"
 	"github.com/mrgluek/passage/core/tunnel"
 )
 
@@ -27,6 +28,9 @@ type config struct {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "genkey" {
+		return exitcli.GenKey(os.Args[2:], os.Stdout)
+	}
 	configFile := flag.String("config", "", "private JSON configuration file")
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address behind the reverse proxy")
 	var exitKeyFiles []string
@@ -34,6 +38,8 @@ func run() error {
 		exitKeyFiles = append(exitKeyFiles, path)
 		return nil
 	})
+	keyedOnly := flag.Bool("keyed-only", false, "refuse clients that do not use the exit key")
+	reportEvery := flag.Duration("sessions-report", time.Hour, "how often to print the session counts; 0: never")
 	flag.Parse()
 	data, err := os.ReadFile(*configFile)
 	if err != nil {
@@ -53,7 +59,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	exitKeys, err := readExitKeys(exitKeyFiles)
+	exitKeys, err := exitcli.ReadKeys(exitKeyFiles)
 	if err != nil {
 		return err
 	}
@@ -62,30 +68,30 @@ func run() error {
 		return err
 	}
 	defer exit.Close()
+	if *keyedOnly {
+		if err := exit.RequireExitKey(); err != nil {
+			return err
+		}
+	}
 	server := &http.Server{Addr: *listen, Handler: exit, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() { <-ctx.Done(); exit.Close(); server.Close() }()
+	line := func() string { return sessionsLine(exit.Sessions()) }
+	go exitcli.Report(ctx, *reportEvery, os.Stderr, line)
 	err = server.ListenAndServe()
+	if *reportEvery > 0 {
+		fmt.Fprintln(os.Stderr, line())
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
-func readExitKeys(paths []string) ([]handshake.PrivateKey, error) {
-	var keys []handshake.PrivateKey
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, errors.New("cannot read exit key")
-		}
-		key, err := handshake.ParsePrivateKey(strings.TrimSpace(string(data)))
-		if err != nil {
-			return nil, errors.New("invalid exit key")
-		}
-		keys = append(keys, key)
-	}
-	return keys, nil
+
+// sessionsLine counts the sessions since the start, by protocol.
+func sessionsLine(s tunnel.HTTPExitSessions) string {
+	return fmt.Sprintf("sessions http=%d http-keyed=%d", s.Plain, s.Keyed)
 }
 
 func main() {

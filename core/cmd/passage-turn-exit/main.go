@@ -1,5 +1,6 @@
 // Command passage-turn-exit serves encrypted streams over UDP, for turn-v1
 // and turn-v2 clients on the same port and key.
+// "passage-turn-exit genkey <file>" makes its exit key.
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/exitcli"
 	"github.com/mrgluek/passage/core/internal/exitpolicy"
 	"github.com/mrgluek/passage/core/tunnel"
 )
@@ -43,8 +45,18 @@ type config struct {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "genkey" {
+		return exitcli.GenKey(os.Args[2:], os.Stdout)
+	}
 	configFile := flag.String("config", "", "private JSON configuration file")
 	listen := flag.String("listen", "0.0.0.0:34780", "UDP listen address")
+	var exitKeyFiles []string
+	flag.Func("exit-key", "file with the exit's private key; repeat once while replacing a key", func(path string) error {
+		exitKeyFiles = append(exitKeyFiles, path)
+		return nil
+	})
+	keyedOnly := flag.Bool("keyed-only", false, "refuse clients that do not use the exit key")
+	reportEvery := flag.Duration("sessions-report", time.Hour, "how often to print the session counts; 0: never")
 	flag.Parse()
 	data, err := os.ReadFile(*configFile)
 	if err != nil {
@@ -64,11 +76,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	exit, err := tunnel.NewTURNExit(key, nil, dial)
+	exitKeys, err := exitcli.ReadKeys(exitKeyFiles)
+	if err != nil {
+		return err
+	}
+	exit, err := tunnel.NewTURNExit(key, exitKeys, dial)
 	if err != nil {
 		return err
 	}
 	defer exit.Close()
+	if *keyedOnly {
+		if err := exit.RequireExitKey(); err != nil {
+			return err
+		}
+	}
 	for _, n := range []int{cfg.V2MaxSessions, cfg.V2MaxPathsSession, cfg.V2MaxPaths, cfg.V2MaxPathKB, cfg.V2SessionKB, cfg.V2EgressKB, cfg.V2ReportSec} {
 		if n < 0 || n > 1<<20 {
 			return errors.New("invalid turn-v2 limit")
@@ -100,7 +121,12 @@ func run() error {
 		go report(ctx, exit, time.Duration(cfg.V2ReportSec)*time.Second, os.Stderr)
 	}
 	go func() { <-ctx.Done(); exit.Close(); conn.Close() }()
+	line := func() string { return sessionsLine(exit.Sessions()) }
+	go exitcli.Report(ctx, *reportEvery, os.Stderr, line)
 	err = exit.Serve(conn)
+	if *reportEvery > 0 {
+		fmt.Fprintln(os.Stderr, line())
+	}
 	if errors.Is(err, net.ErrClosed) {
 		return nil
 	}
@@ -119,6 +145,11 @@ func report(ctx context.Context, exit *tunnel.TURNExit, every time.Duration, w i
 			fmt.Fprintln(w, statusLine(exit.V2Stats()))
 		}
 	}
+}
+
+// sessionsLine counts the sessions since the start, by protocol.
+func sessionsLine(s tunnel.TURNExitSessions) string {
+	return fmt.Sprintf("sessions turn-v1=%d turn-v2=%d turn-v2-keyed=%d", s.V1, s.V2, s.V2Keyed)
 }
 
 // statusLine formats the turn-v2 counts: live sessions and paths, sessions

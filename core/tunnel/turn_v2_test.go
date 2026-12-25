@@ -42,6 +42,7 @@ type v2Opts struct {
 	clientOf  links.ExitKey        // the exit_pub of the client's route
 	fake      func(net.PacketConn) // serves the socket instead of an exit
 	wait      time.Duration        // the exit's requestWait; zero keeps it
+	require   bool                 // the exit refuses clients without the exit key
 }
 
 type v2Env struct {
@@ -120,6 +121,11 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 		t.Fatal(err)
 	}
 	exit.SetV2Options(o.exit)
+	if o.require {
+		if err := exit.RequireExitKey(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if o.wait > 0 {
 		exit.requestWait = o.wait
 	}

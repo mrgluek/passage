@@ -751,3 +751,44 @@ func TestHTTPExitTokenTable(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPExitCountsAndRequireExitKey(t *testing.T) {
+	private, public := testExitKeys(t)
+	keys := []handshake.PrivateKey{private}
+	client, exit, _ := httpFixtureKeyed(t, keys, public, nil, nil)
+	sendLine(t, client)
+	exit.mu.Lock()
+	for _, expires := range exit.used {
+		// Until the request expires, a second past the allowed difference.
+		if left := time.Until(expires); left <= handshake.MaxSkew-time.Second || left > handshake.MaxSkew+time.Second {
+			t.Error("token kept for", left)
+		}
+	}
+	exit.mu.Unlock()
+	if got := exit.Sessions(); got != (HTTPExitSessions{Keyed: 1}) {
+		t.Fatalf("%+v", got)
+	}
+	old, exit, _ := httpFixtureKeyed(t, keys, nil, nil, nil)
+	sendLine(t, old)
+	if got := exit.Sessions(); got != (HTTPExitSessions{Plain: 1}) {
+		t.Fatalf("%+v", got)
+	}
+
+	old, exit, _ = httpFixtureKeyed(t, keys, nil, nil, nil)
+	if err := exit.RequireExitKey(); err != nil {
+		t.Fatal(err)
+	}
+	dialMustFail(t, old)
+	if got := exit.Sessions(); got != (HTTPExitSessions{}) {
+		t.Fatalf("%+v", got)
+	}
+	client, exit, _ = httpFixtureKeyed(t, keys, public, nil, nil)
+	if err := exit.RequireExitKey(); err != nil {
+		t.Fatal(err)
+	}
+	sendLine(t, client)
+	_, exit, _ = httpFixtureKeyed(t, nil, nil, nil, nil)
+	if exit.RequireExitKey() == nil {
+		t.Fatal("required a key it does not have")
+	}
+}

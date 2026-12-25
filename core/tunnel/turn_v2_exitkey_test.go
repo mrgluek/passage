@@ -331,3 +331,60 @@ func TestTURNExitDropsSilentKeyedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTURNExitCountsSessionsByProtocol(t *testing.T) {
+	private, public := testExitKeys(t)
+	env := v2Fixture(t, v2Opts{exitKeys: []handshake.PrivateKey{private}, clientOf: public})
+	sendLine(t, env.client)
+	sendLine(t, env.client) // another stream of the same session
+	old, err := NewTURNV2Client(env.params, nil, TURNV2Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	sendLine(t, old)
+	v1, err := NewTURNClient(links.TURNParams{Relay: env.params.Providers[0].Relays[0], Exit: env.params.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: env.params.Providers[0].DialIP}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v1.Close()
+	sendLine(t, v1)
+	if got := env.exit.Sessions(); got != (TURNExitSessions{V1: 1, V2: 1, V2Keyed: 1}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// With the old protocol switched off only clients that use the exit key get in.
+func TestTURNExitRequireExitKey(t *testing.T) {
+	private, public := testExitKeys(t)
+	env := v2Fixture(t, v2Opts{exitKeys: []handshake.PrivateKey{private}, clientOf: public, require: true})
+	sendLine(t, env.client)
+	old, err := NewTURNV2Client(env.params, nil, TURNV2Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	dialMustFail(t, old)
+	v1, err := NewTURNClient(links.TURNParams{Relay: env.params.Providers[0].Relays[0], Exit: env.params.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: env.params.Providers[0].DialIP}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v1.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if conn, err := v1.DialContext(ctx, "tcp", "mail.example.org:443"); err == nil {
+		conn.Close()
+		t.Fatal("turn-v1 connected")
+	}
+	if got := env.exit.Sessions(); got != (TURNExitSessions{V2Keyed: 1}) {
+		t.Fatalf("%+v", got)
+	}
+	plain, err := NewTURNExit(wssTestKey, nil, func(string, uint16) (net.Conn, byte) { return nil, 1 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	if plain.RequireExitKey() == nil {
+		t.Fatal("required a key it does not have")
+	}
+}
