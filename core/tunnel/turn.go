@@ -790,7 +790,7 @@ func (e *TURNExit) Close() error {
 }
 
 // turnMaxPacket bounds what the exit reads: a turn-v2 packet (at most 1179
-// bytes) carries the cloak's 24 (plus up to 48 of padding) on top.
+// bytes) carries the cloak's 24 or 30 (plus up to 48 of padding) on top.
 const turnMaxPacket = 1300
 
 // Serve reads turn-v1 and turn-v2 packets from conn until it fails.

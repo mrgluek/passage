@@ -125,6 +125,7 @@ type turnV2 struct {
 	cur     atomic.Pointer[turnV2Session] // the newest session
 	bytes   atomic.Int64                  // framed bytes sent and received
 	mkey    []byte                        // multipath packet key
+	sealed  bool                          // the route has an exit key: its packets are sealed
 	total   int                           // paths a session wants over all providers
 	janitor sync.Once
 	closed  atomic.Bool // the route is closed: nothing goes back to the pool
@@ -144,7 +145,7 @@ func NewTURNV2Client(p links.TURNV2Params, exitKey links.ExitKey, opt TURNV2Opti
 	if ok, err := links.ValidateRoute(r); err != nil || !ok {
 		return nil, errors.New("invalid TURN route")
 	}
-	if _, err := newCloak(p.Cloak, nil); err != nil {
+	if _, err := newCloak(p.Cloak, p.Key, false); err != nil {
 		return nil, err
 	}
 	p = p.Usable() // entries of kinds from a later version are left out
@@ -180,6 +181,7 @@ func NewTURNV2Client(p links.TURNV2Params, exitKey links.ExitKey, opt TURNV2Opti
 	}
 	c.params.Key = wssKey(p.Key, nil, "turn-v2")
 	c.turnV2 = v
+	v.sealed = c.exit != nil
 	for _, e := range v.entries {
 		e.creds.base = c.life
 	}
@@ -334,7 +336,7 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 			return nil, err
 		}
 		e.authFails.Store(0)
-		cloak, err := newCloak(v.p.Cloak, wssKey(v.p.Key, nil, "turn-v2 cloak"))
+		cloak, err := newCloak(v.p.Cloak, v.p.Key, v.sealed)
 		if err != nil {
 			w.close()
 			return nil, err

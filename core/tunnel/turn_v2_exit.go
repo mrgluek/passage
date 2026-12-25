@@ -47,17 +47,24 @@ var TURNExitV2PathBuckets = mpath.PathBuckets
 type turnExitV2 struct {
 	key, cloakKey []byte // mpath packet key, cloak key
 	recKey        []byte // record-layer key of turn-v2 sessions
+	sealed        sealedKeys
 	opt           TURNExitV2Options
 
 	srv    atomic.Pointer[mpath.Server]
 	mu     sync.Mutex // guards closed and cloaks
 	closed bool
-	cloaks map[string]*exitCloak // reply framing per source address, bounded
+	cloaks map[exitPeer]*exitCloak // reply framing per source address, bounded
+}
+
+// exitPeer is a source address and the form of the cloak it uses.
+type exitPeer struct {
+	addr   string
+	sealed bool
 }
 
 // exitCloak frames the replies to one source address.
 type exitCloak struct {
-	c    *srtpCloak
+	c    Cloak
 	seq  atomic.Uint32
 	used atomic.Int64 // unix seconds
 }
@@ -65,7 +72,7 @@ type exitCloak struct {
 const exitCloakCap = 4096
 
 func newTURNExitV2(key []byte) *turnExitV2 {
-	return &turnExitV2{recKey: wssKey(key, nil, "turn-v2"), key: wssKey(key, nil, "turn-v2 mpath"), cloakKey: wssKey(key, nil, "turn-v2 cloak"), cloaks: map[string]*exitCloak{}}
+	return &turnExitV2{recKey: wssKey(key, nil, "turn-v2"), key: wssKey(key, nil, "turn-v2 mpath"), cloakKey: wssKey(key, nil, "turn-v2 cloak"), sealed: newSealedKeys(key), cloaks: map[exitPeer]*exitCloak{}}
 }
 
 // SetV2Options sets the turn-v2 limits. Call it before Serve.
@@ -215,7 +222,11 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 		srv.Input(b, addr, func(p []byte) error { _, err := conn.WriteTo(p, addr); return err })
 		return
 	}
-	inner, ok := srtpUnwrap(x.cloakKey, b)
+	inner, ok := x.sealed.unwrap(b)
+	sealed := ok
+	if !ok {
+		inner, ok = srtpUnwrap(x.cloakKey, b)
+	}
 	if !ok || len(inner) == 0 || inner[0] != 3 && inner[0] != 4 {
 		return
 	}
@@ -225,7 +236,7 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 	var cl *exitCloak
 	var once sync.Once
 	srv.Input(inner, addr, func(p []byte) error {
-		once.Do(func() { cl = x.cloakFor(addr) })
+		once.Do(func() { cl = x.cloakFor(addr, sealed) })
 		_, err := conn.WriteTo(cl.c.Wrap(cl.seq.Add(1)-1, p), addr)
 		return err
 	})
@@ -233,8 +244,8 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 
 // cloakFor returns the reply framing of one source address. The table is
 // bounded: stale entries go first, then an arbitrary one.
-func (x *turnExitV2) cloakFor(addr net.Addr) *exitCloak {
-	key := addr.String()
+func (x *turnExitV2) cloakFor(addr net.Addr, sealed bool) *exitCloak {
+	key := exitPeer{addr.String(), sealed}
 	now := time.Now().Unix()
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -254,6 +265,9 @@ func (x *turnExitV2) cloakFor(addr net.Addr) *exitCloak {
 			}
 		}
 		cl = &exitCloak{c: newSRTPCloak(x.cloakKey)}
+		if sealed {
+			cl.c = newSealedCloak(x.sealed)
+		}
 		x.cloaks[key] = cl
 	}
 	cl.used.Store(now)

@@ -140,7 +140,7 @@ func testRelayExit(t *testing.T, serve func(*mpath.Conn)) func(net.PacketConn) {
 		}
 	}()
 	return func(socket net.PacketConn) {
-		cloak := newSRTPCloak(wssKey(wssTestKey, nil, "turn-v2 cloak"))
+		cloak := newSealedCloak(newSealedKeys(wssTestKey))
 		var seq atomic.Uint32
 		for {
 			b := make([]byte, turnMaxPacket)
