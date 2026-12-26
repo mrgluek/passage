@@ -182,19 +182,28 @@ object StatusText {
         return (0 until lines.length()).map { lines.getString(it) }
     }
 
-    /** Each route's stages (tunnel.RouteCheck), one line per route. */
-    private fun routeChecks(d: JSONObject): String? {
+    /**
+     * Each route's stages (tunnel.RouteCheck), one line per route. The kind of
+     * address is written where it changes.
+     */
+    internal fun routeChecks(d: JSONObject): String? {
         val list = d.optJSONArray("checks") ?: return null
         return (0 until list.length()).joinToString("") { i ->
             val r = list.getJSONObject(i)
             val stages = r.optJSONArray("stages") ?: JSONArray()
+            var last = ""
             val cells = (0 until stages.length()).map { j ->
                 val s = stages.getJSONObject(j)
+                val plan = s.optString("plan").takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
                 val result = if (s.optBoolean("ok")) "ok ${s.optLong("ms")}ms" else s.optString("error", "fail")
+                val silence = if (s.has("tls_bytes")) ", got ${s.optLong("tls_bytes")}B" else ""
                 val bytes = s.optLong("bytes").takeIf { it > 0 }?.let { " ${it}B" } ?: ""
                 val target = s.optString("target").takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
                 val received = s.optLong("received").takeIf { it > 0 }?.let { " [session ${it}B]" } ?: ""
-                "${s.optString("stage")} $result$bytes$target$received"
+                val kind = s.optString("addr")
+                val address = if (kind.isNotEmpty() && kind != last) " [$kind]" else ""
+                if (kind.isNotEmpty()) last = kind
+                "${s.optString("stage")}$plan $result$silence$bytes$target$received$address"
             }
             "${r.optString("route")}: ${cells.joinToString(", ")}\n"
         }

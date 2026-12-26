@@ -26,6 +26,7 @@ type siteLog struct {
 	lines, held int // failure lines written and held back this minute
 	socksErrors map[byte]int
 	stats       map[siteStatKey]*SiteRouteStats // since the app started
+	exits       []SiteExitRun                   // see noteSiteExit
 	since       time.Time
 }
 

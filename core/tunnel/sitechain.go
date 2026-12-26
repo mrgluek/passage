@@ -546,6 +546,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 				if w.route == RouteTunnel {
 					cur, _, _ := r.current()
 					exit = routeIDOf(cur)
+					t.noteSiteExit(entry, wayName(w, cur), t.timeNow())
 				}
 				// A smart-listed site that got the tunnel only after its
 				// name failed to resolve keeps what it knew (see dialSiteRoutes).

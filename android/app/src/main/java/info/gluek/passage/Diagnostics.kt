@@ -88,7 +88,8 @@ object Diagnostics {
                     .put("reason", exit.reason)
                     .put("reason_name", exitReason(exit.reason))
                     .put("status", exit.status)
-                    .put("description", redact(exit.description.orEmpty()).take(1024)))
+                    .put("description", redact(exit.description.orEmpty()).take(1024))
+                    .also { addExitMemory(it, exit.importance, exit.pss, exit.rss) })
                 if (exits.length() == 8) break
             }
             synchronized(this) {
@@ -99,6 +100,16 @@ object Diagnostics {
             error("process exit history unavailable", e)
         }
     }
+
+    /**
+     * What the process was and held when it died: [importance] is Android's
+     * RunningAppProcessInfo value (125 a foreground service, 400 cached),
+     * [pss] and [rss] the system's last sample in KB, 0 when it has none.
+     */
+    internal fun addExitMemory(out: JSONObject, importance: Int, pss: Long, rss: Long): JSONObject = out
+        .put("importance", importance)
+        .put("pss_kb", pss)
+        .put("rss_kb", rss)
 
     @Synchronized
     fun snapshot(): JSONObject = try {

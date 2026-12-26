@@ -2919,6 +2919,8 @@ type Status struct {
 	// SiteGroups counts attempts and replies per route for each group of the
 	// site list, by group number.
 	SiteGroups []SiteRouteStats `json:"site_groups,omitempty"`
+	// SiteExits says which tunnel route served which listed site and when.
+	SiteExits []SiteExitRun `json:"site_exits,omitempty"`
 	// OwnSites is the last result of each of the user's sites, by number.
 	OwnSites []OwnSiteStatus `json:"own_sites,omitempty"`
 }
@@ -3107,6 +3109,7 @@ func (t *Tunnel) statusLocked(n int) Status {
 	s.Started = t.started.UTC()
 	s.Browser = t.browserStatus()
 	s.SiteGroups = t.siteStats()
+	s.SiteExits = t.siteExits()
 	s.OwnSites = t.ownSiteStatus()
 	s.Health = t.healthLocked(health(s, t.timeNow()), t.timeNow())
 	return s
