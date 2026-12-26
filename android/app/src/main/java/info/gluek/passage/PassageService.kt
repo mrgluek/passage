@@ -327,6 +327,7 @@ class PassageService : Service() {
             BrowserPort.configure(cfg, s.browserEnabled, if (s.browserEnabled) s.browserPort else 0)
             cfg.put("mode", s.mode)
             if (s.smartOff) cfg.put("smart_off", true) else cfg.remove("smart_off")
+            s.ownSites.let { if (it.isEmpty()) cfg.remove("own_sites") else cfg.put("own_sites", JSONArray(it)) }
             if (s.myRoute.isNotEmpty()) cfg.put("my", s.myRoute) else cfg.remove("my")
             cfg.put("system_resolvers", JSONArray(net.dns))
             cfg.put("operator", net.operator)

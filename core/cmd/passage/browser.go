@@ -25,6 +25,8 @@ type browserView struct {
 	Confirmed bool   `json:"confirmed"`
 	Notice    string `json:"notice,omitempty"` // why the switch was refused
 	WSL       bool   `json:"wsl,omitempty"`    // show the WSL restart note under the switch
+	// OwnOnly: every listed site is the user's, so the text names no link.
+	OwnOnly bool `json:"own_only,omitempty"`
 }
 
 // homeTabs lists the home screen's setup tabs, four at most. With sites the
@@ -55,7 +57,7 @@ func (a *App) confirmBrowser(on bool) {
 }
 
 func (a *App) siteCountLocked() int {
-	return a.linkCfg.SiteCount()
+	return a.sitesConfigLocked().SiteCount()
 }
 
 // browserWantedLocked: the listener runs when there are sites to serve or
@@ -91,8 +93,9 @@ func (a *App) ensureBrowserPortLocked() {
 
 func (a *App) browserViewLocked() browserView {
 	v := browserView{Sites: a.siteCountLocked(), System: systemSwitch(a.sysProxy)}
+	v.OwnOnly = v.Sites > 0 && a.linkCfg.SiteCount() == 0
 	if v.Sites > 0 {
-		v.SiteList = a.linkCfg.NumberedSites()
+		v.SiteList = a.sitesConfigLocked().NumberedSites()
 	}
 	v.Show = v.Sites > 0 || a.settings.SystemPAC || a.settings.SysBackup.Active
 	if v.Show {

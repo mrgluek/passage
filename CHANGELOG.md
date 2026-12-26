@@ -2,6 +2,7 @@
 
 ## 0.9.27
 
+- Settings, under Smart direct: add your own sites (up to 256) to open directly, with tuning, never through the proxy routes. In `passage-cli`: `-own-sites`.
 - A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. On GNOME and KDE it can add itself as the system proxy.
 - macOS: copied reports and other text in Russian no longer paste as unreadable characters.
 - A connection that has received less than 4 KB is no longer closed when it goes quiet after an earlier reply, so an idle app does not reconnect about every 30 seconds.

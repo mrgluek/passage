@@ -72,7 +72,7 @@ func (c Config) SiteCount() int {
 	for _, g := range c.SiteGroups() {
 		n += len(g.Hosts)
 	}
-	return n
+	return n + len(c.activeOwnSites())
 }
 
 // NumberedSite is a listed host with its number in reports ("site #N").
@@ -87,8 +87,8 @@ type NumberedSiteGroup struct {
 	Sites []NumberedSite `json:"sites"`
 }
 
-// NumberedSites lists the hosts by kind (smart, tunnel, tunnel-only), each
-// with the number reports use, in that order. For the local window only.
+// NumberedSites lists the hosts by kind (smart, tunnel, tunnel-only), then
+// the own sites, each with the number reports use. For the local window only.
 func (c Config) NumberedSites() []NumberedSiteGroup {
 	s := newSiteSet(c.siteGroupsInOrder())
 	var out []NumberedSiteGroup
@@ -103,6 +103,15 @@ func (c Config) NumberedSites() []NumberedSiteGroup {
 			sort.Slice(g.Sites, func(i, j int) bool { return g.Sites[i].Num < g.Sites[j].Num })
 			out = append(out, g)
 		}
+	}
+	own := NumberedSiteGroup{Via: SiteViaOwn}
+	for _, r := range c.OwnSiteRows() {
+		if !r.Listed {
+			own.Sites = append(own.Sites, NumberedSite{Num: r.Num, Host: r.Name})
+		}
+	}
+	if len(own.Sites) > 0 {
+		out = append(out, own)
 	}
 	return out
 }
@@ -149,8 +158,12 @@ func (e *siteEntry) via() string {
 	return links.SiteViaSmart
 }
 
-// label names the entry in reports and logs: "site #3 (smart)".
+// label names the entry in reports and logs: "site #3 (smart)", or
+// "own site #3 (smart)" for one of the user's.
 func (e *siteEntry) label() string {
+	if e.own {
+		return "own site #" + strconv.Itoa(e.num) + " (" + e.via() + ")"
+	}
 	return "site #" + strconv.Itoa(e.num) + " (" + e.via() + ")"
 }
 
@@ -162,7 +175,9 @@ type siteEntry struct {
 	group  int    // the subscription group the host is first listed in
 	tunnel bool
 	only   bool // tunnel-only: the tunnel is the only way, never direct or smart
+	own    bool // one of the user's own sites: never the tunnel
 	mu     sync.Mutex
+	last   string // the last result of an own site, for the user's screen
 	bad    [numRoutes]time.Time
 	// badStrategy: smart strategies that got no reply for this site lately.
 	badStrategy map[string]time.Time
@@ -222,7 +237,7 @@ func (e *siteEntry) forHost(host string, now time.Time) *siteEntry {
 			delete(e.hosts, oldest)
 		}
 	}
-	k := &siteEntry{name: e.name, num: e.num, group: e.group, tunnel: e.tunnel, only: e.only, used: now, parent: e}
+	k := &siteEntry{name: e.name, num: e.num, group: e.group, tunnel: e.tunnel, only: e.only, own: e.own, used: now, parent: e}
 	if now.Before(e.kin.until) {
 		k.win = e.kin // a new host of a listed domain tries what worked for its kin first
 	}
@@ -413,7 +428,7 @@ func (s *siteSet) resetMemory() {
 	for _, e := range s.entries {
 		e.mu.Lock()
 		e.win, e.kin, e.bad, e.badStrategy, e.tunnelOnly, e.lastStall = siteWin{}, siteWin{}, [numRoutes]time.Time{}, nil, time.Time{}, time.Time{}
-		e.hosts, e.rated = nil, nil
+		e.hosts, e.rated, e.last = nil, nil, ""
 		e.mu.Unlock()
 	}
 }

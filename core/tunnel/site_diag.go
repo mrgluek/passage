@@ -92,7 +92,7 @@ type siteStatKey struct {
 // of one group of the site list on one route. Groups are numbers only.
 type SiteRouteStats struct {
 	Group    int    `json:"group"` // 1-based place of the group in the stored list
-	Via      string `json:"via"`   // smart, tunnel or tunnel-only
+	Via      string `json:"via"`   // smart, tunnel, tunnel-only or own (group 0)
 	Route    string `json:"route"` // direct, smart, tunnel or tunnel:<route id>
 	Attempts int64  `json:"attempts,omitempty"`
 	Wins     int64  `json:"wins,omitempty"` // the site replied
@@ -103,6 +103,9 @@ func (t *Tunnel) countSite(entry *siteEntry, route string, attempts, wins int64)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := siteStatKey{entry.group + 1, entry.via(), route}
+	if entry.own {
+		key = siteStatKey{0, SiteViaOwn, route}
+	}
 	s := l.stats[key]
 	if s == nil {
 		if len(l.stats) >= siteStatsMax {

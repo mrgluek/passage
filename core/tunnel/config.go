@@ -104,6 +104,9 @@ type Config struct {
 	My string `json:"my,omitempty"`
 	// Sites are extra site groups for browsers (subscriptions bring their own).
 	Sites []links.SiteGroup `json:"sites,omitempty"`
+	// OwnSites are the user's own sites: direct or smart only (see own.go).
+	// They come from the app's settings, never from a link.
+	OwnSites []string `json:"own_sites,omitempty"`
 	// SmartOff is the user's switch for smart strategies: no strategy is dialed,
 	// found or remembered, and listed sites use the route pool and direct as
 	// if there were no strategies.
@@ -309,6 +312,8 @@ func (c Config) Normalize() (Config, error) {
 	if links.ValidateDoH(c.DoH) != nil {
 		c.DoH = nil
 	}
+
+	c.OwnSites = CleanOwnSites(c.OwnSites)
 
 	cs, err := hostPorts(c.Canaries, "canaries")
 	if err != nil {

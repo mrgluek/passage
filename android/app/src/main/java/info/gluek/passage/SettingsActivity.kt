@@ -368,6 +368,7 @@ class SettingsActivity : ThemedActivity() {
         smartCard.addView(Ui.hint(this, getString(R.string.smart_help)))
         smartCard.addView(spaced(Ui.outlinedButton(this, getString(R.string.reset_strategies)) { confirmResetStrategies() }))
         smartCard.addView(Ui.hint(this, getString(R.string.reset_strategies_help)))
+        smartCard.addView(OwnSitesUi.controls(this, settings))
 
         col.addView(Ui.card(this).apply {
             addView(Ui.heading(this@SettingsActivity, getString(R.string.whatsapp)))

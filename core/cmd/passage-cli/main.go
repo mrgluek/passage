@@ -16,6 +16,8 @@
 // a file or to stdout (-).
 // -log-file writes the log to a file (auto: passage.log in the state
 // directory), rotated by size; -quiet and -verbose set the terminal's detail.
+// -own-sites example.org,example.net adds your own sites, opened directly or
+// with tuning, never through a route.
 // -smart=false turns tuned direct connections off; -reset-strategies forgets what was
 // learned about strategies on this network and exits (stop the proxy first,
 // use the same -operator and -system-dns).
@@ -93,6 +95,7 @@ func main() {
 	extended := flag.Bool("extended", false, "extended diagnostics (implies -test), when a subscription gives test sources: also download files of growing size, directly from every source and through each route from the first; about 8 MB for each, at most 100 MB per run; the cost and progress go to stderr, Ctrl-C stops it")
 	ladderURL := flag.String("ladder-url", "", "with -extended: an https address of test files, used as the only source instead of the subscription's")
 	smart := flag.Bool("smart", true, "tuned direct connections for listed sites (default on); -smart=false turns them off: sites the list marks smart use plain direct, sites it allows on the proxy use direct and the route pool, and apps get no tuned route")
+	ownSites := flag.String("own-sites", "", "comma-separated sites of your own (at most 256), with their subdomains: opened directly, with tuning unless -smart=false, never through a route; a site the subscription lists follows the subscription")
 	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()
@@ -209,6 +212,10 @@ func main() {
 	cfg.Operator = *operator
 	cfg.My = *my
 	cfg.SmartOff = !*smart
+	if cfg.OwnSites, err = parseOwnSites(*ownSites); err != nil {
+		fmt.Fprintln(os.Stderr, "passage-cli: -own-sites:", err)
+		os.Exit(2)
+	}
 	if *mode == "my" && *my == "" {
 		fmt.Fprintln(os.Stderr, "passage-cli: -mode my needs -my")
 		os.Exit(2)
@@ -468,6 +475,27 @@ func main() {
 			toLog()
 		}
 	}
+}
+
+// parseOwnSites reads -own-sites. A repeated or already covered site is
+// dropped; an error names the entry by its place.
+func parseOwnSites(value string) ([]string, error) {
+	var list []string
+	for i, entry := range strings.Split(value, ",") {
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		next, _, err := tunnel.AddOwnSite(list, entry)
+		var refused *tunnel.OwnSiteError
+		switch {
+		case err == nil:
+			list = next
+		case errors.As(err, &refused) && (refused.Code == tunnel.OwnSiteDuplicate || refused.Code == tunnel.OwnSiteCovered):
+		default:
+			return nil, fmt.Errorf("entry %d: %w", i+1, err)
+		}
+	}
+	return list, nil
 }
 
 // restartConfig is the config for the tunnel started after a subscription

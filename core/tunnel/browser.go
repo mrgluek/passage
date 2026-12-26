@@ -60,7 +60,9 @@ func buildPAC(hosts, only []string, port int) []byte {
 // A failure is logged and leaves the router running without it.
 func (t *Tunnel) startBrowser() {
 	t.sites = newSiteSet(t.cfg.SiteGroups())
-	t.sites.numberSites(t.cfg.siteGroupsInOrder())
+	ordered := t.cfg.siteGroupsInOrder()
+	t.sites.numberSites(ordered)
+	t.sites.addOwn(t.cfg.OwnSites, len(ordered))
 	summary := len(t.sites.entries) > 0
 	if summary {
 		// The main port applies the list too: the summary runs without the listener.
@@ -377,9 +379,9 @@ func (t *Tunnel) dialSiteRoutes(base context.Context, entry *siteEntry, addr str
 		}
 		// A name no local route could resolve: one try through the tunnel
 		// with the host name, so the exit resolves it. Not remembered, and a
-		// failure here changes nothing.
+		// failure here changes nothing. An own site's name never goes there.
 		var dnsErr *net.DNSError
-		if (errors.As(last, &dnsErr) || errors.Is(last, errSiteDoT)) && mode != ModeOff &&
+		if !entry.own && (errors.As(last, &dnsErr) || errors.Is(last, errSiteDoT)) && mode != ModeOff &&
 			ways[RouteTunnel].dial != nil && !slices.Contains(tried, RouteTunnel) {
 			tried = append(tried, RouteTunnel)
 			ctx, cancel := context.WithTimeout(base, ways[RouteTunnel].timeout)

@@ -154,7 +154,11 @@ func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 		}
 		target := r.Target
 		if r.Site > 0 {
-			target = t.F("test_site", r.Site, r.Via)
+			key := "test_site"
+			if r.Own {
+				key = "test_own_site"
+			}
+			target = t.F(key, r.Site, r.Via)
 			if names && r.Host != "" {
 				target = r.Host + " (" + r.Via + ")"
 			}
@@ -196,6 +200,9 @@ func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 	}
 	if d.SitesNotTested > 0 {
 		b.WriteString(t.F("test_sites_not_tested", d.SitesNotTested) + "\n")
+	}
+	if d.OwnNotTested > 0 {
+		b.WriteString(t.F("test_own_not_tested", d.OwnNotTested) + "\n")
 	}
 	if lines := statustext.LadderLines(t, d); lines != nil {
 		b.WriteString("\n" + strings.Join(lines, "\n") + "\n")

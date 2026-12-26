@@ -295,6 +295,7 @@ func (a *App) routerConfigLocked() (tunnel.Config, networkState) {
 	cfg.Mode = a.mode()
 	cfg.My = s.My
 	cfg.SmartOff = s.SmartOff
+	cfg.OwnSites = s.OwnSites
 	a.browserConfigLocked(&cfg)
 	state, _ := readNetwork()
 	cfg.SystemResolvers = state.dns
@@ -619,6 +620,10 @@ type view struct {
 	Lang    string `json:"lang"`
 	// Error is why the proxy could not start, if it could not.
 	Error string `json:"error"`
+	// OwnSites are the user's own sites, for this window only; OwnSitesCount
+	// says how much of the list is used.
+	OwnSites      []ownSiteView `json:"own_sites"`
+	OwnSitesCount string        `json:"own_sites_count"`
 	// Health is the router's plain verdict, empty while the proxy is stopped.
 	Health tunnel.Health `json:"health"`
 
@@ -685,8 +690,11 @@ func (a *App) viewLocked() (view, bool) {
 	v.Caption = captionTitle(a.t, a.trayTitleKey())
 	v.StartHint = startHint(a.t, v.Running, len(v.Routes))
 	var full string
+	var ownStatus []tunnel.OwnSiteStatus
+	running := a.tun != nil
 	if a.tun != nil {
 		st := a.tun.Status(500)
+		ownStatus = st.OwnSites
 		a.log.copyStalls(st.Events)
 		if len(st.Events) > 30 {
 			st.Events = st.Events[len(st.Events)-30:]
@@ -725,6 +733,8 @@ func (a *App) viewLocked() (view, bool) {
 	if events := a.log.text(32); events != "" {
 		full += "\n" + a.t.F("app_events") + "\n" + events
 	}
+	v.OwnSites = a.ownSiteViewsLocked(running, ownStatus)
+	v.OwnSitesCount = a.t.F("own_sites_count", len(v.OwnSites), tunnel.MaxOwnSites)
 	v.Subscriptions = a.subscriptionRowsLocked()
 	if plan := a.ladderPlanLocked(); len(plan.Sources) > 0 {
 		v.Extended = true
@@ -1284,6 +1294,10 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 			"auto_update": autoUpdate, "smart": !smartOff, "about": a.aboutRows()}, nil
 	case "setSmart":
 		a.setSmart(flag())
+	case "addOwnSite":
+		return a.addOwnSite(str())
+	case "removeOwnSite":
+		a.removeOwnSite(str())
 	case "resetStrategies":
 		return nil, a.resetStrategies()
 	case "saveMy":

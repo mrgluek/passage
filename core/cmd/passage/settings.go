@@ -41,7 +41,8 @@ type Settings struct {
 	WhatsAppChatPort  int
 	WhatsAppMediaPort int
 	Auth              bool
-	SmartOff          bool // smart strategies off
+	SmartOff          bool     // smart strategies off
+	OwnSites          []string // the user's own sites (tunnel.Config.OwnSites)
 	Mode              string
 	My                string
 	Running           bool
@@ -163,6 +164,7 @@ func loadSettings(path string) (Settings, bool, error) {
 		return &s.SysBackup.Services[win]
 	}
 	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20) // own_sites is one long line
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || line[0] == ';' || line[0] == '#' || line[0] == '[' {
@@ -203,6 +205,8 @@ func loadSettings(path string) (Settings, bool, error) {
 			s.Auth = v != "false" && v != "0"
 		case "smart_off":
 			s.SmartOff = v == "true" || v == "1"
+		case "own_sites":
+			s.OwnSites = tunnel.CleanOwnSites(strings.Split(v, ","))
 		case "mode":
 			s.Mode = v
 		case "my_route":
@@ -344,6 +348,9 @@ system_pac=%t
 browser_confirmed=%t
 smart_off=%t
 `, s.Port, s.User, s.Auth, s.WhatsApp, s.WhatsAppChatPort, s.WhatsAppMediaPort, s.Mode, s.My, s.Running, s.AutoUpdate, s.NextUpdate.Format(time.RFC3339), s.DismissedUpdate, s.AutostartDismissed, s.RoutesNotice, s.AppSeen, s.Lang, s.BrowserPort, s.SystemPAC, s.BrowserConfirmed, s.SmartOff)
+	if len(s.OwnSites) > 0 {
+		text += "own_sites=" + strings.Join(s.OwnSites, ",") + "\n"
+	}
 	if s.StoreLost {
 		text += "store_lost=true\n"
 	}

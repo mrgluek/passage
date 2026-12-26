@@ -30,6 +30,8 @@ type Diagnosis struct {
 	RelayPaths []string `json:"relay_paths,omitempty"`
 	// SitesNotTested counts listed sites beyond diagSiteRows.
 	SitesNotTested int `json:"sites_not_tested,omitempty"`
+	// OwnNotTested counts the user's own sites beyond diagOwnRows.
+	OwnNotTested int `json:"own_sites_not_tested,omitempty"`
 	// Stopped: DiagnoseExtended was cancelled, the results are incomplete.
 	Stopped bool `json:"stopped,omitempty"`
 }
@@ -47,10 +49,16 @@ type DiagRow struct {
 	Site int    `json:"site,omitempty"`
 	Via  string `json:"via,omitempty"`
 	Host string `json:"-"`
+	// Own: one of the user's sites, numbered on its own ("own site #N").
+	Own bool `json:"own,omitempty"`
 }
 
-// diagSiteRows caps the listed sites a network test checks.
-const diagSiteRows = 16
+// diagSiteRows caps the listed sites a network test checks, and diagOwnRows
+// the user's own sites, which come after them.
+const (
+	diagSiteRows = 16
+	diagOwnRows  = 16
+)
 
 // DiagResult is one check: OK with the time it took, or the error.
 type DiagResult struct {
@@ -101,6 +109,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 		targets = append(targets, target{addr: dc, kind: "telegram"})
 	}
 	sites := diagSiteOrder(t.diagSitesLocked())
+	own, ownNotTested := t.diagOwnSitesLocked()
 	strategies := t.strategies
 	var tunnels []tunnelWay
 	pool, _ := t.client.(*routePool)
@@ -118,13 +127,13 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	routes := t.routes()
 	t.mu.Unlock()
 
-	picked, siteAddrs, notTested := t.diagPickSites(sites)
+	picked, siteAddrs, notTested := t.diagPickSites(sites, own)
 	sites = picked
 	for _, e := range sites {
 		targets = append(targets, target{addr: e.label(), kind: "site", site: e})
 	}
 
-	d := Diagnosis{Time: time.Now().UTC(), Ways: []string{"direct"}, Routes: routes, SitesNotTested: notTested}
+	d := Diagnosis{Time: time.Now().UTC(), Ways: []string{"direct"}, Routes: routes, SitesNotTested: notTested, OwnNotTested: ownNotTested}
 	for _, s := range strategies {
 		d.Ways = append(d.Ways, s.name)
 	}
@@ -142,7 +151,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	for i, tg := range targets {
 		d.Rows[i] = DiagRow{Target: tg.addr, Kind: tg.kind, Results: make([]DiagResult, len(d.Ways))}
 		if tg.site != nil {
-			d.Rows[i].Site, d.Rows[i].Via = tg.site.num, tg.site.via()
+			d.Rows[i].Site, d.Rows[i].Via, d.Rows[i].Own = tg.site.num, tg.site.via(), tg.site.own
 		}
 		check := func(col int, timeout time.Duration, f func(context.Context) error) {
 			wg.Add(1)
@@ -280,17 +289,38 @@ func shortError(err error) string {
 	return s
 }
 
-// diagSitesLocked lists every listed site in number order.
+// diagSitesLocked lists every site of the subscriptions' lists in number order.
 func (t *Tunnel) diagSitesLocked() []*siteEntry {
 	if t.sites == nil || t.browserLn == nil {
 		return nil // no browser port (Android in this release): no site rows
 	}
 	out := make([]*siteEntry, 0, len(t.sites.entries))
 	for _, e := range t.sites.entries {
-		out = append(out, e)
+		if !e.own {
+			out = append(out, e)
+		}
 	}
 	slices.SortFunc(out, func(a, b *siteEntry) int { return a.num - b.num })
 	return out
+}
+
+// diagOwnSitesLocked is the own sites a network test checks: the first
+// diagOwnRows in the user's order that no subscription covers. notTested
+// counts the rest of those.
+func (t *Tunnel) diagOwnSitesLocked() (own []*siteEntry, notTested int) {
+	if t.sites == nil || t.browserLn == nil {
+		return nil, 0
+	}
+	for _, e := range t.sites.entries {
+		if e.own {
+			own = append(own, e)
+		}
+	}
+	slices.SortFunc(own, func(a, b *siteEntry) int { return a.num - b.num })
+	if len(own) > diagOwnRows {
+		own, notTested = own[:diagOwnRows], len(own)-diagOwnRows
+	}
+	return own, notTested
 }
 
 // diagSite checks a listed site on the ways its kind allows: the name is
@@ -455,9 +485,11 @@ func diagSiteOrder(all []*siteEntry) []*siteEntry {
 // diagPickSites resolves the sites in order and picks up to diagSiteRows
 // that have an address. A site with no address at all gets its row but
 // does not use up the cap; at most diagSiteRows of those are looked at
-// beyond it. notTested counts the sites left out.
-func (t *Tunnel) diagPickSites(order []*siteEntry) (picked []*siteEntry, addrs map[*siteEntry]siteAddr, notTested int) {
-	cand := order[:min(len(order), 2*diagSiteRows)]
+// beyond it. notTested counts the sites left out. own is resolved along
+// with them and picked whole, after them.
+func (t *Tunnel) diagPickSites(order, own []*siteEntry) (picked []*siteEntry, addrs map[*siteEntry]siteAddr, notTested int) {
+	listed := min(len(order), 2*diagSiteRows)
+	cand := append(slices.Clone(order[:listed]), own...)
 	res := make([]siteAddr, len(cand))
 	var wg sync.WaitGroup
 	for i, e := range cand {
@@ -471,7 +503,7 @@ func (t *Tunnel) diagPickSites(order []*siteEntry) (picked []*siteEntry, addrs m
 	wg.Wait()
 	addrs = map[*siteEntry]siteAddr{}
 	counted, used := 0, 0
-	for i, e := range cand {
+	for i, e := range cand[:listed] {
 		if counted == diagSiteRows {
 			break
 		}
@@ -481,6 +513,10 @@ func (t *Tunnel) diagPickSites(order []*siteEntry) (picked []*siteEntry, addrs m
 		if !res[i].noAddress() {
 			counted++
 		}
+	}
+	for i, e := range own {
+		picked = append(picked, e)
+		addrs[e] = res[listed+i]
 	}
 	return picked, addrs, len(order) - used
 }

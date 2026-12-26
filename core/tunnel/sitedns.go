@@ -53,6 +53,8 @@ type siteDNS struct {
 	// ownDot and ownDoH are the publisher's servers. When set they are asked
 	// first, alone, for ownShare; the public ones only if they gave nothing.
 	ownDot, ownDoH lookupFunc
+	// publicOnly are the user's own sites: those servers are skipped for them.
+	publicOnly []string
 
 	// onFallback is told when a name went to the system resolver: what the
 	// encrypted servers did, and what the system resolver then answered.
@@ -106,7 +108,8 @@ func newSiteDNS(cfg Config, now func() time.Time) *siteDNS {
 		return func(ctx context.Context, host string) ([]string, error) { return dohLookup(ctx, host, list) }
 	}
 	return &siteDNS{
-		dot: dot(s.pubDoT), doh: doh(s.pubDoH), ownDot: dot(s.ownDoT), ownDoH: doh(s.ownDoH),
+		publicOnly: cfg.activeOwnSites(),
+		dot:        dot(s.pubDoT), doh: doh(s.pubDoH), ownDot: dot(s.ownDoT), ownDoH: doh(s.ownDoH),
 		system: net.DefaultResolver.LookupHost,
 		now:    now,
 	}
@@ -205,7 +208,8 @@ func (d *siteDNS) run(host string, call *siteLookup) {
 // authenticated "no such name" ends the search.
 func (d *siteDNS) encrypted(ctx context.Context, host string) ([]string, error) {
 	var traces []dnsAttempt
-	if d.ownDot != nil || d.ownDoH != nil {
+	// The subscription's own servers are not asked about the user's sites.
+	if (d.ownDot != nil || d.ownDoH != nil) && coveredBy(d.publicOnly, host) == "" {
 		octx, cancel := context.WithTimeout(ctx, siteOwnShare)
 		addrs, err := raceLookups(octx, host, d.ownDot, d.ownDoH)
 		cancel()
