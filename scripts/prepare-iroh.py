@@ -147,6 +147,35 @@ fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
         if text.count(old) != 1: raise SystemExit("iroh send address code not found: " + old.strip())
         text = text.replace(old, old.replace("(Some(addr), self.relay_url())", "match self.relay_url() {\n                    Some(relay) => (None, Some(relay)),\n                    None => (Some(addr), None),\n                }"))
     node_state.write_text(text, encoding="utf-8")
+    # iroh never removes the RTT entry of a closed connection, so memory grows with every connection: wake all entries every 30 s and end those of closed connections.
+    rtt_actor = vendor / "iroh-0.35.0/src/endpoint/rtt_actor.rs"
+    text = rtt_actor.read_text(encoding="utf-8")
+    for old, new in (
+        ("use crate::{magicsock::ConnectionType, metrics::MagicsockMetrics, watchable::WatcherStream};\n",
+         "use crate::{\n    magicsock::ConnectionType,\n    metrics::MagicsockMetrics,\n    watchable::{Watchable, WatcherStream},\n};\n\n"
+         "/// How often the entries of closed connections are removed.\nconst SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);\n"),
+        ("            connection_events: Default::default(),\n",
+         "            connection_events: Default::default(),\n            sweep: Watchable::new(0),\n"),
+        ("    connection_events: MergeUnbounded<MappedStream>,\n",
+         "    connection_events: MergeUnbounded<MappedStream>,\n    /// Bumped to wake every entry, so those of closed connections can end.\n    sweep: Watchable<u64>,\n"),
+        ("    stream: WatcherStream<ConnectionType>,\n",
+         "    stream: WatcherStream<ConnectionType>,\n    sweep: WatcherStream<u64>,\n"),
+        ("        match Pin::new(&mut self.stream).poll_next(cx) {\n",
+         "        // Poll until pending so the sweep waker stays registered.\n        let mut swept = false;\n"
+         "        while let Poll::Ready(Some(_)) = Pin::new(&mut self.sweep).poll_next(cx) {\n            swept = true;\n        }\n"
+         "        if swept && !self.connection.is_alive() {\n            debug!(\"dropping the entry of a closed connection\");\n            return Poll::Ready(None);\n        }\n"
+         "        match Pin::new(&mut self.stream).poll_next(cx) {\n"),
+        ("        loop {\n            tokio::select! {\n",
+         "        let mut sweep_tick = n0_future::time::interval(SWEEP_INTERVAL);\n        let mut sweeps = 0u64;\n        loop {\n            tokio::select! {\n"),
+        ("                event = self.connection_events.next(), if !self.connection_events.is_empty() => {\n",
+         "                _ = sweep_tick.tick() => {\n                    sweeps += 1;\n                    self.sweep.set(sweeps).ok();\n                }\n"
+         "                event = self.connection_events.next(), if !self.connection_events.is_empty() => {\n"),
+        ("            stream: conn_type_changes,\n",
+         "            stream: conn_type_changes,\n            sweep: self.sweep.watch().stream_updates_only(),\n"),
+    ):
+        if text.count(old) != 1: raise SystemExit("iroh rtt actor code not found: " + old.strip())
+        text = text.replace(old, new)
+    rtt_actor.write_text(text, encoding="utf-8")
     with manifest.open("a") as manifest_file:
         manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")

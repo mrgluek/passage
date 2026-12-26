@@ -14,6 +14,7 @@
 - Extended diagnostics: a run now takes at most 100 MB instead of 48 MB. With many routes every path is tried up to 1 MB first, then 2 MB and 4 MB follow while the limit lasts, so later routes are measured with larger files too. A run can take longer on a slow network, and is no longer cut off after 20 minutes.
 - A quiet connection that stayed on a slower route after the direct way recovered, keeping an Android phone awake, is now reconnected.
 - Reports: the event history now also records route changes, what keeps the phone awake and which helper was restarted.
+- The `passage-iroh` helper no longer keeps memory for connections that have closed.
 
 ## 0.9.26
 
