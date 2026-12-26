@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,11 +249,10 @@ func TestOwnSiteIsNamedByNumberOnly(t *testing.T) {
 	want := func(num int, last string) {
 		t.Helper()
 		waitFor(t, func() bool {
-			s := tt.Status(0).OwnSites
-			return len(s) == 3 && s[num-1].Num == num && s[num-1].Last == last
+			return slices.Contains(tt.Status(0).OwnSites, OwnSiteStatus{Num: num, Last: last})
 		})
 	}
-	if s := tt.Status(0).OwnSites; len(s) != 3 || s[0].Last != "" || !s[2].Listed {
+	if s := tt.Status(0).OwnSites; len(s) != 0 {
 		t.Fatal(s)
 	}
 	c, rep := browserSocks(t, tt, "www."+secret, nil)
@@ -296,22 +297,83 @@ func TestOwnSiteIsNamedByNumberOnly(t *testing.T) {
 		}
 	}
 	tt.sites.resetMemory()
-	if s := tt.Status(0).OwnSites; s[0].Last != "" {
+	if s := tt.Status(0).OwnSites; len(s) != 0 {
 		t.Fatal("kept across a network change: ", s)
 	}
 }
 
+// The network test checks the listed sites as before and, after them, only
+// the first diagOwnRows own sites the list does not cover.
 func TestOwnSiteDiagnosisRows(t *testing.T) {
-	var d atomic.Int32
-	tt := ownTunnel(t, []string{"example.edu"}, echoDialer("d:", &d), echoDialer("t:", &d))
-	rows := tt.diagSitesLocked()
-	last := rows[len(rows)-1]
-	if len(rows) != 4 || !last.own || last.label() != "own site #1 (smart)" {
-		t.Fatal(len(rows), last.label())
+	own := []string{"example.net"} // covered by the subscription: not one of them
+	for i := range MaxOwnSites - 1 {
+		own = append(own, fmt.Sprintf("own%03d.example.edu", i))
 	}
-	order := diagSiteOrder(rows)
-	if len(order) != 4 || order[0].own {
-		t.Fatal(order[0].label())
+	down := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("filtered") }
+	tt := ownTunnel(t, own, down, down)
+	tt.cfg.Canaries, tt.cfg.References = nil, nil
+	saved := diagTelegramDCs
+	diagTelegramDCs = nil
+	defer func() { diagTelegramDCs = saved }()
+	var mu sync.Mutex
+	probed := map[string]bool{}
+	tt.siteDataProbe = func(_ context.Context, _ dialFunc, _, sni string) (int, error) {
+		mu.Lock()
+		probed[sni] = true
+		mu.Unlock()
+		return 1, nil
+	}
+	tt.siteOtherProbe = func(context.Context, dialFunc, string, string) error { return nil }
+	d := tt.Diagnose(context.Background())
+	var listed, mine []DiagRow
+	for _, r := range d.Rows {
+		if r.Kind != "site" {
+			continue
+		}
+		if r.Own {
+			mine = append(mine, r)
+		} else {
+			listed = append(listed, r)
+		}
+	}
+	if len(listed) != 3 || len(mine) != diagOwnRows || d.SitesNotTested != 0 || d.OwnNotTested != MaxOwnSites-1-diagOwnRows {
+		t.Fatalf("%d listed, %d own, %d and %d not tested", len(listed), len(mine), d.SitesNotTested, d.OwnNotTested)
+	}
+	// Positions 2 to 17 of the user's list.
+	for i, r := range mine {
+		if r.Site != i+2 || r.Target != fmt.Sprintf("own site #%d (smart)", i+2) || r.Host != own[i+1] {
+			t.Fatalf("row %d: %d %q %q", i, r.Site, r.Target, r.Host)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, h := range own[1:] {
+		if probed[h] != (i < diagOwnRows) {
+			t.Fatalf("%s probed: %t", h, probed[h])
+		}
+	}
+}
+
+// Own sites do not take rows from the subscription's sites, and the other
+// way round.
+func TestOwnSiteRowsBesideAFullSubscription(t *testing.T) {
+	var hosts, own []string
+	for i := range diagSiteRows + 3 {
+		hosts = append(hosts, fmt.Sprintf("s%02d.example.org", i))
+		own = append(own, fmt.Sprintf("o%02d.example.edu", i))
+	}
+	down := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("filtered") }
+	tt := ownTunnel(t, own, down, down)
+	tt.sites = newSiteSet([]SiteGroup{{Via: "smart", Hosts: hosts}})
+	tt.sites.addOwn(own, 1)
+	picked, _, left := tt.diagPickSites(diagSiteOrder(tt.diagSitesLocked()), nil)
+	mine, ownLeft := tt.diagOwnSitesLocked()
+	if len(picked) != diagSiteRows || left != 3 || len(mine) != diagOwnRows || ownLeft != 3 {
+		t.Fatal(len(picked), left, len(mine), ownLeft)
+	}
+	all, addrs, left := tt.diagPickSites(diagSiteOrder(tt.diagSitesLocked()), mine)
+	if len(all) != diagSiteRows+diagOwnRows || left != 3 || addrs[all[len(all)-1]].addr == "" {
+		t.Fatal(len(all), left)
 	}
 }
 
@@ -339,19 +401,44 @@ func TestOwnSiteNamesSkipThePublishersDNS(t *testing.T) {
 	}
 }
 
-// With the list full and a large subscription, a match stays one map lookup
-// per label and the status reads at most MaxOwnSites entries.
+// A full list of the longest names: adding, the status, the PAC and a match
+// stay within bounds.
 func TestOwnSitesAtTheLimit(t *testing.T) {
-	var own []string
-	for i := range 10 * MaxOwnSites {
-		own = append(own, fmt.Sprintf("own%d.example.edu", i))
+	long := func(i int) string {
+		l := func(c string) string { return strings.Repeat(c, 63) }
+		return fmt.Sprintf("s%03d.%s.%s.%s.%s", i, l("a"), l("b"), l("c"), strings.Repeat("d", 56))
+	}
+	var list []string
+	var err error
+	for i := range MaxOwnSites {
+		if list, _, err = AddOwnSite(list, long(i)); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if len(list[0]) != 253 {
+		t.Fatal(len(list[0]))
+	}
+	if _, _, err := AddOwnSite(list, "one-more.example.edu"); ownCode(err) != OwnSiteLimit {
+		t.Fatal(err)
 	}
 	var d atomic.Int32
-	tt := ownTunnel(t, own, echoDialer("d:", &d), echoDialer("t:", &d))
-	if n := len(tt.Status(0).OwnSites); n != MaxOwnSites {
-		t.Fatal(n)
-	}
+	tt := ownTunnel(t, append(list, "beyond.example.edu"), echoDialer("d:", &d), echoDialer("t:", &d))
 	if n := len(tt.sites.hosts); n != MaxOwnSites+3 {
 		t.Fatal(n)
+	}
+	// Chromium reads at most 1 MiB of a PAC file.
+	if n := len(tt.pac); n > 1<<20/8 {
+		t.Fatalf("PAC is %d bytes", n)
+	}
+	for _, h := range []string{list[0], list[MaxOwnSites-1]} {
+		if !strings.Contains(string(tt.pac), `"`+h+`":1`) {
+			t.Fatal("not in the PAC: ", h[:8])
+		}
+	}
+	if e := tt.sites.match(list[200]); e == nil || e.label() != "own site #201 (smart)" {
+		t.Fatal(e)
+	}
+	if s := tt.Status(0).OwnSites; len(s) != 0 {
+		t.Fatal(len(s))
 	}
 }

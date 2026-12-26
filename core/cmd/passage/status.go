@@ -201,6 +201,9 @@ func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 	if d.SitesNotTested > 0 {
 		b.WriteString(t.F("test_sites_not_tested", d.SitesNotTested) + "\n")
 	}
+	if d.OwnNotTested > 0 {
+		b.WriteString(t.F("test_own_not_tested", d.OwnNotTested) + "\n")
+	}
 	if lines := statustext.LadderLines(t, d); lines != nil {
 		b.WriteString("\n" + strings.Join(lines, "\n") + "\n")
 	}

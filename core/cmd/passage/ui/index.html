@@ -136,7 +136,8 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .hidden { display: none !important; }
 .own { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
 .own > p.hint:first-of-type { margin-bottom: 14px; }
-#ownList { margin-bottom: 14px; }
+#ownList { margin-top: 8px; }
+#ownToggle { margin-bottom: 4px; }
 .ownRow { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .ownRow .name { overflow-wrap: anywhere; user-select: text; }
 .ownRow button { flex: none; margin: 0; }
@@ -327,11 +328,12 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
   <div class="own">
   <h2 data-t="own_sites_title"></h2>
   <p class="hint" data-t="own_sites_help"></p>
-  <div id="ownList"></div>
   <input type="text" id="ownInput" placeholder="example.org" spellcheck="false" autocomplete="off" autocapitalize="off">
   <p class="hint warn hidden" id="ownError" role="alert"></p>
   <button class="wide" id="ownAdd" data-t="own_sites_add"></button>
   <p class="hint" id="ownCount"></p>
+  <button class="wide hidden" id="ownToggle" aria-controls="ownList"></button>
+  <div id="ownList"></div>
   </div>
   </section>
   <section class="card">
@@ -971,16 +973,23 @@ function browserSetup(pane, b, keepOpen = () => {}) {
   para(t(b.system ? "browser_manual_system" : "browser_manual_only"));
   pane.append(browserBlock(b));
 }
-// The user's own sites: this window only, like the sites list.
-let shownOwn = "";
+// The user's own sites: this window only, like the sites list. A long list
+// folds, so the settings below it stay within reach.
+const ownFold = 8;
+let shownOwn = "", ownOpen = false, ownRows = null;
 function renderOwn(v) {
+  ownRows = v;
   const rows = v.own_sites || [];
-  const key = JSON.stringify([rows, v.own_sites_count, v.lang]);
+  const open = rows.length <= ownFold || ownOpen;
+  const key = JSON.stringify([open, rows.length, open ? rows : [], v.own_sites_count, v.lang]);
   if (key === shownOwn) return;
   shownOwn = key;
   const list = $("ownList");
   list.textContent = "";
-  for (const s of rows) {
+  $("ownToggle").classList.toggle("hidden", rows.length <= ownFold);
+  $("ownToggle").textContent = ownOpen ? t("own_sites_hide") : t("own_sites_show", rows.length);
+  $("ownToggle").setAttribute("aria-expanded", String(ownOpen));
+  for (const s of open ? rows : []) {
     const row = document.createElement("div"); row.className = "ownRow";
     const text = document.createElement("div"); text.className = "grow";
     const name = document.createElement("div"); name.className = "name"; name.textContent = s.name;
@@ -998,7 +1007,7 @@ function ownError(text) {
   $("ownError").classList.toggle("hidden", !text);
 }
 function addOwnSite() {
-  call("addOwnSite", $("ownInput").value).then(() => { $("ownInput").value = ""; ownError(""); refresh(); },
+  call("addOwnSite", $("ownInput").value).then(name => { $("ownInput").value = ""; ownError(""); toast(t("own_site_added", name)); refresh(); },
     e => ownError(e.message || String(e)));
 }
 function renderBrowser(v) {
@@ -1295,6 +1304,7 @@ $("saveMy").onclick = () => call("saveMy", $("my").value).then(v => {
 }, fail);
 $("smart").onchange = () => call("setSmart", $("smart").checked).then(refresh, e => { showSettings(); fail(e); });
 $("ownAdd").onclick = addOwnSite;
+$("ownToggle").onclick = () => { ownOpen = !ownOpen; if (ownRows) renderOwn(ownRows); };
 $("ownInput").oninput = () => ownError("");
 $("ownInput").onkeydown = e => { if (e.key === "Enter") addOwnSite(); };
 $("resetStrategies").onclick = async () => {

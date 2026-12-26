@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -80,6 +81,8 @@ object OwnSitesUi {
         parse(Native.json(Native.ownSites(request.toString().toByteArray(Charsets.UTF_8))))
 
     private const val POLL_MS = 2000L
+    /** A longer list folds, so the settings below it stay within reach. */
+    private const val FOLD = 8
 
     /** A column that says when its window comes into view or leaves it. */
     private class Column(context: Context) : LinearLayout(context) {
@@ -95,8 +98,14 @@ object OwnSitesUi {
         val gap = Ui.dp(context, 12)
         val handler = Handler(Looper.getMainLooper())
         var visible = false
+        var open = false
         var results: Map<Int, String>? = null
-        var shown: Any? = null
+        // The rows are asked from the core only when the list or the routes
+        // change, and their views rebuilt only when the rows do.
+        var loaded: Pair<String, List<String>>? = null
+        var edit = Edit(emptyList(), emptyList(), 0, "", "")
+        var built: List<Row>? = null
+        val notes = mutableListOf<TextView>()
         val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val count = Ui.hint(context, "").apply { gravity = Gravity.CENTER_HORIZONTAL }
         val error = Ui.hint(context, "").apply {
@@ -117,7 +126,7 @@ object OwnSitesUi {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(Ui.body(context, site.name).apply { setTextColor(context.getColor(R.color.text)) })
-                note(site, results)?.let { addView(Ui.hint(context, context.getString(it))) }
+                addView(Ui.hint(context, "").also { notes.add(it) })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(Ui.textButton(context, context.getString(R.string.own_sites_remove)) {
                 showError("")
@@ -127,18 +136,34 @@ object OwnSitesUi {
             }.apply { contentDescription = context.getString(R.string.own_sites_remove_one, site.name) },
                 LinearLayout.LayoutParams(-2, -2).apply { marginStart = gap })
         }
+        val toggle = Ui.outlinedButton(context, "") {}
         render = {
-            val edit = call(request(settings.routesConfig, settings.ownSites))
-            val key = edit.rows to edit.rows.map { note(it, results) }
-            if (key != shown) {
-                shown = key
+            val key = settings.routesConfig to settings.ownSites
+            if (key != loaded) {
+                loaded = key
+                edit = call(request(key.first, key.second))
+                count.text = context.getString(R.string.own_sites_count, edit.rows.size, edit.max)
+            }
+            val folds = edit.rows.size > FOLD
+            toggle.visibility = if (folds) View.VISIBLE else View.GONE
+            toggle.text = if (open) context.getString(R.string.own_sites_hide)
+                else context.getString(R.string.own_sites_show, edit.rows.size)
+            val shown = if (folds && !open) emptyList() else edit.rows
+            list.visibility = if (folds && !open) View.GONE else View.VISIBLE
+            if (shown != built || edit.rows.isEmpty() && list.childCount == 0) {
+                built = shown
+                notes.clear()
                 list.removeAllViews()
-                for (site in edit.rows) {
+                for (site in shown) {
                     list.addView(row(site))
                     list.addView(divider(), LinearLayout.LayoutParams(-1, Ui.dp(context, 1)))
                 }
                 if (edit.rows.isEmpty()) list.addView(Ui.hint(context, context.getString(R.string.own_sites_empty)))
-                count.text = context.getString(R.string.own_sites_count, edit.rows.size, edit.max)
+            }
+            shown.forEachIndexed { i, site ->
+                val text = note(site, results)?.let { context.getString(it) }.orEmpty()
+                if (notes[i].text.toString() != text) notes[i].text = text
+                notes[i].visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
             }
         }
         val input = EditText(context).apply {
@@ -149,13 +174,17 @@ object OwnSitesUi {
             Ui.dimHint(this)
         }
         fun add() {
-            val edit = call(request(settings.routesConfig, settings.ownSites, add = input.text.toString()))
-            showError(errorText(context, edit))
-            if (edit.error.isNotEmpty()) return
-            settings.setOwnSites(context, edit.list)
+            val added = call(request(settings.routesConfig, settings.ownSites, add = input.text.toString()))
+            showError(errorText(context, added))
+            if (added.error.isNotEmpty()) return
+            settings.setOwnSites(context, added.list)
             input.text.clear()
             results = null
             render()
+            // A folded list does not show the new row.
+            added.rows.lastOrNull()?.let {
+                Toast.makeText(context, context.getString(R.string.own_site_added, it.name), Toast.LENGTH_SHORT).show()
+            }
         }
         // The keyboard's Done, or Enter on a hardware keyboard: a key event
         // arrives on press and again on release, so only the press adds.
@@ -176,28 +205,37 @@ object OwnSitesUi {
             setPadding(0, gap, 0, Ui.dp(context, 8))
         })
         addView(Ui.hint(context, context.getString(R.string.own_sites_help)))
-        addView(list, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
         addView(input, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
         addView(error)
         addView(Ui.outlinedButton(context, context.getString(R.string.own_sites_add)) { add() },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap; bottomMargin = gap })
         addView(count)
+        addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
+        addView(list, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
 
         // How the sites went comes from the running router, asked only while
-        // the screen is in view; status may wait for a restart, so it is read
-        // off the UI thread.
+        // the screen is in view and rows are shown; status may wait for a
+        // restart, so it is read off the UI thread.
         lateinit var poll: Runnable
+        fun next() {
+            handler.removeCallbacks(poll)
+            handler.postDelayed(poll, POLL_MS)
+        }
         poll = Runnable {
+            if (built.isNullOrEmpty()) {
+                render()
+                next()
+                return@Runnable
+            }
             Thread {
-                val next = if (PassageService.active) try {
+                val got = if (PassageService.active) try {
                     results(Native.json(Native.status(0)))
                 } catch (_: Throwable) { null } else null
                 handler.post {
                     if (!visible) return@post
-                    results = next
+                    results = got
                     render()
-                    handler.removeCallbacks(poll)
-                    handler.postDelayed(poll, POLL_MS)
+                    next()
                 }
             }.start()
         }
@@ -205,6 +243,13 @@ object OwnSitesUi {
             visible = now
             handler.removeCallbacks(poll)
             if (now) handler.post(poll)
+        }
+        // Opening the list shows how the sites went at once.
+        toggle.setOnClickListener {
+            open = !open
+            render()
+            handler.removeCallbacks(poll)
+            handler.post(poll)
         }
         render()
     }

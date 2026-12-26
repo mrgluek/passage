@@ -21,8 +21,12 @@ func (a *App) sitesConfigLocked() tunnel.Config {
 }
 
 // ownSiteViewsLocked is the list as the window shows it. status is the running
-// router's, nil while it is stopped.
-func (a *App) ownSiteViewsLocked(status []tunnel.OwnSiteStatus) []ownSiteView {
+// router's: the sites that have a result.
+func (a *App) ownSiteViewsLocked(running bool, status []tunnel.OwnSiteStatus) []ownSiteView {
+	last := make(map[int]string, len(status))
+	for _, s := range status {
+		last[s.Num] = s.Last
+	}
 	rows := a.sitesConfigLocked().OwnSiteRows()
 	out := make([]ownSiteView, len(rows))
 	for i, r := range rows {
@@ -30,9 +34,9 @@ func (a *App) ownSiteViewsLocked(status []tunnel.OwnSiteStatus) []ownSiteView {
 		switch {
 		case r.Listed:
 			out[i].Note = a.t.F("own_site_listed")
-		case i < len(status) && status[i].Last != "":
-			out[i].Note = a.t.F("own_site_" + status[i].Last)
-		case i < len(status):
+		case last[r.Num] != "":
+			out[i].Note = a.t.F("own_site_" + last[r.Num])
+		case running:
 			out[i].Note = a.t.F("own_site_new")
 		}
 	}
@@ -54,16 +58,17 @@ func ownSiteMessage(t tr, err error) string {
 	return t.F("own_site_err_" + e.Code)
 }
 
-func (a *App) addOwnSite(text string) error {
+// addOwnSite lists what the user typed and returns the name added.
+func (a *App) addOwnSite(text string) (string, error) {
 	a.mu.Lock()
 	defer a.changedAfter()
 	defer a.mu.Unlock()
-	list, _, err := tunnel.AddOwnSite(a.settings.OwnSites, text)
+	list, host, err := tunnel.AddOwnSite(a.settings.OwnSites, text)
 	if err != nil {
-		return errors.New(ownSiteMessage(a.t, err))
+		return "", errors.New(ownSiteMessage(a.t, err))
 	}
 	a.setOwnSitesLocked(list)
-	return nil
+	return tunnel.OwnSiteName(host), nil
 }
 
 func (a *App) removeOwnSite(host string) {

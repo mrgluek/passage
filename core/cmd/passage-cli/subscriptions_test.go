@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,6 +227,20 @@ func TestParseOwnSites(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	if _, err := parseOwnSites("example.org,192.0.2.1"); err == nil || !strings.Contains(err.Error(), "entry 2") {
+		t.Fatal(err)
+	}
+}
+
+func TestParseFullOwnSiteList(t *testing.T) {
+	var entries []string
+	for i := range tunnel.MaxOwnSites {
+		entries = append(entries, fmt.Sprintf("site%03d.example.org", i))
+	}
+	got, err := parseOwnSites(strings.Join(entries, ","))
+	if err != nil || !slices.Equal(got, entries) {
+		t.Fatal(len(got), err)
+	}
+	if _, err := parseOwnSites(strings.Join(append(entries, "one-more.example.org"), ",")); err == nil || !strings.Contains(err.Error(), "entry 257") {
 		t.Fatal(err)
 	}
 }

@@ -95,7 +95,7 @@ func main() {
 	extended := flag.Bool("extended", false, "extended diagnostics (implies -test), when a subscription gives test sources: also download files of growing size, directly from every source and through each route from the first; about 8 MB for each, at most 100 MB per run; the cost and progress go to stderr, Ctrl-C stops it")
 	ladderURL := flag.String("ladder-url", "", "with -extended: an https address of test files, used as the only source instead of the subscription's")
 	smart := flag.Bool("smart", true, "tuned direct connections for listed sites (default on); -smart=false turns them off: sites the list marks smart use plain direct, sites it allows on the proxy use direct and the route pool, and apps get no tuned route")
-	ownSites := flag.String("own-sites", "", "comma-separated sites of your own (at most 50), with their subdomains: opened directly, with tuning unless -smart=false, never through a route; a site the subscription lists follows the subscription")
+	ownSites := flag.String("own-sites", "", "comma-separated sites of your own (at most 256), with their subdomains: opened directly, with tuning unless -smart=false, never through a route; a site the subscription lists follows the subscription")
 	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()

@@ -691,6 +691,7 @@ func (a *App) viewLocked() (view, bool) {
 	v.StartHint = startHint(a.t, v.Running, len(v.Routes))
 	var full string
 	var ownStatus []tunnel.OwnSiteStatus
+	running := a.tun != nil
 	if a.tun != nil {
 		st := a.tun.Status(500)
 		ownStatus = st.OwnSites
@@ -732,7 +733,7 @@ func (a *App) viewLocked() (view, bool) {
 	if events := a.log.text(32); events != "" {
 		full += "\n" + a.t.F("app_events") + "\n" + events
 	}
-	v.OwnSites = a.ownSiteViewsLocked(ownStatus)
+	v.OwnSites = a.ownSiteViewsLocked(running, ownStatus)
 	v.OwnSitesCount = a.t.F("own_sites_count", len(v.OwnSites), tunnel.MaxOwnSites)
 	v.Subscriptions = a.subscriptionRowsLocked()
 	if plan := a.ladderPlanLocked(); len(plan.Sources) > 0 {
@@ -1294,7 +1295,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	case "setSmart":
 		a.setSmart(flag())
 	case "addOwnSite":
-		return nil, a.addOwnSite(str())
+		return a.addOwnSite(str())
 	case "removeOwnSite":
 		a.removeOwnSite(str())
 	case "resetStrategies":

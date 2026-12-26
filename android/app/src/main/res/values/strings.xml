@@ -430,6 +430,10 @@
     <string name="own_sites_empty">No sites added yet.</string>
     <string name="own_sites_count">%1$d of %2$d</string>
     <string name="own_sites_remove">Remove</string>
+    <string name="own_sites_show">Show the list (%1$d)</string>
+    <string name="own_sites_hide">Hide the list</string>
+    <string name="own_site_added">Added: %1$s</string>
+    <string name="test_own_not_tested">%1$d more of your sites were not tested: the test checks the first 16 the subscription does not list.</string>
     <string name="own_sites_remove_one">Remove %1$s</string>
     <string name="own_site_listed">In the subscription list, which decides how it opens</string>
     <string name="own_site_new">Not opened yet</string>

@@ -17,7 +17,7 @@ import (
 // name an own site by its place in the user's list only.
 
 // MaxOwnSites bounds the user's own list.
-const MaxOwnSites = 50
+const MaxOwnSites = 256
 
 // SiteViaOwn is the kind of the own group in the numbered list and statistics.
 const SiteViaOwn = "own"
@@ -274,29 +274,30 @@ func (e *siteEntry) note(result string) {
 	e.mu.Unlock()
 }
 
-// OwnSiteStatus is an own site in the status: its number, never its name.
+// OwnSiteStatus is how an own site last went: its number, never its name.
 type OwnSiteStatus struct {
-	Num    int  `json:"num"`
-	Listed bool `json:"listed,omitempty"`
+	Num int `json:"num"`
 	// Last is "direct", "smart", "stalled" or "failed" for the last
-	// connection since the network last changed; empty before the first.
-	Last string `json:"last,omitempty"`
+	// connection since the network last changed.
+	Last string `json:"last"`
 }
 
+// ownSiteStatus lists the own sites that have a result, so a long list does
+// not fill the status and the report with empty rows.
 func (t *Tunnel) ownSiteStatus() []OwnSiteStatus {
 	if t.sites == nil {
 		return nil
 	}
-	own := CleanOwnSites(t.cfg.OwnSites)
 	var out []OwnSiteStatus
-	for i, h := range own {
-		s := OwnSiteStatus{Num: i + 1, Listed: true}
+	for i, h := range CleanOwnSites(t.cfg.OwnSites) {
 		if e := t.sites.entries[h]; e != nil && e.own {
 			e.mu.Lock()
-			s.Listed, s.Last = false, e.last
+			last := e.last
 			e.mu.Unlock()
+			if last != "" {
+				out = append(out, OwnSiteStatus{Num: i + 1, Last: last})
+			}
 		}
-		out = append(out, s)
 	}
 	return out
 }

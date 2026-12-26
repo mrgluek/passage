@@ -35,7 +35,8 @@ class OwnSitesTest {
     @Test
     fun resultsNeedARunningRouter() {
         assertNull(OwnSitesUi.results(JSONObject("""{"running":false}""")))
-        assertEquals(mapOf(1 to "smart", 2 to ""), OwnSitesUi.results(JSONObject(
-            """{"running":true,"own_sites":[{"num":1,"last":"smart"},{"num":2,"listed":true}]}""")))
+        assertEquals(mapOf(3 to "smart"), OwnSitesUi.results(JSONObject(
+            """{"running":true,"own_sites":[{"num":3,"last":"smart"}]}""")))
+        assertEquals(emptyMap<Int, String>(), OwnSitesUi.results(JSONObject("""{"running":true}""")))
     }
 }

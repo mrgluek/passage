@@ -168,6 +168,9 @@ object StatusText {
         for (row in rows) {
             sb.append(row.mapIndexed { col, cell -> cell.padEnd(widths[col]) }.joinToString("  ").trimEnd()).append('\n')
         }
+        d.optInt("own_sites_not_tested").takeIf { it > 0 }?.let {
+            sb.append(c.getString(R.string.test_own_not_tested, it)).append('\n')
+        }
         routeChecks(d)?.let { sb.append('\n').append(it) }
         ladderLines(d).takeIf { it.isNotEmpty() }?.let { sb.append('\n').append(it.joinToString("\n")).append('\n') }
         return sb.toString()

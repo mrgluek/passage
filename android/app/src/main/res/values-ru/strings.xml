@@ -449,6 +449,10 @@
     <string name="own_sites_empty">Своих сайтов пока нет.</string>
     <string name="own_sites_count">%1$d из %2$d</string>
     <string name="own_sites_remove">Удалить</string>
+    <string name="own_sites_show">Показать список (%1$d)</string>
+    <string name="own_sites_hide">Скрыть список</string>
+    <string name="own_site_added">Добавлено: %1$s</string>
+    <string name="test_own_not_tested">Ещё своих сайтов не проверялись: %1$d. Тест проверяет первые 16, которых нет в списке подписки.</string>
     <string name="own_sites_remove_one">Удалить %1$s</string>
     <string name="own_site_listed">Есть в списке подписки: открывается по его правилам</string>
     <string name="own_site_new">Ещё не открывался</string>

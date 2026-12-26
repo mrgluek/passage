@@ -164,6 +164,7 @@ func loadSettings(path string) (Settings, bool, error) {
 		return &s.SysBackup.Services[win]
 	}
 	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20) // own_sites is one long line
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || line[0] == ';' || line[0] == '#' || line[0] == '[' {
