@@ -40,7 +40,7 @@ func waitGone(pid int) bool {
 // child that holds its pipes, without the context being canceled.
 func TestKillHelpersEndsHelperAndItsChild(t *testing.T) {
 	pidFile := t.TempDir() + "/child.pid"
-	done, err := startHelper(context.Background(), "/bin/sh", []string{"-c", "sleep 60 & echo $! > " + pidFile + "; wait"}, nil, t.TempDir(), nil)
+	done, _, err := startHelper(context.Background(), "/bin/sh", []string{"-c", "sleep 60 & echo $! > " + pidFile + "; wait"}, nil, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

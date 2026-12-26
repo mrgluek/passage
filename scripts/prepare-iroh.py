@@ -218,6 +218,10 @@ def desktop(target, output):
         env.setdefault("CARGO_TARGET_DIR", str(ROOT / "core/build/iroh-target"))
         if target.endswith("-musl"):
             env.setdefault("CC_" + target.replace("-", "_"), "musl-gcc")
+        if target.endswith("-windows-msvc"):
+            # Link the C runtime in: Windows does not include VCRUNTIME140.dll.
+            name = "CARGO_TARGET_%s_RUSTFLAGS" % target.upper().replace("-", "_")
+            env[name] = (env.get(name, "") + " -C target-feature=+crt-static").strip()
         if shutil.which("rustup"):
             subprocess.run(["rustup", "target", "add", target], check=True)
         subprocess.run(["cargo", "build", "--locked", "--release", "--target", target], cwd=source, env=env, check=True)
@@ -226,6 +230,8 @@ def desktop(target, output):
         binary = "dumbpipe.exe" if "windows" in target else "dumbpipe"
         shutil.copyfile(Path(env["CARGO_TARGET_DIR"]) / target / "release" / binary, output)
         output.chmod(0o755)
+        if "windows" in target:
+            subprocess.run([sys.executable, "-I", str(ROOT / "scripts/check-pe-imports.py"), str(output)], check=True)
         # Runs when the host can execute the target (cross builds are skipped).
         try:
             printed = subprocess.run([str(output.resolve()), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()

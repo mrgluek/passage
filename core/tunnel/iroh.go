@@ -124,6 +124,7 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 	}
 	var network, address string
 	var done <-chan struct{}
+	var status func() string
 	var cancel context.CancelFunc
 	for try := 1; ; try++ {
 		var listen []string
@@ -138,11 +139,11 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		if path != nil {
 			stderr = &irohPathWriter{on: path}
 		}
-		done, err = startHelper(childCtx, binaryPath, append(listen, rest...), env, dir, stderr)
+		done, status, err = startHelper(childCtx, binaryPath, append(listen, rest...), env, dir, stderr)
 		if err != nil {
 			cancel()
 			os.RemoveAll(dir)
-			return nil, nil, err
+			return nil, nil, startError(err)
 		}
 		// A helper that cannot bind its port exits at once: try another port.
 		if network != "tcp" {
@@ -161,7 +162,7 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 		cancel()
 		if try == irohBindTries {
 			os.RemoveAll(dir)
-			return nil, nil, errIrohExited
+			return nil, nil, exitedError(status())
 		}
 	}
 	started = true
@@ -194,7 +195,7 @@ func startIroh(ctx context.Context, r links.Route, binaryPath string, privateDir
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-done:
-				return nil, errIrohExited
+				return nil, exitedError(status())
 			case <-time.After(300 * time.Millisecond):
 			}
 		}

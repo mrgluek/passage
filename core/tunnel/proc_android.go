@@ -18,11 +18,12 @@ const helperTermGrace = 2 * time.Second
 // for that signal, so the probe would kill the app.
 //
 // stderr, if not nil, gets the helper's error output; done then also waits
-// until that output has been read.
-func startHelper(ctx context.Context, path string, args, env []string, dir string, stderr io.Writer) (<-chan struct{}, error) {
+// until that output has been read. status, valid once done is closed, is how
+// the helper ended (see exitClass).
+func startHelper(ctx context.Context, path string, args, env []string, dir string, stderr io.Writer) (<-chan struct{}, func() string, error) {
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer null.Close()
 	fd := null.Fd()
@@ -30,7 +31,7 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	var read, write *os.File
 	if stderr != nil {
 		if read, write, err = os.Pipe(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		errFd = write.Fd()
 	}
@@ -46,7 +47,7 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 		if read != nil {
 			read.Close()
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	copied := make(chan struct{})
 	if read != nil {
@@ -60,11 +61,13 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	}
 	exited := make(chan struct{})
 	done := make(chan struct{})
+	var status syscall.WaitStatus
+	var waited bool
 	go func() {
 		defer close(exited)
-		var status syscall.WaitStatus
 		for {
 			if _, err := syscall.Wait4(pid, &status, 0, nil); err != syscall.EINTR {
+				waited = err == nil
 				return
 			}
 		}
@@ -91,7 +94,12 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 		case <-exited:
 		}
 	}()
-	return done, nil
+	return done, func() string {
+		if !waited {
+			return ""
+		}
+		return exitClass(status)
+	}, nil
 }
 
 // KillHelpers does nothing on Android: the helper dies with the app process.

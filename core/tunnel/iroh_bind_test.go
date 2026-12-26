@@ -4,6 +4,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestStartIrohGivesUpWhenHelperKeepsExiting(t *testing.T) {
 	t.Cleanup(func() { irohTCP, irohBindWait, irohBindTries = false, 2*time.Second, 4 })
 	work := t.TempDir()
 	helper := fakeHelper(t, `exit 0`)
-	if _, _, err := startIroh(context.Background(), links.Route{}, helper, work, nil, nil); err != errIrohExited {
+	if _, _, err := startIroh(context.Background(), links.Route{}, helper, work, nil, nil); !errors.Is(err, errIrohExited) || !strings.HasSuffix(err.Error(), "(exit 0x00000000)") {
 		t.Fatalf("err = %v", err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(work, "iroh-*")); len(left) != 0 {

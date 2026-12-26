@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -16,8 +17,9 @@ var (
 )
 
 // startHelper runs a helper until ctx ends; the channel closes when it exits.
-// stderr, if not nil, gets the helper's error output.
-func startHelper(ctx context.Context, path string, args, env []string, dir string, stderr io.Writer) (<-chan struct{}, error) {
+// stderr, if not nil, gets the helper's error output. status, valid once the
+// channel is closed, is how the helper ended (see exitClass).
+func startHelper(ctx context.Context, path string, args, env []string, dir string, stderr io.Writer) (done <-chan struct{}, status func() string, err error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
 	cmd.Dir = dir
@@ -31,19 +33,29 @@ func startHelper(ctx context.Context, path string, args, env []string, dir strin
 	helpersMu.Lock()
 	defer helpersMu.Unlock()
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	adoptHelper(cmd)
 	helpers[cmd] = struct{}{}
-	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
 		cmd.Wait()
 		helpersMu.Lock()
 		delete(helpers, cmd)
 		helpersMu.Unlock()
-		close(done)
+		close(exited)
 	}()
-	return done, nil
+	status = func() string {
+		if cmd.ProcessState == nil {
+			return ""
+		}
+		ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !ok {
+			return ""
+		}
+		return exitClass(ws)
+	}
+	return exited, status, nil
 }
 
 // KillHelpers stops every helper still running: SIGTERM first (the helper

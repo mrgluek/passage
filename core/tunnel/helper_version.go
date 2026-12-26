@@ -34,6 +34,8 @@ type HelperInfo struct {
 	Patches  string `json:"patches,omitempty"`  // Passage patch level
 	Label    string `json:"label,omitempty"`    // the version line as printed
 	Expected string `json:"expected,omitempty"` // the line this build expects
+	// Error is why a found helper did not answer: a class only, see helperClass.
+	Error string `json:"error,omitempty"`
 }
 
 // ExpectedHelper is the version line this build expects from the helper.
@@ -100,11 +102,12 @@ func ReadHelperContext(ctx context.Context, path string) HelperInfo {
 		return cached
 	}
 	info.Found = true
-	if out, _ := runHelperVersion(ctx, path, helperVersionTimeout); out != "" {
-		if parsed, ok := ParseHelperVersion(out); ok {
-			info = parsed
-			info.Expected = ExpectedHelper()
-		}
+	out, err := runHelperVersion(ctx, path, helperVersionTimeout)
+	if parsed, ok := ParseHelperVersion(out); ok {
+		info = parsed
+		info.Expected = ExpectedHelper()
+	} else {
+		info.Error = helperClass(err)
 	}
 	if info.Read { // a failed run may be a slow start: ask again next time
 		helperCache[key] = info
