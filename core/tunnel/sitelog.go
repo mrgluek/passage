@@ -84,6 +84,7 @@ func siteFailStage(err error) string {
 // Lines and labels go by the listed site, not the requested subdomain, so
 // a site with many subdomains gets one allowance and one label.
 func (t *Tunnel) siteFailed(entry *siteEntry, host, what string, tried []Route, took time.Duration, ways ...string) {
+	entry.note(ownFailed)
 	l := t.siteDiag()
 	now := t.timeNow()
 	key := entry.name

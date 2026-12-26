@@ -248,6 +248,17 @@ class Settings(context: Context) {
         if (PassageService.active) PassageService.start(context, "settings changed")
     }
 
+    /** The user's own sites (OwnSitesUi), normalised by the core; only the router reads them. */
+    var ownSites: List<String>
+        get() = prefs.getString("own_sites", "").orEmpty().split(',').filter { it.isNotEmpty() }
+        private set(v) = prefs.edit().putString("own_sites", v.joinToString(",")).apply()
+
+    fun setOwnSites(context: Context, sites: List<String>) {
+        if (sites == ownSites) return
+        ownSites = sites
+        if (PassageService.active) PassageService.start(context, "settings changed")
+    }
+
     var whatsappEnabled: Boolean
         get() = prefs.getBoolean("whatsapp_enabled", false)
         private set(v) = prefs.edit().putBoolean("whatsapp_enabled", v).apply()

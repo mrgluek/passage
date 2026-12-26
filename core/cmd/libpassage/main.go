@@ -251,6 +251,44 @@ func Java_info_gluek_passage_Native_setMode(env *C.JNIEnv, cls C.jclass, mode C.
 	return result(env, map[string]bool{"ok": true})
 }
 
+// ownSites takes {"config": <the saved config as text>, "own": [...], "add":
+// <typed text>, "remove": <host>} and returns {"own", "rows", "max"} after the
+// change; a refused entry adds "error_code" and, when covered, "covered_by".
+//
+//export Java_info_gluek_passage_Native_ownSites
+func Java_info_gluek_passage_Native_ownSites(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
+	var in struct {
+		Config string   `json:"config"`
+		Own    []string `json:"own"`
+		Add    *string  `json:"add"`
+		Remove string   `json:"remove"`
+	}
+	if err := json.Unmarshal([]byte(goString(env, request)), &in); err != nil {
+		return fail(env, errors.New("invalid own sites request"))
+	}
+	var cfg tunnel.Config
+	if in.Config != "" {
+		if err := json.Unmarshal([]byte(in.Config), &cfg); err != nil {
+			cfg = tunnel.Config{} // the list is editable without the routes
+		}
+	}
+	out := map[string]any{"max": tunnel.MaxOwnSites}
+	cfg.OwnSites = tunnel.CleanOwnSites(in.Own)
+	switch {
+	case in.Remove != "":
+		cfg.OwnSites = tunnel.RemoveOwnSite(cfg.OwnSites, in.Remove)
+	case in.Add != nil:
+		list, _, err := tunnel.AddOwnSite(cfg.OwnSites, *in.Add)
+		cfg.OwnSites = list
+		var refused *tunnel.OwnSiteError
+		if errors.As(err, &refused) {
+			out["error_code"], out["covered_by"] = refused.Code, tunnel.OwnSiteName(refused.Host)
+		}
+	}
+	out["own"], out["rows"] = cfg.OwnSites, cfg.OwnSiteRows()
+	return result(env, out)
+}
+
 // resetStrategies forgets the smart strategies learned on the current network.
 //
 //export Java_info_gluek_passage_Native_resetStrategies

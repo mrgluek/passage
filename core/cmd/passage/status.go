@@ -154,7 +154,11 @@ func diagnosisTable(t tr, d tunnel.Diagnosis, names bool) string {
 		}
 		target := r.Target
 		if r.Site > 0 {
-			target = t.F("test_site", r.Site, r.Via)
+			key := "test_site"
+			if r.Own {
+				key = "test_own_site"
+			}
+			target = t.F(key, r.Site, r.Via)
 			if names && r.Host != "" {
 				target = r.Host + " (" + r.Via + ")"
 			}

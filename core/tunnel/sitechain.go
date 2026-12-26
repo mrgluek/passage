@@ -361,6 +361,7 @@ func (r *siteRelay) frozenOn(c net.Conn, w siteWay, kb int64) {
 	}
 	now := t.timeNow()
 	if w.route != RouteTunnel {
+		entry.note(ownStalled)
 		t.markWayBadRated(entry, w, false)
 		r.weighBad(w)
 		t.siteNote(entry, "freeze", "frozen: %s %s after %d KB", entry.label(), w, kb)
@@ -539,6 +540,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			if ev.answered {
 				cur, w, _ := r.current()
 				t.countSite(entry, statWay(w, cur), 0, 1)
+				entry.note(w.route.String())
 				entry.clear(w.route)
 				exit := ""
 				if w.route == RouteTunnel {
@@ -707,6 +709,7 @@ func (r *siteRelay) watchStall(entry *siteEntry, w siteWay) {
 			early := got < siteStallEarlyBytes && time.Since(r.started) < siteStallEarlyAge
 			now := r.t.timeNow()
 			if w.route != RouteTunnel && early {
+				entry.note(ownStalled)
 				r.t.markWayBadRated(entry, w, false)
 				r.weighBad(w)
 				r.t.siteNote(entry, "stall", "%s stalled on %s after %d KB", entry.label(), w, got/1024)

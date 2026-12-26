@@ -47,6 +47,8 @@ type DiagRow struct {
 	Site int    `json:"site,omitempty"`
 	Via  string `json:"via,omitempty"`
 	Host string `json:"-"`
+	// Own: one of the user's sites, numbered on its own ("own site #N").
+	Own bool `json:"own,omitempty"`
 }
 
 // diagSiteRows caps the listed sites a network test checks.
@@ -142,7 +144,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	for i, tg := range targets {
 		d.Rows[i] = DiagRow{Target: tg.addr, Kind: tg.kind, Results: make([]DiagResult, len(d.Ways))}
 		if tg.site != nil {
-			d.Rows[i].Site, d.Rows[i].Via = tg.site.num, tg.site.via()
+			d.Rows[i].Site, d.Rows[i].Via, d.Rows[i].Own = tg.site.num, tg.site.via(), tg.site.own
 		}
 		check := func(col int, timeout time.Duration, f func(context.Context) error) {
 			wg.Add(1)
@@ -289,7 +291,16 @@ func (t *Tunnel) diagSitesLocked() []*siteEntry {
 	for _, e := range t.sites.entries {
 		out = append(out, e)
 	}
-	slices.SortFunc(out, func(a, b *siteEntry) int { return a.num - b.num })
+	// The list's sites first: own sites have a numbering of their own.
+	slices.SortFunc(out, func(a, b *siteEntry) int {
+		if a.own != b.own {
+			if a.own {
+				return 1
+			}
+			return -1
+		}
+		return a.num - b.num
+	})
 	return out
 }
 

@@ -218,3 +218,13 @@ func TestCLIDamagedKeyFileIsResetAndPlainStateAdopted(t *testing.T) {
 		t.Fatalf("no plain message: %q", warn.String())
 	}
 }
+
+func TestParseOwnSites(t *testing.T) {
+	got, err := parseOwnSites(" https://www.example.org/, example.org,a.example.org,,example.net")
+	if err != nil || strings.Join(got, " ") != "example.org example.net" {
+		t.Fatal(got, err)
+	}
+	if _, err := parseOwnSites("example.org,192.0.2.1"); err == nil || !strings.Contains(err.Error(), "entry 2") {
+		t.Fatal(err)
+	}
+}

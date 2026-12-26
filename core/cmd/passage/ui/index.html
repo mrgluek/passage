@@ -134,6 +134,14 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .rrow button { margin: 0; padding: 1px 10px; }
 .rrow input[type=text] { width: 64px; text-align: center; font: inherit; padding: 2px 4px; }
 .hidden { display: none !important; }
+.own { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+.own > p.hint:first-of-type { margin-bottom: 14px; }
+#ownList { margin-bottom: 14px; }
+.ownRow { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.ownRow .name { overflow-wrap: anywhere; user-select: text; }
+.ownRow button { flex: none; margin: 0; }
+#ownError { margin-top: 8px; }
+#ownCount { text-align: center; margin-top: 8px; }
 .ext { margin: 14px 0 6px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .extRow { display: flex; align-items: center; gap: 12px; }
 .extRow label.check { flex: 1; min-width: 0; margin: 0; min-height: 36px; }
@@ -316,6 +324,15 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
   <p class="hint" data-t="smart_help"></p>
   <button class="wide" style="margin: 12px 0" id="resetStrategies" data-t="reset_strategies"></button>
   <p class="hint" data-t="reset_strategies_help"></p>
+  <div class="own">
+  <h2 data-t="own_sites_title"></h2>
+  <p class="hint" data-t="own_sites_help"></p>
+  <div id="ownList"></div>
+  <input type="text" id="ownInput" placeholder="example.org" spellcheck="false" autocomplete="off" autocapitalize="off">
+  <p class="hint warn hidden" id="ownError" role="alert"></p>
+  <button class="wide" id="ownAdd" data-t="own_sites_add"></button>
+  <p class="hint" id="ownCount"></p>
+  </div>
   </section>
   <section class="card">
   <h2 data-t="whatsapp"></h2>
@@ -604,6 +621,7 @@ function render(v) {
   renderExtended(v);
   renderWhatsApp($("whatsappSettings"), v, false);
   renderBrowser(v);
+  renderOwn(v);
   $("status").textContent = v.full + (v.local_test ? "\n" + v.local_test : "") + (v.local_other ? "\n" + v.local_other : "");
 }
 
@@ -937,7 +955,7 @@ function browserSetup(pane, b, keepOpen = () => {}) {
   const para = (text, warning = false) => {
     const p = document.createElement("p"); p.className = warning ? "hint warn" : "hint"; p.textContent = text; pane.append(p);
   };
-  para(t(b.system ? "browser_text_system" : "browser_text_manual"));
+  para(t((b.system ? "browser_text_system" : "browser_text_manual") + (b.own_only ? "_own" : "")));
   if (b.system) {
     const label = document.createElement("label"); label.className = "check";
     const toggle = document.createElement("input"); toggle.type = "checkbox"; toggle.setAttribute("role", "switch");
@@ -952,6 +970,36 @@ function browserSetup(pane, b, keepOpen = () => {}) {
   }
   para(t(b.system ? "browser_manual_system" : "browser_manual_only"));
   pane.append(browserBlock(b));
+}
+// The user's own sites: this window only, like the sites list.
+let shownOwn = "";
+function renderOwn(v) {
+  const rows = v.own_sites || [];
+  const key = JSON.stringify([rows, v.own_sites_count, v.lang]);
+  if (key === shownOwn) return;
+  shownOwn = key;
+  const list = $("ownList");
+  list.textContent = "";
+  for (const s of rows) {
+    const row = document.createElement("div"); row.className = "ownRow";
+    const text = document.createElement("div"); text.className = "grow";
+    const name = document.createElement("div"); name.className = "name"; name.textContent = s.name;
+    text.append(name);
+    if (s.note) { const note = document.createElement("div"); note.className = "hint"; note.textContent = s.note; text.append(note); }
+    const remove = document.createElement("button"); remove.textContent = t("own_sites_remove");
+    remove.onclick = () => { ownError(""); call("removeOwnSite", s.host).then(refresh, fail); };
+    row.append(text, remove); list.append(row);
+  }
+  if (!rows.length) { const none = document.createElement("p"); none.className = "hint"; none.textContent = t("own_sites_empty"); list.append(none); }
+  $("ownCount").textContent = v.own_sites_count;
+}
+function ownError(text) {
+  $("ownError").textContent = text;
+  $("ownError").classList.toggle("hidden", !text);
+}
+function addOwnSite() {
+  call("addOwnSite", $("ownInput").value).then(() => { $("ownInput").value = ""; ownError(""); refresh(); },
+    e => ownError(e.message || String(e)));
 }
 function renderBrowser(v) {
   const b = v.browser || {};
@@ -1246,6 +1294,9 @@ $("saveMy").onclick = () => call("saveMy", $("my").value).then(v => {
   refresh();
 }, fail);
 $("smart").onchange = () => call("setSmart", $("smart").checked).then(refresh, e => { showSettings(); fail(e); });
+$("ownAdd").onclick = addOwnSite;
+$("ownInput").oninput = () => ownError("");
+$("ownInput").onkeydown = e => { if (e.key === "Enter") addOwnSite(); };
 $("resetStrategies").onclick = async () => {
   if (!await modal(t("reset_strategies_title"), t("reset_strategies_body"), t("reset_strategies_ok"), t("cancel"))) return;
   call("resetStrategies").then(() => { toast(t("reset_strategies_done")); refresh(); }, fail);
