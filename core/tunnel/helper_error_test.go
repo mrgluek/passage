@@ -46,7 +46,8 @@ func TestStartErrorHasNoPath(t *testing.T) {
 	if strings.Contains(got.Error(), "someone") || !strings.HasPrefix(got.Error(), "helper failed (start error") {
 		t.Fatal(got)
 	}
-	if !errors.Is(got, fs.ErrNotExist) {
+	// Windows reports a missing program differently: compare with the cause itself.
+	if !errors.Is(got, err) {
 		t.Fatal("cause is lost")
 	}
 	if s := shortError(got); s != got.Error() {
