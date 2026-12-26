@@ -75,6 +75,7 @@ type WSSClient struct {
 	params      links.WSSParams
 	httpClient  *http.Client
 	pin         *pinnedAddr
+	dialed      *atomic.Pointer[net.IP] // see notingDial; wss and http only
 	mu          sync.Mutex
 	closed      bool
 	sessions    []*wssSession
@@ -117,9 +118,10 @@ func NewWSSClient(params links.WSSParams) (*WSSClient, error) {
 		pin = newPinnedAddr(params.DialIP, host)
 		transport.DialContext = pin.DialContext
 	}
-	transport.DialContext = countingDial(transport.DialContext)
+	dialed := new(atomic.Pointer[net.IP])
+	transport.DialContext = notingDial(countingDial(transport.DialContext), dialed)
 	announceHTTP1(transport)
-	return &WSSClient{pin: pin, params: params, httpClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, life: life, cancel: cancel}, nil
+	return &WSSClient{dialed: dialed, pin: pin, params: params, httpClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, life: life, cancel: cancel}, nil
 }
 
 func wssKey(secret, salt []byte, info string) []byte {
@@ -342,6 +344,17 @@ func (c *WSSClient) dialWSSSession(ctx context.Context) (*wssSession, error) {
 		}
 		return nil, ctx.Err()
 	}
+}
+
+// lastDialed is the address of the last connection attempt, nil if unknown.
+func (c *WSSClient) lastDialed() net.IP {
+	if c.dialed == nil {
+		return nil
+	}
+	if ip := c.dialed.Load(); ip != nil {
+		return *ip
+	}
+	return nil
 }
 
 // received is the bytes read from the network by the live sessions.

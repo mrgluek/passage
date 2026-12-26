@@ -77,7 +77,8 @@ func TestCheckServerStages(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := stageNames(checkServer(context.Background(), tt.server)); got != tt.want {
+			stages, _ := checkServer(context.Background(), tt.server)
+			if got := stageNames(stages); got != tt.want {
 				t.Fatalf("stages %q, want %q", got, tt.want)
 			}
 		})
@@ -194,8 +195,8 @@ func TestCheckRouteRetriesStallOnFreshSession(t *testing.T) {
 	}
 	closed := false
 	server := routeServer{
-		fresh: func() (dialFunc, func(), error) {
-			return dialTo(srv.Listener.Addr().String()), func() { closed = true }, nil
+		fresh: func() (freshSession, error) {
+			return freshSession{dial: dialTo(srv.Listener.Addr().String()), close: func() { closed = true }}, nil
 		},
 		received: func() int64 { return 5000 },
 	}
@@ -209,9 +210,9 @@ func TestCheckRouteRetriesStallOnFreshSession(t *testing.T) {
 
 func TestCheckRouteAllRefusedSkipsFresh(t *testing.T) {
 	dial := func(context.Context, string, string) (net.Conn, error) { return nil, errDestinationRefused }
-	server := routeServer{fresh: func() (dialFunc, func(), error) {
+	server := routeServer{fresh: func() (freshSession, error) {
 		t.Fatal("fresh session after a refusal")
-		return nil, nil, nil
+		return freshSession{}, nil
 	}}
 	if got := stageNames(checkRoute(context.Background(), "wss", server, dial, []dataTarget{{addr: "a.example.org:443"}}).Stages); got != "data!" {
 		t.Fatalf("stages %q", got)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"time"
 )
 
 // Site failure stages for an exit that refused a destination.
@@ -116,6 +117,76 @@ func (t *Tunnel) countSite(entry *siteEntry, route string, attempts, wins int64)
 	}
 	s.Attempts += attempts
 	s.Wins += wins
+}
+
+// siteExitRuns bounds the runs kept for status. Their times are whole slots
+// of siteExitSlot and nothing finer is kept or implied by their order; a
+// connection in a run's last slot or the next one extends the run.
+const (
+	siteExitRuns = 64
+	siteExitSlot = 10 * time.Minute
+)
+
+// SiteExitRun is a stretch of time in which connections to one listed site
+// got their first reply through one tunnel route, so that a complaint's time
+// can be matched to an exit. Sites are numbers only, as in the log lines.
+type SiteExitRun struct {
+	Site        int       `json:"site"`  // "site #N" of the log lines
+	Via         string    `json:"via"`   // smart, tunnel or tunnel-only
+	Route       string    `json:"route"` // tunnel or tunnel:<route id>
+	From        time.Time `json:"from"`  // start of the first slot, UTC
+	To          time.Time `json:"to"`    // start of the last slot
+	Connections int64     `json:"connections"`
+}
+
+// noteSiteExit records that route carried a site's reply at now. The user's
+// own sites never use the tunnel and are left out.
+func (t *Tunnel) noteSiteExit(entry *siteEntry, route string, now time.Time) {
+	if entry.own {
+		return
+	}
+	at := now.UTC().Truncate(siteExitSlot)
+	l := t.siteDiag()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	oldest := 0
+	for i := range l.exits {
+		r := &l.exits[i]
+		if r.Site == entry.num && r.Route == route && at.Sub(r.To) <= siteExitSlot {
+			r.To = at
+			r.Connections++
+			return
+		}
+		if compareExitRuns(*r, l.exits[oldest]) < 0 {
+			oldest = i
+		}
+	}
+	run := SiteExitRun{Site: entry.num, Via: entry.via(), Route: route, From: at, To: at, Connections: 1}
+	if len(l.exits) >= siteExitRuns {
+		l.exits = slices.Delete(l.exits, oldest, oldest+1)
+	}
+	l.exits = append(l.exits, run)
+}
+
+// siteExits are the runs for status. They are sorted by what they show, not
+// by when they started: that order would tell more than the slots do.
+func (t *Tunnel) siteExits() []SiteExitRun {
+	if t.sites == nil || len(t.sites.entries) == 0 {
+		return nil
+	}
+	l := t.siteDiag()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := slices.Clone(l.exits)
+	slices.SortFunc(out, func(a, b SiteExitRun) int {
+		return cmp.Or(a.From.Compare(b.From), compareExitRuns(a, b))
+	})
+	return out
+}
+
+// compareExitRuns orders by what a run shows, the one that ended first first.
+func compareExitRuns(a, b SiteExitRun) int {
+	return cmp.Or(a.To.Compare(b.To), a.From.Compare(b.From), cmp.Compare(a.Site, b.Site), cmp.Compare(a.Route, b.Route))
 }
 
 // siteStats are the rows for status, in a fixed order.

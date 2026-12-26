@@ -9,6 +9,9 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,8 +25,10 @@ const (
 	checkTCPTimeout = 5 * time.Second
 	checkTLSTimeout = 5 * time.Second
 	checkAppTimeout = 5 * time.Second
-	checkMaxAddrs   = 4
-	checkDataLimit  = 256 << 10
+	// One handshake with a split hello; the plans run one after another.
+	checkSplitTimeout = 3 * time.Second
+	checkMaxAddrs     = 4
+	checkDataLimit    = 256 << 10
 	// A route that can retry on a fresh session keeps time for it.
 	checkDataRetryTimeout = 8 * time.Second
 )
@@ -40,6 +45,11 @@ type RouteCheck struct {
 // to app connect directly and end at the first failure; data goes through
 // the route itself, so it runs either way. fresh repeats a failed data stage
 // on a new session, where the route has sessions.
+//
+// When tls fails on an http or wss route, the same address is asked again in
+// other ways: tls-name with the endpoint's own name (when the route sends
+// another one), tls-split with the same name and the hello split, tls-other
+// with a reference name.
 type RouteStage struct {
 	Stage string `json:"stage"`
 	OK    bool   `json:"ok"`
@@ -52,6 +62,15 @@ type RouteStage struct {
 	// Received is what the route's sessions had read from the network when
 	// data failed.
 	Received int64 `json:"received,omitempty"`
+	// Addr is the kind of address the stage used, never the address itself:
+	// pinned (the route's dial_ip), resolved-v4 or resolved-v6. For data and
+	// fresh it is that of the route's last connection attempt.
+	Addr string `json:"addr,omitempty"`
+	// Plan is how tls-split sent the hello.
+	Plan string `json:"plan,omitempty"`
+	// TLSBytes, on a failed tls stage that had a connection, is what the
+	// server sent during the handshake: 0 is silence.
+	TLSBytes *int64 `json:"tls_bytes,omitempty"`
 }
 
 // routeServer is where a route connects first. A route without one, like
@@ -61,17 +80,28 @@ type routeServer struct {
 	name string // TLS name when addr has none of its own
 	tls  bool
 	app  func(context.Context) error // nil: nothing to check above TLS
-	// fresh, when set, gives a dial on a new session and a function to end it.
-	fresh    func() (dialFunc, func(), error)
+	// fresh, when set, opens a new session.
+	fresh    func() (freshSession, error)
 	received func() int64
+	// pinned is the address the route's sessions are pinned to, for lastAddr.
+	pinned string
+	// lastAddr is the kind of address of the route's last connection attempt.
+	lastAddr func() string
+	// retryNames: ask again with other names and a split hello when tls fails.
+	retryNames bool
+	host       string // the endpoint's own name
+	other      string // a reference name, for tls-other
+}
+
+// freshSession is a route's new session for one retry.
+type freshSession struct {
+	dial     dialFunc
+	lastAddr func() string // may be nil
+	close    func()
 }
 
 func wssServer(p links.WSSParams, client *WSSClient) routeServer {
-	s := urlServer(p.Endpoint)
-	if host, port, err := net.SplitHostPort(s.addr); err == nil {
-		s.addr = net.JoinHostPort(cmp.Or(p.DialIP, host), port)
-		s.name = cmp.Or(p.SNI, host)
-	}
+	s := webServer(p.Endpoint, p.DialIP, p.SNI)
 	return sessionServer(s, client, func() (*WSSClient, error) { return NewWSSClient(p) })
 }
 
@@ -93,25 +123,50 @@ func turnServer(p links.TURNParams, client *WSSClient) routeServer {
 }
 
 func httpServer(p links.HTTPParams, client *WSSClient) routeServer {
-	s := urlServer(p.Endpoint)
-	if host, port, err := net.SplitHostPort(s.addr); err == nil {
-		s.addr = net.JoinHostPort(cmp.Or(p.DialIP, host), port)
-		s.name = cmp.Or(p.SNI, host)
-	}
+	s := webServer(p.Endpoint, p.DialIP, p.SNI)
 	return sessionServer(s, client, func() (*WSSClient, error) { return NewHTTPClient(p) })
+}
+
+// webServer is where an http or wss route connects and which name it sends.
+func webServer(endpoint, dialIP, sni string) routeServer {
+	s := urlServer(endpoint)
+	if host, port, err := net.SplitHostPort(s.addr); err == nil {
+		s.addr = net.JoinHostPort(cmp.Or(dialIP, host), port)
+		s.name = cmp.Or(sni, host)
+		s.host, s.pinned, s.retryNames = host, dialIP, true
+		if dialIP == "" && net.ParseIP(host) != nil {
+			s.pinned = host
+		}
+	}
+	return s
 }
 
 func sessionServer(s routeServer, client *WSSClient, open func() (*WSSClient, error)) routeServer {
 	s.app = func(ctx context.Context) error { return probeSession(ctx, open) }
 	s.received = client.received
-	s.fresh = func() (dialFunc, func(), error) {
+	pinned := s.pinned
+	s.lastAddr = func() string { return addrKind(pinned, client.lastDialed()) }
+	s.fresh = func() (freshSession, error) {
 		c, err := open()
 		if err != nil {
-			return nil, nil, err
+			return freshSession{}, err
 		}
-		return c.DialContext, func() { c.Close() }, nil
+		return freshSession{c.DialContext, func() string { return addrKind(pinned, c.lastDialed()) }, func() { c.Close() }}, nil
 	}
 	return s
+}
+
+// addrKind names ip for a report without giving it away.
+func addrKind(pinned string, ip net.IP) string {
+	switch {
+	case ip == nil:
+		return ""
+	case ip.Equal(net.ParseIP(pinned)):
+		return "pinned"
+	case ip.To4() != nil:
+		return "resolved-v4"
+	}
+	return "resolved-v6"
 }
 
 func urlServer(raw string) routeServer {
@@ -148,9 +203,24 @@ type dataTarget struct {
 
 // checkRoute runs the direct stages against server, then the data stage
 // through dial. An exit may refuse a target, which says nothing about the
-// route, so the stage moves on to the next one.
-func checkRoute(ctx context.Context, name string, server routeServer, dial dialFunc, targets []dataTarget) RouteCheck {
-	c := RouteCheck{Route: name, Stages: checkServer(ctx, server)}
+// route, so the stage moves on to the next one. After a failed tls stage the
+// other handshakes run beside the data stage, within the same ctx.
+func checkRoute(ctx context.Context, name string, server routeServer, dial dialFunc, targets []dataTarget) (c RouteCheck) {
+	stages, failedTLS := checkServer(ctx, server)
+	c = RouteCheck{Route: name, Stages: stages}
+	if failedTLS != "" && server.retryNames {
+		at := len(stages) // they follow the failed tls stage
+		var again []RouteStage
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			again = retryHandshake(ctx, server, failedTLS, stages[at-1].Addr)
+		}()
+		defer func() {
+			<-done
+			c.Stages = slices.Insert(c.Stages, at, again...)
+		}()
+	}
 	if len(targets) == 0 {
 		return c
 	}
@@ -160,6 +230,9 @@ func checkRoute(ctx context.Context, name string, server routeServer, dial dialF
 	}
 	defer cancel()
 	s, rest := probeTargets(dataCtx, dial, targets, "data")
+	if server.lastAddr != nil {
+		s.Addr = server.lastAddr()
+	}
 	if s.OK || errors.Is(s.err, errDestinationRefused) || server.fresh == nil {
 		c.Stages = append(c.Stages, s.RouteStage)
 		return c
@@ -168,15 +241,105 @@ func checkRoute(ctx context.Context, name string, server routeServer, dial dialF
 		s.Received = server.received()
 	}
 	c.Stages = append(c.Stages, s.RouteStage)
-	freshDial, done, err := server.fresh()
+	session, err := server.fresh()
 	if err != nil {
 		c.Stages = append(c.Stages, newStage("fresh", time.Now(), err))
 		return c
 	}
-	defer done()
-	f, _ := probeTargets(ctx, freshDial, rest, "fresh")
+	defer session.close()
+	f, _ := probeTargets(ctx, session.dial, rest, "fresh")
+	if session.lastAddr != nil {
+		f.Addr = session.lastAddr()
+	}
 	c.Stages = append(c.Stages, f.RouteStage)
 	return c
+}
+
+// splitPlans are the smart strategies tls-split tries, in this order.
+var splitPlans = []string{"split:sni", "tlsfrag:1", "disorder:sni"}
+
+// retryHandshake asks addr, where the tls stage failed, again: with the
+// endpoint's own name, with the same hello split, and with a reference name.
+// The three run at once, the split plans one after another until one works.
+// The names and the address all come from the configuration.
+func retryHandshake(ctx context.Context, server routeServer, addr, kind string) []RouteStage {
+	plain := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}
+	var own, split, other []RouteStage
+	var wg sync.WaitGroup
+	run := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f()
+		}()
+	}
+	if server.host != server.name && server.host != "" && net.ParseIP(server.host) == nil {
+		run(func() {
+			own = append(own, handshakeStage(ctx, "tls-name", checkTLSTimeout, plain, addr, server.host, false))
+		})
+	}
+	run(func() {
+		all := smartStrategies()
+		for _, plan := range splitPlans {
+			i := slices.IndexFunc(all, func(s strategy) bool { return s.name == plan })
+			if i < 0 || ctx.Err() != nil {
+				continue
+			}
+			s := handshakeStage(ctx, "tls-split", checkSplitTimeout, all[i].dial, addr, server.name, false)
+			s.Plan = plan
+			split = append(split, s)
+			if s.OK {
+				return
+			}
+		}
+	})
+	if server.other != "" && server.other != server.name && server.other != server.host {
+		run(func() {
+			other = append(other, handshakeStage(ctx, "tls-other", checkTLSTimeout, plain, addr, server.other, true))
+		})
+	}
+	wg.Wait()
+	all := slices.Concat(own, split, other)
+	for i := range all {
+		all[i].Addr = kind // the same address as the failed tls stage
+	}
+	return all
+}
+
+// handshakeStage is one TLS handshake with addr. anyAnswer counts an alert
+// or any certificate as an answer, for a name the server does not hold.
+func handshakeStage(ctx context.Context, stage string, limit time.Duration, dial dialFunc, addr, sni string, anyAnswer bool) RouteStage {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
+	var got *countingConn
+	conn, err := dial(ctx, "tcp", addr)
+	if err == nil {
+		defer conn.Close()
+		got = &countingConn{Conn: conn}
+		err = tls.Client(got, &tls.Config{ServerName: sni, MinVersion: tls.VersionTLS12, RootCAs: probeRoots, InsecureSkipVerify: anyAnswer}).HandshakeContext(ctx)
+		if anyAnswer && err != nil && strings.Contains(err.Error(), "remote error") {
+			err = nil
+		}
+	}
+	s := newStage(stage, start, err)
+	if err != nil && got != nil {
+		n := got.n.Load()
+		s.TLSBytes = &n
+	}
+	return s
+}
+
+// referenceName is the first reference target's name, "" if none.
+func referenceName(references []string) string {
+	for _, hp := range references {
+		if h, _, err := net.SplitHostPort(hp); err == nil && h != "" && net.ParseIP(h) == nil {
+			return h
+		}
+	}
+	return ""
 }
 
 // targetsResult is a data stage and the error behind it.
@@ -230,8 +393,9 @@ func newStage(stage string, start time.Time, err error) RouteStage {
 	return s
 }
 
-func checkServer(ctx context.Context, server routeServer) []RouteStage {
-	var stages []RouteStage
+// checkServer runs the direct stages. failedTLS is the address of a
+// connection whose handshake failed, "" otherwise.
+func checkServer(ctx context.Context, server routeServer) (stages []RouteStage, failedTLS string) {
 	// step runs one stage and says whether the next may run.
 	step := func(stage string, limit time.Duration, f func(context.Context) error) bool {
 		cctx, cancel := context.WithTimeout(ctx, limit)
@@ -245,9 +409,9 @@ func checkServer(ctx context.Context, server routeServer) []RouteStage {
 	if err != nil {
 		if server.addr == "" && server.app != nil {
 			step("app", checkAppTimeout, server.app)
-			return stages
+			return stages, ""
 		}
-		return nil
+		return nil, ""
 	}
 	ips := []net.IP{net.ParseIP(host)}
 	if ips[0] == nil {
@@ -256,7 +420,7 @@ func checkServer(ctx context.Context, server routeServer) []RouteStage {
 			return err
 		})
 		if !ok {
-			return stages
+			return stages, ""
 		}
 	}
 	var conn net.Conn
@@ -264,22 +428,40 @@ func checkServer(ctx context.Context, server routeServer) []RouteStage {
 		conn, err = dialFirst(c, ips, port)
 		return err
 	})
+	// The kind of the address connected to, or of the last one tried.
+	var ip net.IP
+	if ok {
+		if a, isTCP := conn.RemoteAddr().(*net.TCPAddr); isTCP {
+			ip = a.IP
+		}
+	} else if len(ips) > 0 {
+		ip = ips[min(len(ips), checkMaxAddrs)-1]
+	}
+	kind := addrKind("", ip)
+	if net.ParseIP(host) != nil && kind != "" {
+		kind = "pinned" // the route gives the address itself: no lookup
+	}
+	stages[len(stages)-1].Addr = kind
 	if !ok {
-		return stages
+		return stages, ""
 	}
 	defer conn.Close()
 	if server.tls {
+		got := &countingConn{Conn: conn}
 		ok = step("tls", checkTLSTimeout, func(c context.Context) error {
-			return tls.Client(conn, &tls.Config{ServerName: cmp.Or(server.name, host), MinVersion: tls.VersionTLS12, RootCAs: probeRoots}).HandshakeContext(c)
+			return tls.Client(got, &tls.Config{ServerName: cmp.Or(server.name, host), MinVersion: tls.VersionTLS12, RootCAs: probeRoots}).HandshakeContext(c)
 		})
+		stages[len(stages)-1].Addr = kind
 		if !ok {
-			return stages
+			n := got.n.Load()
+			stages[len(stages)-1].TLSBytes = &n
+			return stages, conn.RemoteAddr().String()
 		}
 	}
 	if server.app != nil {
 		step("app", checkAppTimeout, server.app)
 	}
-	return stages
+	return stages, ""
 }
 
 // dialFirst tries the addresses in turn, sharing the time so one that never
@@ -318,6 +500,27 @@ func countingDial(dial dialFunc) dialFunc {
 			return nil, err
 		}
 		return &countingConn{Conn: c}, nil
+	}
+}
+
+// notingDial keeps the address of the last connection attempt in last, for
+// the network test. The connection is passed on as it is.
+func notingDial(dial dialFunc, last *atomic.Pointer[net.IP]) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		var at net.Addr
+		var op *net.OpError
+		if err == nil {
+			at = c.RemoteAddr()
+		} else if errors.As(err, &op) {
+			at = op.Addr
+		}
+		if a, ok := at.(*net.TCPAddr); ok {
+			last.Store(&a.IP)
+		} else {
+			last.Store(nil)
+		}
+		return c, err
 	}
 }
 

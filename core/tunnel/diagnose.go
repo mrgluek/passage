@@ -125,6 +125,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 		via = probeTLSVia
 	}
 	routes := t.routes()
+	reference := referenceName(t.cfg.References)
 	t.mu.Unlock()
 
 	picked, siteAddrs, notTested := t.diagPickSites(sites, own)
@@ -215,7 +216,9 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 			defer wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			d.Checks[i] = checkRoute(cctx, w.name, w.server, w.dial, data)
+			server := w.server
+			server.other = reference
+			d.Checks[i] = checkRoute(cctx, w.name, server, w.dial, data)
 			d.Checks[i].Exit = w.exit
 		}()
 	}
