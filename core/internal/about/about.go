@@ -6,6 +6,7 @@ package about
 import (
 	"cmp"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/mrgluek/passage/core/tunnel"
@@ -69,6 +70,12 @@ var texts = map[string]map[string]string{
 		"unreadable": "dumbpipe-over-chatmail did not report its version; this build needs %s.",
 		"differs":    "dumbpipe-over-chatmail is %s; this build needs %s. Reinstall Passage.",
 		"versions":   "Versions: soar %s, dumbpipe-over-chatmail %s, iroh %s",
+
+		"did_not_start": "dumbpipe-over-chatmail did not start (%s). %s",
+		"hint_file":     "Windows cannot find a file it needs. Update or reinstall Passage.",
+		"hint_blocked":  "Antivirus or a Windows security setting may be blocking passage-iroh.exe. Allow it, then restart Passage.",
+		"hint_timeout":  "It did not answer in time, perhaps while antivirus checked it. Restart Passage.",
+		"hint_other":    "Reinstall Passage. If it happens again, send a report.",
 	},
 	"ru": {
 		"app":        "Passage %s",
@@ -84,6 +91,12 @@ var texts = map[string]map[string]string{
 		"unreadable": "dumbpipe-over-chatmail не сообщил версию; этой сборке нужен %s.",
 		"differs":    "dumbpipe-over-chatmail: %s; этой сборке нужен %s. Переустановите Passage.",
 		"versions":   "Версии: soar %s, dumbpipe-over-chatmail %s, iroh %s",
+
+		"did_not_start": "dumbpipe-over-chatmail не запустился (%s). %s",
+		"hint_file":     "Windows не находит нужный ему файл. Обновите или переустановите Passage.",
+		"hint_blocked":  "Возможно, passage-iroh.exe блокирует антивирус или защита Windows. Разрешите его и перезапустите Passage.",
+		"hint_timeout":  "Ответа не было вовремя: возможно, файл проверял антивирус. Перезапустите Passage.",
+		"hint_other":    "Переустановите Passage. Если это повторится, отправьте отчёт.",
 	},
 }
 
@@ -120,11 +133,36 @@ func Warning(lang string, h tunnel.HelperInfo) string {
 	case "missing":
 		return fmt.Sprintf(t["missing"], expected)
 	case "unreadable":
-		return fmt.Sprintf(t["unreadable"], expected)
+		switch h.Error {
+		case "":
+			return fmt.Sprintf(t["unreadable"], expected)
+		case "unexpected output":
+			return fmt.Sprintf(t["unreadable"], expected) + " (" + h.Error + ")"
+		}
+		return fmt.Sprintf(t["did_not_start"], h.Error, t[hint(runtime.GOOS, h.Error)])
 	case "differs":
 		return fmt.Sprintf(t["differs"], h.Label, expected)
 	}
 	return ""
+}
+
+// hint picks the advice for a helper that did not start. The numbers are
+// Windows ones: missing DLL or entry point, and the refusals of access,
+// antivirus, group policy and application control.
+func hint(goos, class string) string {
+	if class == "timeout" {
+		return "hint_timeout"
+	}
+	if goos == "windows" {
+		switch class {
+		case "exit 0xC0000135", "exit 0xC0000139":
+			return "hint_file"
+		case "start error 5", "start error 225", "start error 1260", "start error 4551",
+			"exit 0xC0000022", "exit 0xC0000428":
+			return "hint_blocked"
+		}
+	}
+	return "hint_other"
 }
 
 // Label is the helper's version line for the report header (English, as the
@@ -133,6 +171,8 @@ func Label(h tunnel.HelperInfo) string {
 	switch {
 	case !h.Found:
 		return "not found"
+	case !h.Read && h.Error != "":
+		return "no version answer (" + h.Error + ")"
 	case !h.Read:
 		return "no version answer"
 	}

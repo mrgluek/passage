@@ -137,3 +137,31 @@ func TestLabelAndVersionText(t *testing.T) {
 		t.Fatalf("version text:\n%s", text)
 	}
 }
+
+func TestHelperThatDidNotStartSaysWhy(t *testing.T) {
+	h := tunnel.HelperInfo{Found: true, Error: "exit 0xC0000135"}
+	if got := Label(h); got != "no version answer (exit 0xC0000135)" {
+		t.Fatal(got)
+	}
+	for _, lang := range []string{"en", "ru"} {
+		if w := Warning(lang, h); !strings.Contains(w, "exit 0xC0000135") || strings.Contains(w, "%") {
+			t.Errorf("%s warning: %q", lang, w)
+		}
+	}
+	h.Error = "unexpected output"
+	if w := Warning("en", h); !strings.Contains(w, "did not report its version") || !strings.Contains(w, "unexpected output") {
+		t.Fatal(w)
+	}
+	for _, c := range []struct{ goos, class, want string }{
+		{"windows", "exit 0xC0000135", "hint_file"},
+		{"windows", "start error 225", "hint_blocked"},
+		{"windows", "start error 4551", "hint_blocked"},
+		{"linux", "start error 5", "hint_other"},
+		{"darwin", "timeout", "hint_timeout"},
+		{"windows", "exit 0x00000001", "hint_other"},
+	} {
+		if got := hint(c.goos, c.class); got != c.want {
+			t.Errorf("hint(%s, %q) = %s", c.goos, c.class, got)
+		}
+	}
+}

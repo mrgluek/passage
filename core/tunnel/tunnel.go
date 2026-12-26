@@ -3528,7 +3528,7 @@ func (t *Tunnel) readHelper() {
 	case "missing":
 		t.log.add("helper: not found (expected %s)", h.Expected)
 	case "unreadable":
-		t.log.add("helper: no version answer (expected %s)", h.Expected)
+		t.log.add("helper: no version answer (%s), expected %s", cmp.Or(h.Error, "?"), h.Expected)
 	case "differs":
 		t.log.add("helper: %s differs from this build (expected %s)", h.Label, h.Expected)
 	default:

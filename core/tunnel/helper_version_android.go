@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -43,6 +44,7 @@ func runHelperVersion(ctx context.Context, path string, timeout time.Duration) (
 		return "", err
 	}
 	var mu sync.Mutex
+	var timedOut atomic.Bool
 	reaped := false
 	kill := func() {
 		mu.Lock()
@@ -52,14 +54,17 @@ func runHelperVersion(ctx context.Context, path string, timeout time.Duration) (
 		mu.Unlock()
 		reader.Close()
 	}
-	timer := time.AfterFunc(timeout, kill)
+	timer := time.AfterFunc(timeout, func() {
+		timedOut.Store(true)
+		kill()
+	})
 	defer timer.Stop()
 	stop := context.AfterFunc(ctx, kill)
 	defer stop()
 	out, err := io.ReadAll(io.LimitReader(reader, 4096))
 	reader.Close() // a child that keeps writing gets SIGPIPE, not a full pipe
+	var status syscall.WaitStatus
 	for {
-		var status syscall.WaitStatus
 		mu.Lock()
 		wpid, e := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
 		if wpid == pid || (e != nil && e != syscall.EINTR) {
@@ -70,6 +75,14 @@ func runHelperVersion(ctx context.Context, path string, timeout time.Duration) (
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	switch {
+	case timedOut.Load():
+		return string(out), context.DeadlineExceeded
+	case ctx.Err() != nil:
+		return string(out), ctx.Err()
+	case status.Signaled() || status.ExitStatus() != 0:
+		return string(out), &helperExitError{exitClass(status)}
 	}
 	return string(out), err
 }
