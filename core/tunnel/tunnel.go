@@ -367,11 +367,15 @@ type routeStats struct {
 	Quiet int64 `json:"quiet,omitempty"`
 	// Later counts connections closed after a later quiet period; they are
 	// not in Fails.
-	Later  int64  `json:"later,omitempty"`
-	State  string `json:"state,omitempty"`
-	Reason string `json:"reason,omitempty"`
-	Up     int64  `json:"up"`
-	Down   int64  `json:"down"`
+	Later int64 `json:"later,omitempty"`
+	// Of those in Later: LaterUnacked were closed with data still in the send
+	// queue, LaterQueueUnknown with a queue that could not be read.
+	LaterUnacked      int64  `json:"later_unacked,omitempty"`
+	LaterQueueUnknown int64  `json:"later_queue_unknown,omitempty"`
+	State             string `json:"state,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	Up                int64  `json:"up"`
+	Down              int64  `json:"down"`
 }
 
 type probeResult struct {
@@ -1437,6 +1441,9 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 			}
 			poolFeedbackNote(raw, detail, true, first)
 			t.connectionFeedbackNote(g, route, key, connectionRoute(raw, route), detail, true, first)
+			if !first {
+				t.noteLaterQueue(route, watcher.stallQueued)
+			}
 			c.Close()
 		}, func() bool {
 			age, got := time.Since(start), down.Load()
@@ -1462,11 +1469,15 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 				})
 		}
 		logVerdict := stallVerdictFilter()
-		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration) {
+		watcher.decide = func(verdict string, written int64, queued int, quiet time.Duration, stuck *stuckQueue) {
 			if !logVerdict(verdict) {
 				return
 			}
-			t.log.add("%s", stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet))
+			line := stallCheckLine(connectionRoute(raw, route), verdict, written, queued, quiet)
+			if stuck != nil {
+				line += stuck.String()
+			}
+			t.log.add("%s", line)
 		}
 		watcher.watchFreeze(func(kb int64) {
 			t.noteFreeze(freezeGroupName(g), route.String(), kb, raw, route == RouteTunnel)
@@ -3410,6 +3421,19 @@ func (t *Tunnel) connectionFeedbackOpts(g *group, r Route, key, via, note string
 			// Wake the monitor, keeping the minimum gap between rounds.
 			t.kickProbe()
 		}
+	}
+}
+
+// noteLaterQueue records, next to Later, what the send queue held when a
+// connection was closed after a later quiet period (queued -1: unknown).
+func (t *Tunnel) noteLaterQueue(r Route, queued int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case queued > 0:
+		t.stats[r].LaterUnacked++
+	case queued < 0:
+		t.stats[r].LaterQueueUnknown++
 	}
 }
 

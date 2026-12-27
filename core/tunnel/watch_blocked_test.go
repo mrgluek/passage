@@ -19,7 +19,7 @@ func blockedWatch(t *testing.T, queue func() int, acked func() uint64) (c *respo
 	var once sync.Once
 	c = watchResponses(a, nil, func(bool) { once.Do(func() { close(stalled) }) }).(*responseWatch)
 	c.unsent = func() (int, bool) { return queue(), true }
-	c.acked = func() (uint64, bool) { return acked(), true }
+	c.tcp = func() tcpState { return tcpState{progress: acked(), progressOK: true, acked: true} }
 	t.Cleanup(func() { c.Close(); b.Close() })
 	return c, b, stalled
 }
@@ -108,7 +108,7 @@ func loopbackWatch(t *testing.T) (c *responseWatch, peer *net.TCPConn, stalled c
 	}
 	peer = (<-accepted).(*net.TCPConn)
 	t.Cleanup(func() { raw.Close(); peer.Close() })
-	if _, ok := ackedBytes(raw); !ok {
+	if !tcpStateOf(raw).progressOK {
 		t.Skip("acknowledged bytes not readable on this system")
 	}
 	stalled = make(chan struct{})

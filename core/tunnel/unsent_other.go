@@ -4,8 +4,8 @@ package tunnel
 
 import "syscall"
 
-// sockAcked: this system gives no acknowledged count.
-func sockAcked(syscall.Conn) (uint64, bool) { return 0, false }
+// sockTCPState: this system tells nothing.
+func sockTCPState(syscall.Conn) tcpState { return tcpState{} }
 
 // sockUnsent: this system gives no send queue length.
 func sockUnsent(syscall.Conn) (int, bool) { return 0, false }
