@@ -53,6 +53,7 @@ func (t *Tunnel) watchTrial(c net.Conn, trial *groupTrial) *trialConn {
 			tc.finish(true)
 		} else {
 			t.connectionFeedback(trial.group, trial.route, "trial", true, false)
+			t.noteLaterQueue(trial.route, w.stallQueued)
 		}
 		if tc.local != nil {
 			tc.local.Close()

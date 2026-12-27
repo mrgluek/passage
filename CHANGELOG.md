@@ -18,6 +18,7 @@
 - A quiet connection that stayed on a slower route after the direct way recovered, keeping an Android phone awake, is now reconnected.
 - Reports: the event history now also records route changes, what keeps the phone awake and which helper was restarted.
 - The `passage-iroh` helper no longer keeps memory for connections that have closed.
+- Report: when a connection is closed for getting no reply while data it sent is still queued, the report now says whether any of it was acknowledged since the last check, how many retransmissions there were and how long ago the last acknowledgement came, where the system tells. Route statistics count these closes (`later_unacked`), and those where the queue could not be read (`later_queue_unknown`). What gets closed does not change.
 
 ## 0.9.26
 

@@ -40,8 +40,8 @@ var firstResponseTimeout = defaultFirstResponseTimeout
 // unsentOf reads the send queue; tests replace it.
 var unsentOf = unsentBytes
 
-// ackedOf reads how much the server has taken; tests replace it.
-var ackedOf = ackedBytes
+// tcpOf reads the TCP state; tests replace it.
+var tcpOf = tcpStateOf
 
 var responseStallTimeout = defaultResponseStallTimeout
 
@@ -76,21 +76,26 @@ type responseWatch struct {
 	// delivering, the wait is not for a reply yet.
 	queueSeen  bool
 	lastQueued int
+	lastTCP    tcpState
+	// stallQueued is the queue at the "stalled" decision (-1 unknown), set
+	// before stalled runs.
+	stallQueued int
 	// While a write runs, writeTimer looks at it once a period: the queue,
 	// the acknowledged bytes and the server reads of the last look.
 	writeTimer *time.Timer
 	writeGen   uint64
 	writeSeen  bool
 	writeQueue int
-	writeAcked uint64
+	writeTCP   tcpState
 	writeReads uint64
-	// acked returns the bytes the server has acknowledged; ok false when
-	// unknown, and then a running write is never judged.
-	acked func() (uint64, bool)
+	// tcp returns the TCP state; while its progress is unknown a running
+	// write is never judged.
+	tcp func() tcpState
 	// decide, when set, gets each expiry decision: "waiting", "kept" or
 	// "stalled", the bytes written, the bytes still queued (-1 unknown) and
-	// the time since the last server byte (zero when none).
-	decide func(verdict string, written int64, queued int, quiet time.Duration)
+	// the time since the last server byte (zero when none). stuck is set only
+	// for "stalled" with bytes still queued.
+	decide func(verdict string, written int64, queued int, quiet time.Duration, stuck *stuckQueue)
 	// deferSuccess: the first server byte is not a success; success runs when
 	// a read starts with a TLS record (plain-start ports, greeting first).
 	deferSuccess bool
@@ -168,7 +173,7 @@ func watchResponses(c net.Conn, success func(), stalled func(bool)) net.Conn {
 func watchResponsesKeep(c net.Conn, success func(), stalled func(bool), keepLate func() bool) net.Conn {
 	w := &responseWatch{Conn: c, first: true, firstLimit: firstResponseTimeout, laterLimit: responseStallTimeout, success: success, stalled: stalled, keepLate: keepLate}
 	w.unsent = func() (int, bool) { return unsentOf(c) }
-	w.acked = func() (uint64, bool) { return ackedOf(c) }
+	w.tcp = func() tcpState { return tcpOf(c) }
 	return w
 }
 
@@ -199,13 +204,36 @@ func stallCheckLine(route, verdict string, written int64, queued int, quiet time
 	return line + ", no server byte yet"
 }
 
+// stuckQueue describes a send queue that was not empty at a stall: its length
+// at the previous look and the TCP state at both looks.
+type stuckQueue struct {
+	queuedBefore int
+	before, now  tcpState
+}
+
+// String words the rest of the stall check line; what the system does not
+// tell is "unknown".
+func (s *stuckQueue) String() string {
+	acked, retrans, lastAck := "unknown", "unknown", "unknown"
+	if s.before.acked && s.now.acked && s.now.progress >= s.before.progress {
+		acked = fmt.Sprintf("%d B", s.now.progress-s.before.progress)
+	}
+	if s.now.retransOK {
+		retrans = fmt.Sprint(s.now.retrans)
+	}
+	if s.now.lastAckOK {
+		lastAck = fmt.Sprintf("%d s ago", int(s.now.lastAck.Seconds()))
+	}
+	return fmt.Sprintf(", queued at the previous look %d B, acked since then %s, retransmits %s, last ACK %s", s.queuedBefore, acked, retrans, lastAck)
+}
+
 // report passes a decision to w.decide.
-func (c *responseWatch) report(verdict string, queued int) {
+func (c *responseWatch) report(verdict string, queued int, stuck *stuckQueue) {
 	if c.decide == nil {
 		return
 	}
 	read, _ := c.quiet()
-	c.decide(verdict, c.written.Load(), queued, read)
+	c.decide(verdict, c.written.Load(), queued, read, stuck)
 }
 func (c *responseWatch) stopTimerLocked() {
 	c.generation++
@@ -237,7 +265,7 @@ func (c *responseWatch) stopWriteTimerLocked() {
 
 func (c *responseWatch) armWriteLocked() {
 	c.stopWriteTimerLocked()
-	if c.closed || c.writing == 0 || c.unsent == nil || c.acked == nil {
+	if c.closed || c.writing == 0 || c.unsent == nil || c.tcp == nil {
 		return
 	}
 	generation := c.writeGen
@@ -257,25 +285,27 @@ func (c *responseWatch) expireWrite(generation uint64) {
 	}
 	c.mu.Unlock()
 	queued, queueOK := c.unsent()
-	acked, ackOK := c.acked()
+	tcp := c.tcp()
 	c.mu.Lock()
-	if !live() || !queueOK || !ackOK {
+	if !live() || !queueOK || !tcp.progressOK {
 		c.mu.Unlock()
 		return
 	}
-	if queued <= 0 || !c.writeSeen || queued != c.writeQueue || acked != c.writeAcked || c.reads != c.writeReads {
-		c.writeSeen, c.writeQueue, c.writeAcked, c.writeReads = queued > 0, queued, acked, c.reads
+	if queued <= 0 || !c.writeSeen || queued != c.writeQueue || tcp.progress != c.writeTCP.progress || c.reads != c.writeReads {
+		c.writeSeen, c.writeQueue, c.writeTCP, c.writeReads = queued > 0, queued, tcp, c.reads
 		c.armWriteLocked()
 		c.mu.Unlock()
-		c.report("waiting", queued)
+		c.report("waiting", queued, nil)
 		return
 	}
+	stuck := &stuckQueue{queuedBefore: c.writeQueue, before: c.writeTCP, now: tcp}
+	c.stallQueued = queued
 	c.closed = true
 	c.stopTimerLocked()
 	c.stopWriteTimerLocked()
 	first := c.first
 	c.mu.Unlock()
-	c.report("stalled", queued)
+	c.report("stalled", queued, stuck)
 	c.stalled(first)
 	c.Conn.Close()
 }
@@ -283,7 +313,7 @@ func (c *responseWatch) expireWrite(generation uint64) {
 // waitAgain reports a "waiting" decision, then starts the next period unless
 // something else has touched the watch meanwhile.
 func (c *responseWatch) waitAgain(generation uint64, queued int) {
-	c.report("waiting", queued)
+	c.report("waiting", queued, nil)
 	c.mu.Lock()
 	if c.generation == generation {
 		c.armLocked()
@@ -292,7 +322,8 @@ func (c *responseWatch) waitAgain(generation uint64, queued int) {
 }
 
 // expire handles the end of a quiet period. It runs once per period per
-// connection that waited for a reply: at most one send-queue read.
+// connection that waited for a reply: at most one send-queue read and, when
+// bytes are queued, one TCP state read.
 func (c *responseWatch) expire(generation uint64) {
 	live := func() bool { return c.pending && !c.closed && c.writing == 0 && c.generation == generation }
 	c.mu.Lock()
@@ -301,9 +332,13 @@ func (c *responseWatch) expire(generation uint64) {
 		return
 	}
 	queued := -1
+	var tcp tcpState
 	if c.unsent != nil {
 		c.mu.Unlock()
 		q, ok := c.unsent()
+		if ok && q > 0 && c.tcp != nil {
+			tcp = c.tcp()
+		}
 		c.mu.Lock()
 		if !live() {
 			c.mu.Unlock()
@@ -313,7 +348,7 @@ func (c *responseWatch) expire(generation uint64) {
 			queued = q
 		}
 		if queued > 0 && (!c.queueSeen || queued < c.lastQueued) {
-			c.queueSeen, c.lastQueued = true, queued
+			c.queueSeen, c.lastQueued, c.lastTCP = true, queued, tcp
 			c.mu.Unlock()
 			c.waitAgain(generation, queued)
 			return
@@ -340,14 +375,20 @@ func (c *responseWatch) expire(generation uint64) {
 		if keep {
 			c.pending = false // wait for the next write
 			c.mu.Unlock()
-			c.report("kept", queued)
+			c.report("kept", queued, nil)
 			return
 		}
 	}
 	c.closed = true
 	first := c.first
+	// A queue that reaches here was seen before: it was not empty then either.
+	var stuck *stuckQueue
+	if queued > 0 {
+		stuck = &stuckQueue{queuedBefore: c.lastQueued, before: c.lastTCP, now: tcp}
+	}
+	c.stallQueued = queued
 	c.mu.Unlock()
-	c.report("stalled", queued)
+	c.report("stalled", queued, stuck)
 	c.stalled(first)
 	c.Conn.Close()
 }

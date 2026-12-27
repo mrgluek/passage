@@ -52,7 +52,7 @@ func uploadWatch(t *testing.T, steps []int) (c *responseWatch, peer net.Conn, st
 		defer mu.Unlock()
 		return slices.Clone(got)
 	}
-	c.decide = func(v string, written int64, queued int, quiet time.Duration) {
+	c.decide = func(v string, written int64, queued int, quiet time.Duration, stuck *stuckQueue) {
 		mu.Lock()
 		got = append(got, v)
 		mu.Unlock()
