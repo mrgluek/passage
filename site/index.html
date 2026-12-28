@@ -31,8 +31,18 @@
 <main class="wrap">
   <section class="hero">
     <h1><span class="en">You shall pass.</span><span class="ru">Ты пройдёшь.</span></h1>
+    <!-- linux-app -->
+    <p class="en">A local SOCKS5 proxy for messaging apps on Android, Windows, Linux and macOS. Apps connect to it on <code>127.0.0.1</code>, and Passage picks the best available connection for them automatically. Android, Windows 10+, macOS 13+ and Linux have an app; Linux, macOS and Windows can run it as <code>passage-cli</code>.</p>
+    <!-- /linux-app -->
+    <!-- no-linux-app -->
     <p class="en">A local SOCKS5 proxy for messaging apps on Android, Windows, Linux and macOS. Apps connect to it on <code>127.0.0.1</code>, and Passage picks the best available connection for them automatically. Android, Windows 10+ and macOS 13+ have an app; Linux, macOS and Windows can run it as <code>passage-cli</code>.</p>
+    <!-- /no-linux-app -->
+    <!-- linux-app -->
+    <p class="ru">Локальный SOCKS5-прокси для мессенджеров на Android, Windows, Linux и macOS. Приложения подключаются к нему на <code>127.0.0.1</code>, а Passage сам выбирает для них лучшее доступное соединение. Для Android, Windows 10+, macOS 13+ и Linux есть приложение; на Linux, macOS и Windows можно запустить <code>passage-cli</code>.</p>
+    <!-- /linux-app -->
+    <!-- no-linux-app -->
     <p class="ru">Локальный SOCKS5-прокси для мессенджеров на Android, Windows, Linux и macOS. Приложения подключаются к нему на <code>127.0.0.1</code>, а Passage сам выбирает для них лучшее доступное соединение. Для Android, Windows 10+ и macOS 13+ есть приложение; на Linux, macOS и Windows можно запустить <code>passage-cli</code>.</p>
+    <!-- /no-linux-app -->
   </section>
 
   <section id="connect" hidden>
@@ -79,6 +89,10 @@
       <a class="button" href="{{RELEASE}}/passage-{{VERSION}}-windows-amd64.zip">Windows <small>x64</small></a>
       <a class="button" href="{{RELEASE}}/passage-{{VERSION}}-darwin-arm64.zip">macOS <small>Apple silicon</small></a>
       <a class="button" href="{{RELEASE}}/passage-{{VERSION}}-darwin-amd64.zip">macOS <small>Intel</small></a>
+      <!-- linux-app -->
+      <a class="button" href="{{RELEASE}}/passage-{{VERSION}}-linux-amd64.tar.gz">Linux <small>x64</small></a>
+      <a class="button" href="{{RELEASE}}/passage-{{VERSION}}-linux-arm64.tar.gz">Linux <small>arm64</small></a>
+      <!-- /linux-app -->
     </div>
     <h3><span class="en">Windows</span><span class="ru">Windows</span></h3>
     <p class="en">Windows 10 or later: unpack the archive and run <code>passage.exe</code>, nothing else to install. It stays in the notification area when its window is closed. Settings (<code>passage.ini</code>) are kept in the same folder; the link is stored there encrypted, with its key in <code>portable.bin</code>, so keep that folder private. To update the link, put a new <code>link.txt</code> there: Passage reads it, stores it encrypted and deletes the file.</p>
@@ -100,6 +114,11 @@
 open /Applications/Passage.app</code></pre>
     <p class="muted en">Adjust the path if you installed it elsewhere. This only removes quarantine from Passage; it does not disable Gatekeeper.</p>
     <p class="muted ru">Если приложение установлено в другой папке, измените путь. Команда снимает карантин только с Passage и не отключает Gatekeeper.</p>
+    <!-- linux-app -->
+    <h3><span class="en">Linux</span><span class="ru">Linux</span></h3>
+    <p class="en">64-bit Linux with a desktop: unpack the archive into a folder where it can stay and run <code>passage</code>, nothing else to install. The window opens in your default browser, with a tray icon where the desktop has a system tray. Keep <code>passage-iroh</code> in the same folder. The app updates itself; to remove it, run <code>passage -uninstall</code>.</p>
+    <p class="ru">64-битный Linux с рабочим столом: распакуйте архив в папку, где он может остаться, и запустите <code>passage</code>, ничего доустанавливать не нужно. Окно открывается в вашем браузере, а там, где есть системный лоток, появляется значок. <code>passage-iroh</code> держите в той же папке. Приложение обновляется само; чтобы удалить его, выполните <code>passage -uninstall</code>.</p>
+    <!-- /linux-app -->
   </section>
 
   <section id="cli">

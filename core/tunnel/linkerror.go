@@ -48,7 +48,7 @@ func badLink(err error) error {
 		code = LinkNotALink
 	case strings.Contains(s, "update Passage"):
 		code = LinkNewer
-	case strings.Contains(s, "installed route"):
+	case strings.Contains(s, "installed route limit"), strings.Contains(s, "too many installed routes"):
 		code = LinkRouteLimit
 	}
 	return &linkError{code, err}

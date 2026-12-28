@@ -20,7 +20,10 @@ func LocalEndpoints(s string) string {
 	return localEndpoint.ReplaceAllString(s, Address+"->")
 }
 
+// Secrets masks credentials and links, and writes the home directory, which
+// carries the user's name, as "~".
 func Secrets(s string) string {
+	s = hideHome(s, homeDir)
 	s = secret.ReplaceAllString(s, "${1}[redacted]")
 	return link.ReplaceAllString(s, "[link]")
 }

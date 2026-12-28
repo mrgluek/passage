@@ -39,6 +39,8 @@ func TestLinkErrorCode(t *testing.T) {
 		"unsupported required feature: update Passage": LinkNewer,
 		"no supported routes: update Passage":          LinkNewer,
 		"installed route limit":                        LinkRouteLimit,
+		"too many installed routes":                    LinkRouteLimit,
+		"unsupported or duplicate installed route":     LinkDamaged,
 		"invalid CBOR":                                 LinkDamaged,
 		"not a v2 link":                                LinkNotALink,
 	} {

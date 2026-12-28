@@ -83,7 +83,13 @@ python3 - "$repo_url?fingerprint=$fingerprint" "$out/fdroid/qr.svg" <<'EOF'
 import sys, qrcode, qrcode.image.svg
 qrcode.make(sys.argv[1], image_factory=qrcode.image.svg.SvgPathFillImage, border=1).save(sys.argv[2])
 EOF
-sed -e "s#{{VERSION}}#$version#g" \
+# The page offers the Linux app only when the release has its archives.
+block=no-linux-app
+if [ ! -f "$apks/passage-$version-linux-amd64.tar.gz" ] || [ ! -f "$apks/passage-$version-linux-arm64.tar.gz" ]; then
+  block=linux-app
+fi
+sed -e "/<!-- $block -->/,/<!-- \/$block -->/d" \
+  -e "s#{{VERSION}}#$version#g" \
   -e "s#{{RELEASE}}#https://github.com/mrgluek/passage/releases/download/v$version#g" \
   -e "s#{{REPO_URL}}#$repo_url#g" \
   -e "s#{{REPO_LINK}}#fdroidrepos://${repo_url#https://}?fingerprint=$fingerprint#g" \

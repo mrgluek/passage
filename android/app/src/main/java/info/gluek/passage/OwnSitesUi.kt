@@ -20,7 +20,7 @@ import org.json.JSONObject
  * them (tunnel.OwnSiteRows); the list stays in the app's private settings.
  */
 object OwnSitesUi {
-    data class Row(val num: Int, val host: String, val name: String, val listed: Boolean)
+    data class Row(val num: Int, val host: String, val name: String, val listed: Boolean, val apps: Boolean)
 
     /** What the core answered: the list after a change, or why it refused one. */
     data class Edit(val list: List<String>, val rows: List<Row>, val max: Int, val error: String, val coveredBy: String)
@@ -36,7 +36,7 @@ object OwnSitesUi {
             (0 until list.length()).map { list.getString(it) },
             (0 until rows.length()).map {
                 val r = rows.getJSONObject(it)
-                Row(r.getInt("num"), r.getString("host"), r.getString("name"), r.optBoolean("listed"))
+                Row(r.getInt("num"), r.getString("host"), r.getString("name"), r.optBoolean("listed"), r.optBoolean("apps"))
             },
             out.optInt("max"), out.optString("error_code"), out.optString("covered_by"))
     }
@@ -54,6 +54,7 @@ object OwnSitesUi {
     /** The line under a site; null while nothing can be said. */
     fun note(row: Row, results: Map<Int, String>?): Int? = when {
         row.listed -> R.string.own_site_listed
+        row.apps -> R.string.own_site_apps
         results == null -> null
         else -> when (results[row.num]) {
             "smart" -> R.string.own_site_smart

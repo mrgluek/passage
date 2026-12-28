@@ -380,7 +380,8 @@ func TestOwnSiteRowsBesideAFullSubscription(t *testing.T) {
 // The subscription's own DNS servers are not asked about the user's sites.
 func TestOwnSiteNamesSkipThePublishersDNS(t *testing.T) {
 	var own, public atomic.Int32
-	d := newSiteDNS(Config{OwnSites: []string{"example.edu", "example.net"}, Sites: testSites}, time.Now)
+	sites := append(slices.Clone(testSites), SiteGroup{Via: "smart", Hosts: []string{"cdn.example.com"}})
+	d := newSiteDNS(Config{OwnSites: []string{"example.edu", "example.net", "example.com"}, Sites: sites}, time.Now)
 	d.ownDot = func(context.Context, string) ([]string, error) { own.Add(1); return []string{"192.0.2.1"}, nil }
 	d.ownDoH = nil
 	d.dot = func(context.Context, string) ([]string, error) { public.Add(1); return []string{"192.0.2.2"}, nil }
@@ -390,13 +391,17 @@ func TestOwnSiteNamesSkipThePublishersDNS(t *testing.T) {
 		"www.example.edu": "192.0.2.2",
 		"example.org":     "192.0.2.1", // listed by the subscription
 		"example.net":     "192.0.2.1", // in both: the subscription's
+		// An own parent domain leaves the subscription's site alone.
+		"cdn.example.com":   "192.0.2.1",
+		"a.cdn.example.com": "192.0.2.1",
+		"www.example.com":   "192.0.2.2",
 	} {
 		a, err := d.lookup(context.Background(), host, false)
 		if err != nil || len(a) != 1 || a[0] != want {
 			t.Fatal(host, a, err)
 		}
 	}
-	if own.Load() != 2 || public.Load() != 2 {
+	if own.Load() != 4 || public.Load() != 3 {
 		t.Fatal(own.Load(), public.Load())
 	}
 }
@@ -440,5 +445,50 @@ func TestOwnSitesAtTheLimit(t *testing.T) {
 	}
 	if s := tt.Status(0).OwnSites; len(s) != 0 {
 		t.Fatal(len(s))
+	}
+}
+
+var ownApps = []AppGroup{{Label: "chat", Via: "tunnel", Targets: []string{"example.io:443,5222"}}}
+
+// An own site the subscription does not cover never reaches a route, on any
+// port; an app list takes the hosts and ports it names.
+func TestOwnSiteOnEveryPort(t *testing.T) {
+	var d, tu atomic.Int32
+	tt := newTestTunnel(t, ModeAlways, echoDialer("d:", &d), echoDialer("t:", &tu))
+	tt.siteDNS = fakeSiteDNS(nil, nil)
+	tt.cfg.Sites = tunnelOnlySites
+	tt.cfg.OwnSites = []string{"example.edu", "example.io"}
+	tt.mu.Lock()
+	tt.apps, tt.appGroups = newAppSet(ownApps), map[string]*group{}
+	tt.mu.Unlock()
+	tt.startBrowser()
+	for _, target := range []string{"example.edu:443", "example.edu:80", "example.edu:8443", "x.example.edu:993", "example.edu:22", "example.io:8443", "x.example.io:993"} {
+		if got, rep := mainPort(t, tt, target); rep != 0 || got != "d:hi" {
+			t.Errorf("%s: reply %d %q", target, rep, got)
+		}
+	}
+	if tu.Load() != 0 || mainRelayCount(tt) != 0 {
+		t.Fatalf("tunnel dials %d, relay groups %d", tu.Load(), mainRelayCount(tt))
+	}
+	for _, target := range []string{"example.io:443", "x.example.io:5222"} {
+		if got, rep := mainPort(t, tt, target); rep != 0 || got != "t:hi" {
+			t.Errorf("%s: the app list did not decide: reply %d %q", target, rep, got)
+		}
+	}
+}
+
+func TestOwnSiteCoverageIsMarked(t *testing.T) {
+	cfg := Config{
+		OwnSites: []string{"a.only.example.com", "example.io", "x.example.io", "example.edu", "example.info"},
+		Subscriptions: []Subscription{{ID: "s", Sites: tunnelOnlySites,
+			Apps: []AppGroup{{Label: "chat", Via: "tunnel", Targets: []string{"example.io:5222", "api.example.info:443"}}}}},
+	}
+	var got []string
+	for _, r := range cfg.OwnSiteRows() {
+		got = append(got, fmt.Sprintf("%s %t %t", r.Host, r.Listed, r.Apps))
+	}
+	want := "a.only.example.com true false,example.io false true,x.example.io false true,example.edu false false,example.info false false"
+	if strings.Join(got, ",") != want {
+		t.Fatal(got)
 	}
 }

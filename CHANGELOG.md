@@ -4,7 +4,7 @@
 
 - Windows: the `passage-iroh` helper no longer needs the Visual C++ Redistributable. Without it the helper did not start, and the routes that use it failed.
 - When the helper does not start, Passage and its report now say why, with a short code and what to try.
-- Settings, under Smart direct: add your own sites (up to 256) to open directly, with tuning, never through the proxy routes. In `passage-cli`: `-own-sites`.
+- Settings, under Smart direct: add your own sites (up to 256) to open directly, with tuning, never through the proxy routes. A site your subscription covers, in its site or app lists, goes as the subscription says, and your list marks it. In `passage-cli`: `-own-sites`.
 - A Linux app for `amd64` and `arm64` (`passage-<version>-linux-<arch>.tar.gz`): the window opens in your browser, with a tray icon where the desktop has a system tray, a menu entry, `passage://` links, start at sign-in and in-app updates. On GNOME and KDE it can add itself as the system proxy (on KDE Firefox follows it too; Konqueror does not support automatic configuration).
 - macOS: copied reports and other text in Russian no longer paste as unreadable characters.
 - A connection that has received less than 4 KB is no longer closed when it goes quiet after an earlier reply, so an idle app does not reconnect about every 30 seconds.

@@ -183,16 +183,19 @@ send one, or make a new port and password.
 ### Your own sites
 
 In Settings, under **Smart direct**, you can add up to 256 sites of your own.
-A site and its subdomains then open directly, with tuning while Smart direct
-is on, and never through the proxy routes. It applies to apps and browsers
+A site and its subdomains then open directly on every port, with tuning while
+Smart direct is on, and never through the proxy routes. What your
+subscription covers is the exception: a site in its site list, or a host and
+port in one of its app lists, goes as the subscription says, even if you add
+it here, and your list marks such a site. It applies to apps and browsers
 that use Passage. It does not get past every block: a site blocked by its
 address, a connection that freezes after the first data, or a site that
-refuses visitors itself may still not open. A site your subscription already
-lists follows the subscription. The list stays on your device, and reports
+refuses visitors itself may still not open. The list stays on your device, and reports
 name these sites by number only. The network test checks at most 16 of them,
 the first ones in your list that the subscription does not already list.
 `passage-cli` takes them as
-`-own-sites example.org,example.net`.
+`-own-sites example.org,example.net`. With `-pass-separator`, every
+connection takes your `-my` proxy, these sites too.
 
 ## On a computer
 

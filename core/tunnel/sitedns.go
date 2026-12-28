@@ -53,8 +53,9 @@ type siteDNS struct {
 	// ownDot and ownDoH are the publisher's servers. When set they are asked
 	// first, alone, for ownShare; the public ones only if they gave nothing.
 	ownDot, ownDoH lookupFunc
-	// publicOnly are the user's own sites: those servers are skipped for them.
-	publicOnly []string
+	// private reports a name of one of the user's own sites: those servers
+	// are skipped for it.
+	private func(host string) bool
 
 	// onFallback is told when a name went to the system resolver: what the
 	// encrypted servers did, and what the system resolver then answered.
@@ -108,10 +109,21 @@ func newSiteDNS(cfg Config, now func() time.Time) *siteDNS {
 		return func(ctx context.Context, host string) ([]string, error) { return dohLookup(ctx, host, list) }
 	}
 	return &siteDNS{
-		publicOnly: cfg.activeOwnSites(),
-		dot:        dot(s.pubDoT), doh: doh(s.pubDoH), ownDot: dot(s.ownDoT), ownDoH: doh(s.ownDoH),
+		private: ownNames(cfg),
+		dot:     dot(s.pubDoT), doh: doh(s.pubDoH), ownDot: dot(s.ownDoT), ownDoH: doh(s.ownDoH),
 		system: net.DefaultResolver.LookupHost,
 		now:    now,
+	}
+}
+
+// ownNames reports the names that belong to an own site: the closest listed
+// entry decides, so an own parent domain leaves a subscription's site alone.
+func ownNames(cfg Config) func(string) bool {
+	sites := newSiteSet(cfg.siteGroupsInOrder())
+	sites.addOwn(cfg.OwnSites, 0)
+	return func(host string) bool {
+		e := sites.match(host)
+		return e != nil && e.own
 	}
 }
 
@@ -209,7 +221,7 @@ func (d *siteDNS) run(host string, call *siteLookup) {
 func (d *siteDNS) encrypted(ctx context.Context, host string) ([]string, error) {
 	var traces []dnsAttempt
 	// The subscription's own servers are not asked about the user's sites.
-	if (d.ownDot != nil || d.ownDoH != nil) && coveredBy(d.publicOnly, host) == "" {
+	if (d.ownDot != nil || d.ownDoH != nil) && (d.private == nil || !d.private(host)) {
 		octx, cancel := context.WithTimeout(ctx, siteOwnShare)
 		addrs, err := raceLookups(octx, host, d.ownDot, d.ownDoH)
 		cancel()

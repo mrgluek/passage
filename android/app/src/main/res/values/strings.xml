@@ -425,7 +425,7 @@
     <string name="smart_label">Smart direct</string>
     <string name="smart_switch">Smart direct</string>
     <string name="own_sites_title">Your sites</string>
-    <string name="own_sites_help">These sites and their subdomains open directly, with tuning when Smart direct is on, and never through the proxy routes. This works for apps and browsers that use Passage. It does not get past every block: a site blocked by its address, a connection that freezes after the first data, or a site that refuses visitors itself may still not open. The list stays on this device.</string>
+    <string name="own_sites_help">These sites and their subdomains open directly, with tuning when Smart direct is on, and never through the proxy routes. A site your subscription covers, in its site list or an app list, goes as the subscription says, even if you add it here; the list below marks it. This works for apps and browsers that use Passage. It does not get past every block: a site blocked by its address, a connection that freezes after the first data, or a site that refuses visitors itself may still not open. The list stays on this device.</string>
     <string name="own_sites_add">Add site</string>
     <string name="own_sites_empty">No sites added yet.</string>
     <string name="own_sites_count">%1$d of %2$d</string>
@@ -436,6 +436,7 @@
     <string name="test_own_not_tested">%1$d more of your sites were not tested: the test checks the first 16 the subscription does not list.</string>
     <string name="own_sites_remove_one">Remove %1$s</string>
     <string name="own_site_listed">In the subscription list, which decides how it opens</string>
+    <string name="own_site_apps">In an app list of the subscription, which decides for the ports listed there</string>
     <string name="own_site_new">Not opened yet</string>
     <string name="own_site_smart">Last time: answered, with tuning</string>
     <string name="own_site_direct">Last time: answered, without tuning</string>
