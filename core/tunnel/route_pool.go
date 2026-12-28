@@ -875,6 +875,21 @@ type tunnelWay struct {
 	dial   dialFunc
 	ipv6   bool
 	server routeServer
+	// prepare, set for a relay route, fetches what its first dial needs;
+	// ready closes when the network test is done waiting for it.
+	prepare func(context.Context)
+	ready   chan struct{}
+}
+
+// await holds a check back until the route is prepared.
+func (w tunnelWay) await(ctx context.Context) {
+	if w.ready == nil {
+		return
+	}
+	select {
+	case <-w.ready:
+	case <-ctx.Done():
+	}
 }
 
 // ways names each route by its type, or by its ID when two share a type.
@@ -892,6 +907,9 @@ func (p *routePool) ways() []tunnelWay {
 		out[i] = tunnelWay{name: name, kind: p.kinds[i], dial: c.DialContext, ipv6: p.ipv6[i]}
 		if ic, ok := c.(*irohClient); ok {
 			out[i].dial = ic.testDial
+		}
+		if wc, ok := c.(*WSSClient); ok && wc.turnV2 != nil {
+			out[i].prepare = wc.turnV2.fetchCreds
 		}
 		if i < len(p.exits) {
 			out[i].exit = p.exits[i]
