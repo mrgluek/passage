@@ -149,6 +149,7 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 	}
 	d.Rows = make([]DiagRow, len(targets))
 	var wg sync.WaitGroup
+	t.prepareWays(ctx, tunnels, &wg)
 	for i, tg := range targets {
 		d.Rows[i] = DiagRow{Target: tg.addr, Kind: tg.kind, Results: make([]DiagResult, len(d.Ways))}
 		if tg.site != nil {
@@ -158,6 +159,9 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				if k := col - tunnelCol; k >= 0 && k < len(tunnels) {
+					tunnels[k].await(ctx)
+				}
 				cctx, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
 				start := time.Now()
@@ -198,9 +202,9 @@ func (t *Tunnel) diagnose(ctx context.Context) (Diagnosis, []ladderPath) {
 			if isIPv6Address(tg.addr) && !w.ipv6 {
 				d.Rows[i].Results[col] = DiagResult{Skip: true}
 			} else if telegram {
-				check(col, 15*time.Second, func(c context.Context) error { return probeMTProtoVia(c, w.dial, tg.addr) })
+				check(col, diagRouteTimeout, func(c context.Context) error { return probeMTProtoVia(c, w.dial, tg.addr) })
 			} else {
-				check(col, 15*time.Second, func(c context.Context) error { return probeTLSVia(c, w.dial, tg.addr, host) })
+				check(col, diagRouteTimeout, func(c context.Context) error { return probeTLSVia(c, w.dial, tg.addr, host) })
 			}
 		}
 	}
@@ -375,6 +379,7 @@ func (t *Tunnel) diagSite(ctx context.Context, row *DiagRow, e *siteEntry, pre s
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				w.await(ctx)
 				c, cancel := context.WithTimeout(ctx, 2*sitePerProbe)
 				defer cancel()
 				start := time.Now()
@@ -415,6 +420,39 @@ func (t *Tunnel) diagSite(ctx context.Context, row *DiagRow, e *siteEntry, pre s
 		}
 		one(otherCol, func(c context.Context) (int, error) { return 0, other(c, directDial, addr, otherName) })
 	}()
+}
+
+// diagRouteTimeout bounds one check of a target through a route.
+var diagRouteTimeout = 15 * time.Second
+
+// prepareWays starts preparing the relay routes. Their checks wait for it and
+// only then start their own time: a relay route asks for credentials before
+// its first connection, and routes that share a guest ask in turn. The wait
+// leaves time for one check before ctx ends; the other routes do not wait.
+func (t *Tunnel) prepareWays(ctx context.Context, ways []tunnelWay, wg *sync.WaitGroup) {
+	for k := range ways {
+		w := &ways[k]
+		if w.prepare == nil {
+			continue
+		}
+		w.ready = make(chan struct{})
+		prepare, ready, name := w.prepare, w.ready, w.name
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(ready)
+			pctx, cancel := ctx, context.CancelFunc(func() {})
+			if end, ok := ctx.Deadline(); ok {
+				pctx, cancel = context.WithDeadline(ctx, end.Add(-diagRouteTimeout))
+			}
+			defer cancel()
+			start := time.Now()
+			prepare(pctx)
+			if waited := time.Since(start); waited >= time.Second {
+				t.log.add("relay route %s: network test waited %d s for credentials", name, int(waited.Seconds()))
+			}
+		}()
+	}
 }
 
 // sitePerProbe bounds one check of a listed site on one way. A site's

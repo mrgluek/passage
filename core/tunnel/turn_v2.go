@@ -311,6 +311,16 @@ func (v *turnV2) openPath(ctx context.Context, e *turnV2Entry) (*turnPath, error
 	return p, err
 }
 
+// fetchCreds waits until a provider of the route has credentials, as a first
+// dial would, or ctx ends. A fetch it started goes on.
+func (v *turnV2) fetchCreds(ctx context.Context) {
+	for _, e := range v.entries {
+		if _, _, err := e.creds.Get(ctx); err == nil || ctx.Err() != nil {
+			return
+		}
+	}
+}
+
 func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, error) {
 	var last error = errRelayUnreachable
 	for attempt := 0; attempt < 2; attempt++ {
