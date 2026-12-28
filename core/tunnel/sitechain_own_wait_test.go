@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"io"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -42,5 +43,28 @@ func TestOwnSiteOffTheWebPortsWaitsForALateReply(t *testing.T) {
 		if got, rep := mainPort(t, tt, target); rep != 0 || got != "" {
 			t.Errorf("%s: reply %d %q", target, rep, got)
 		}
+	}
+}
+
+// Off the web ports the server may speak first: when it closes without a word,
+// a client still waiting for the banner is closed too.
+func TestOwnSiteClosedBeforeABannerClosesTheClient(t *testing.T) {
+	hangUp := func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		b.Close()
+		return a, nil
+	}
+	var tu atomic.Int32
+	tt := newMainPortTunnel(t, ModeAuto, testSites, hangUp, echoDialer("t:", &tu))
+	tt.cfg.OwnSites = []string{"example.edu"}
+	tt.startBrowser()
+	c, rep := socksConnect(t, tt.Addr(), "u", "p", "example.edu:143")
+	defer c.Close()
+	if rep != 0 {
+		t.Fatal("reply", rep)
+	}
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal("the client was left open:", err)
 	}
 }

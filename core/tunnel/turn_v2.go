@@ -60,10 +60,13 @@ const (
 	// timer is a keep-alive interval plus the dead-path wait), and a new path
 	// of the same session would be taken for the old one.
 	turnV2RetireHold = 10 * time.Second
-	turnV2CredWait   = 45 * time.Second // credentials: a cold paced flow alone takes about 20 s
 	// Streams per session: the multipath session carries many.
 	turnV2Streams = 64
 )
+
+// How long a dial waits for credentials; a cold paced flow alone takes about
+// 20 s. A variable for tests.
+var turnV2CredWait = 45 * time.Second
 
 // TURNV2Options are what the host gives a turn-v2 route besides its link.
 type TURNV2Options struct {
@@ -326,10 +329,11 @@ func (v *turnV2) openPathSlot(ctx context.Context, e *turnV2Entry) (*turnPath, e
 	for attempt := 0; attempt < 2; attempt++ {
 		cctx, cancel := context.WithTimeout(ctx, e.creds.credWait())
 		creds, gen, err := e.creds.Get(cctx)
+		waited := cctx.Err()
 		cancel()
 		if err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return nil, errCredPending // the caller's time ran out; the fetch goes on
+			if errors.Is(waited, context.DeadlineExceeded) {
+				return nil, errCredPending // this wait ran out; the fetch goes on
 			}
 			return nil, err
 		}

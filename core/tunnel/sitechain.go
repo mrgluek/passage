@@ -513,8 +513,19 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 		maxFalls = t.maxTunnelFallThroughs()
 	}
 
+	// An own site may be on any port, where a server may answer late or only
+	// after a long upload: only on the web ports is the wait bounded.
+	_, port, _ := net.SplitHostPort(addr)
+	bounded := !entry.own || port == "80" || port == "443"
+	// Off the web ports the server may speak first, or close without a word.
+	var early <-chan relayEvent
+	if !bounded {
+		early = r.events
+	}
 	select {
 	case <-r.wrote:
+	case ev := <-early:
+		r.events <- ev // for the loop below; there is room
 	case <-upDone:
 		return // the browser left before sending anything
 	}
@@ -531,10 +542,6 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 	timerC := timer.C
 	var lastWait <-chan time.Time // the bound on waiting when there is nowhere to switch
 	upEnded := false
-	// An own site may be on any port, where a server may answer late or only
-	// after a long upload: only on the web ports is the wait bounded.
-	_, port, _ := net.SplitHostPort(addr)
-	bounded := !entry.own || port == "80" || port == "443"
 	for {
 		closed := false
 		select {

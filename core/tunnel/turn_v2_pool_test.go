@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -229,5 +230,29 @@ func TestTURNV2StatusTotalNeverBelowUp(t *testing.T) {
 	s := v.snapshot("r", time.Now())
 	if s.Up != 5 || s.Total < s.Up || s.Providers[0].State != "up" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// A dial that gives up on a fetch still running leaves the provider alone,
+// also when the dial itself has no deadline.
+func TestTURNV2SlowCredentialsDoNotHoldTheProvider(t *testing.T) {
+	old := turnV2CredWait
+	turnV2CredWait = 50 * time.Millisecond
+	t.Cleanup(func() { turnV2CredWait = old })
+	env := v2Fixture(t, v2Opts{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	e := env.client.turnV2.entries[0]
+	e.creds.p = &countingProvider{kind: "secret", result: func(int64) (Credentials, error) {
+		<-release
+		return Credentials{}, &providerError{class: classNetwork}
+	}}
+	sess := newTurnV2Session(env.client.turnV2, context.Background())
+	defer sess.cancel()
+	if _, err := sess.dial(context.Background()); !errors.Is(err, errCredPending) {
+		t.Errorf("error %v", err)
+	}
+	if e.onHold(time.Now()) {
+		t.Error("the provider was put on hold")
 	}
 }
