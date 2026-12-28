@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the Linux app's system proxy switch with the real GNOME and KDE
-# settings tools, throwaway settings and a session bus of its own: on, off,
+# settings tools (on KDE both are set), throwaway settings and a session bus of its own: on, off,
 # quit, a signal, a crash, sign-in restore and uninstall. Needs Linux, curl,
 # dbus-run-session, gsettings with the GNOME schema and dconf, and for KDE
 # kwriteconfig5 or 6; a desktop whose tools are missing fails the run unless
@@ -79,16 +79,18 @@ gnome_manual_state() { echo "'manual' 'http://old.example.org/p.pac'"; }
 
 kread() { "kreadconfig$kv" --file kioslaverc --group "Proxy Settings" --key "$1"; }
 kwrite() { "kwriteconfig$kv" --file kioslaverc --group "Proxy Settings" --key "$1" "$2"; }
-kde_state() { echo "$(kread ProxyType) $(kread 'Proxy Config Script')"; }
+# On KDE the switch sets gsettings too; a manual change there is to KDE only.
+kde_state() { echo "$(kread ProxyType) $(kread 'Proxy Config Script') | $(gnome_state)"; }
 kde_previous() {
+  gnome_previous
   kwrite 'Proxy Config Script' 'http://old.example.org/p.pac'
   kwrite ProxyType 0
 }
 # shellcheck disable=SC2034 # read through $name
-kde_before="0 http://old.example.org/p.pac"
-kde_on() { echo "2 $(pac)"; }
+kde_before="0 http://old.example.org/p.pac | $gnome_before"
+kde_on() { echo "2 $(pac) | $(gnome_on)"; }
 kde_manual() { kwrite ProxyType 1; }
-kde_manual_state() { echo "1 http://old.example.org/p.pac"; }
+kde_manual_state() { echo "1 http://old.example.org/p.pac | $gnome_before"; }
 
 kv=""
 for v in 6 5; do
@@ -99,7 +101,8 @@ for desktop in ${2:-gnome kde}; do
   echo "== $desktop"
   export XDG_CURRENT_DESKTOP=${desktop^^}
   [[ $desktop != kde || -n $kv ]] || fail "no kwriteconfig"
-  rm -rf "$HOME/.config"
+  # Not all of .config: the running dconf service holds its database there.
+  rm -rf "$HOME/.config/Passage" "$HOME/.config/autostart" "$HOME/.config/kioslaverc"
   "${desktop}_previous"
   name="${desktop}_before"
   before=${!name}

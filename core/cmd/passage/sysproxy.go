@@ -67,12 +67,20 @@ type (
 	}
 	// switchable says whether this desktop has a setting Passage may change.
 	switchable interface{ Available() bool }
+	// kdeSession says whether the services are two copies of KDE's one
+	// setting, which are set together or not at all.
+	kdeSession interface{ KDE() bool }
 )
 
 // systemSwitch: the window offers the system proxy switch.
 func systemSwitch(sp systemProxy) bool {
 	s, ok := sp.(switchable)
 	return sp != nil && (!ok || s.Available())
+}
+
+func isKDE(sp systemProxy) bool {
+	k, ok := sp.(kdeSession)
+	return ok && k.KDE()
 }
 
 // ours: the service uses url now.
@@ -174,6 +182,9 @@ func extendSystemPAC(sp systemProxy, b *sysBackup) (added, skipped int, err erro
 		default:
 			fresh = append(fresh, s)
 		}
+	}
+	if isKDE(sp) && slices.ContainsFunc(st.Services, func(s proxyService) bool { return s.refusal(b.Ours) != nil }) {
+		return 0, skipped, nil
 	}
 	n := len(b.Services)
 	err = addServices(sp, proxyState{Services: fresh}, b)
@@ -327,6 +338,18 @@ func reapplySystemPAC(sp systemProxy, b *sysBackup) (set, already int, refusal, 
 	}
 	if len(st.Services) == 0 && st.Unread > 0 {
 		return 0, 0, nil, errSysUnreadable
+	}
+	if isKDE(sp) {
+		for _, s := range st.Services {
+			if r := s.refusal(b.Ours); r != nil {
+				// The other copy goes back too.
+				if _, err := restoreSystemPAC(sp, *b); err != nil {
+					return 0, 0, nil, err
+				}
+				b.Services = nil
+				return 0, 0, r, nil
+			}
+		}
 	}
 	refused := map[string]bool{}
 	for _, s := range st.Services {
