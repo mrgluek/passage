@@ -311,6 +311,25 @@ func TestKDEBothRefusals(t *testing.T) {
 	}
 }
 
+// Our address already there, as a failed switch can leave it: restoring must
+// not leave automatic configuration on without an address.
+func TestRestoreWhenOursWasAlreadySet(t *testing.T) {
+	for _, kind := range []string{kdeTypePAC, kdeTypeNone} {
+		mode := map[string]string{kdeTypePAC: "auto", kdeTypeNone: "none"}[kind]
+		sp, k, g := kdeBoth(t, map[string]string{kdeType: kind, kdeScript: testPAC}, mode, testPAC)
+		b, err := enableSystemPAC(sp, testPAC)
+		if err != nil {
+			t.Fatal(kind, err)
+		}
+		if _, err := restoreSystemPAC(sp, b); err != nil {
+			t.Fatal(kind, err)
+		}
+		if len(k.user) != 0 || g.values["mode"] != "none" || g.values["autoconfig-url"] != "" {
+			t.Fatal(kind, k.user, g.values)
+		}
+	}
+}
+
 // Locked gsettings nobody uses are left out; one that holds a proxy refuses.
 func TestKDEWithLockedGsettings(t *testing.T) {
 	sp, k, g := kdeBoth(t, nil, "none", "")
