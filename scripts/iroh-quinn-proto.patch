@@ -1,0 +1,1263 @@
+iroh-quinn-proto 0.13.0, applied by scripts/prepare-iroh.py.
+
+Fixes ported from quinn-proto 0.11.19 (MIT OR Apache-2.0), with tests:
+RUSTSEC-2026-0342  queued datagrams count their entry, not only the payload
+RUSTSEC-2026-0339  the queue of retired connection IDs is bounded on every path
+RUSTSEC-2026-0523  MAX_STREAM_DATA cannot open streams past the limit
+RUSTSEC-2026-0524  an Initial token that leaves no room closes the connection
+RUSTSEC-2026-0341  stream reassembly bounds the number of chunks
+                   (with the cap of RUSTSEC-2026-0185)
+
+diff --git a/src/connection/assembler.rs b/src/connection/assembler.rs
+index 94b3400..2c5511c 100644
+--- a/src/connection/assembler.rs
++++ b/src/connection/assembler.rs
+@@ -1,5 +1,5 @@
+ use std::{
+-    cmp::Ordering,
++    cmp::{max, Ordering},
+     collections::{binary_heap::PeekMut, BinaryHeap},
+     mem,
+ };
+@@ -103,6 +103,8 @@ impl Assembler {
+     /// This makes sure we're not unnecessarily holding on to many larger allocations.
+     /// We merge contiguous chunks in the process of doing so.
+     fn defragment(&mut self) {
++        // Chunks smaller than min_chunk_size are merged regardless of fragmentation
++        let min_chunk_size = max(self.buffered.div_ceil(MAX_CHUNKS), MIN_RETAINED_CHUNK_SIZE);
+         let new = BinaryHeap::with_capacity(self.data.len());
+         let old = mem::replace(&mut self.data, new);
+         let mut buffers = old.into_sorted_vec();
+@@ -114,7 +116,7 @@ impl Assembler {
+             let size = chunk.bytes.len();
+             offset = chunk.offset + size as u64;
+             self.buffered += size;
+-            if !chunk.defragmented {
++            if !chunk.defragmented || size < min_chunk_size {
+                 fragmented_buffered += size;
+             }
+         }
+@@ -122,11 +124,12 @@ impl Assembler {
+         let mut buffer = BytesMut::with_capacity(fragmented_buffered);
+         let mut offset = 0;
+         for chunk in buffers.into_iter().rev() {
+-            if chunk.defragmented {
+-                // bytes might be empty after try_mark_defragment
+-                if !chunk.bytes.is_empty() {
+-                    self.data.push(chunk);
+-                }
++            // bytes might be empty after try_mark_defragment
++            if chunk.bytes.is_empty() {
++                continue;
++            }
++            if chunk.defragmented && chunk.bytes.len() >= min_chunk_size {
++                self.data.push(chunk);
+                 continue;
+             }
+             // Overlap is resolved by try_mark_defragment
+@@ -147,7 +150,12 @@ impl Assembler {
+ 
+     // Note: If a packet contains many frames from the same stream, the estimated over-allocation
+     // will be much higher because we are counting the same allocation multiple times.
+-    pub(super) fn insert(&mut self, mut offset: u64, mut bytes: Bytes, allocation_size: usize) {
++    pub(super) fn insert(
++        &mut self,
++        mut offset: u64,
++        mut bytes: Bytes,
++        allocation_size: usize,
++    ) -> Result<(), TooManyChunks> {
+         debug_assert!(
+             bytes.len() <= allocation_size,
+             "allocation_size less than bytes.len(): {:?} < {:?}",
+@@ -174,7 +182,7 @@ impl Assembler {
+             }
+         } else if offset < self.bytes_read {
+             if (offset + bytes.len() as u64) <= self.bytes_read {
+-                return;
++                return Ok(());
+             } else {
+                 let diff = self.bytes_read - offset;
+                 offset += diff;
+@@ -182,13 +190,13 @@ impl Assembler {
+             }
+         }
+ 
+-        if bytes.is_empty() {
+-            return;
++        // No early return when empty: the dedup loop above may already have pushed chunks.
++        if !bytes.is_empty() {
++            let buffer = Buffer::new(offset, bytes, allocation_size);
++            self.buffered += buffer.bytes.len();
++            self.allocated += buffer.allocation_size;
++            self.data.push(buffer);
+         }
+-        let buffer = Buffer::new(offset, bytes, allocation_size);
+-        self.buffered += buffer.bytes.len();
+-        self.allocated += buffer.allocation_size;
+-        self.data.push(buffer);
+         // `self.buffered` also counts duplicate bytes, therefore we use
+         // `self.end - self.bytes_read` as an upper bound of buffered unique
+         // bytes. This will cause a defragmentation if the amount of duplicate
+@@ -203,9 +211,16 @@ impl Assembler {
+         // buffered data. The constants are chosen somewhat arbitrarily and try to
+         // balance between defragmentation overhead and over-allocation.
+         let threshold = 32768.max(buffered * 3 / 2);
+-        if over_allocation > threshold {
+-            self.defragment()
++        // Small gapped frames hold over-allocation below the threshold, so bound the count too.
++        if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
++            self.defragment();
++            // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
++            if self.data.len() > MAX_CHUNKS {
++                return Err(TooManyChunks);
++            }
+         }
++
++        Ok(())
+     }
+ 
+     /// Number of bytes consumed by the application
+@@ -340,6 +355,27 @@ impl Default for State {
+ #[derive(Debug)]
+ pub struct IllegalOrderedRead;
+ 
++#[derive(Debug)]
++pub(crate) struct TooManyChunks;
++
++/// Bound on the number of distinct spans kept for a stream
++///
++/// Independent of how much memory those spans over-allocate. A frame is rejected only
++/// if compaction cannot get the count back down to this.
++const MAX_CHUNKS: usize = 1024;
++
++/// Minimum size of a defragmented chunk that is retained without coalescing.
++///
++/// Chunks below this size will be copied on every compaction. 128 bytes balances
++/// being cheap to copy while reducing the overhead of many small buffer nodes.
++const MIN_RETAINED_CHUNK_SIZE: usize = 128;
++
++/// Chunk count past which `insert` compacts before deciding whether to reject
++///
++/// Above `MAX_CHUNKS` so a flood of mergeable frames cannot force a defragmentation
++/// per frame.
++const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
++
+ #[cfg(test)]
+ mod test {
+     use super::*;
+@@ -349,13 +385,13 @@ mod test {
+     fn assemble_ordered() {
+         let mut x = Assembler::new();
+         assert_matches!(next(&mut x, 32), None);
+-        x.insert(0, Bytes::from_static(b"123"), 3);
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
+         assert_matches!(next(&mut x, 1), Some(ref y) if &y[..] == b"1");
+         assert_matches!(next(&mut x, 3), Some(ref y) if &y[..] == b"23");
+-        x.insert(3, Bytes::from_static(b"456"), 3);
++        x.insert(3, Bytes::from_static(b"456"), 3).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"456");
+-        x.insert(6, Bytes::from_static(b"789"), 3);
+-        x.insert(9, Bytes::from_static(b"10"), 2);
++        x.insert(6, Bytes::from_static(b"789"), 3).unwrap();
++        x.insert(9, Bytes::from_static(b"10"), 2).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"789");
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"10");
+         assert_matches!(next(&mut x, 32), None);
+@@ -365,9 +401,9 @@ mod test {
+     fn assemble_unordered() {
+         let mut x = Assembler::new();
+         x.ensure_ordering(false).unwrap();
+-        x.insert(3, Bytes::from_static(b"456"), 3);
++        x.insert(3, Bytes::from_static(b"456"), 3).unwrap();
+         assert_matches!(next(&mut x, 32), None);
+-        x.insert(0, Bytes::from_static(b"123"), 3);
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"456");
+         assert_matches!(next(&mut x, 32), None);
+@@ -376,8 +412,8 @@ mod test {
+     #[test]
+     fn assemble_duplicate() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"123"), 3);
+-        x.insert(0, Bytes::from_static(b"123"), 3);
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
+         assert_matches!(next(&mut x, 32), None);
+     }
+@@ -385,8 +421,8 @@ mod test {
+     #[test]
+     fn assemble_duplicate_compact() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"123"), 3);
+-        x.insert(0, Bytes::from_static(b"123"), 3);
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
+         x.defragment();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
+         assert_matches!(next(&mut x, 32), None);
+@@ -395,8 +431,8 @@ mod test {
+     #[test]
+     fn assemble_contained() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"12345"), 5);
+-        x.insert(1, Bytes::from_static(b"234"), 3);
++        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
++        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
+         assert_matches!(next(&mut x, 32), None);
+     }
+@@ -404,8 +440,8 @@ mod test {
+     #[test]
+     fn assemble_contained_compact() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"12345"), 5);
+-        x.insert(1, Bytes::from_static(b"234"), 3);
++        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
++        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
+         x.defragment();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
+         assert_matches!(next(&mut x, 32), None);
+@@ -414,8 +450,8 @@ mod test {
+     #[test]
+     fn assemble_contains() {
+         let mut x = Assembler::new();
+-        x.insert(1, Bytes::from_static(b"234"), 3);
+-        x.insert(0, Bytes::from_static(b"12345"), 5);
++        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
++        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
+         assert_matches!(next(&mut x, 32), None);
+     }
+@@ -423,8 +459,8 @@ mod test {
+     #[test]
+     fn assemble_contains_compact() {
+         let mut x = Assembler::new();
+-        x.insert(1, Bytes::from_static(b"234"), 3);
+-        x.insert(0, Bytes::from_static(b"12345"), 5);
++        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
++        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
+         x.defragment();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
+         assert_matches!(next(&mut x, 32), None);
+@@ -433,8 +469,8 @@ mod test {
+     #[test]
+     fn assemble_overlapping() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"123"), 3);
+-        x.insert(1, Bytes::from_static(b"234"), 3);
++        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
++        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"4");
+         assert_matches!(next(&mut x, 32), None);
+@@ -443,8 +479,8 @@ mod test {
+     #[test]
+     fn assemble_overlapping_compact() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"123"), 4);
+-        x.insert(1, Bytes::from_static(b"234"), 4);
++        x.insert(0, Bytes::from_static(b"123"), 4).unwrap();
++        x.insert(1, Bytes::from_static(b"234"), 4).unwrap();
+         x.defragment();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"1234");
+         assert_matches!(next(&mut x, 32), None);
+@@ -453,10 +489,10 @@ mod test {
+     #[test]
+     fn assemble_complex() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"1"), 1);
+-        x.insert(2, Bytes::from_static(b"3"), 1);
+-        x.insert(4, Bytes::from_static(b"5"), 1);
+-        x.insert(0, Bytes::from_static(b"123456"), 6);
++        x.insert(0, Bytes::from_static(b"1"), 1).unwrap();
++        x.insert(2, Bytes::from_static(b"3"), 1).unwrap();
++        x.insert(4, Bytes::from_static(b"5"), 1).unwrap();
++        x.insert(0, Bytes::from_static(b"123456"), 6).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123456");
+         assert_matches!(next(&mut x, 32), None);
+     }
+@@ -464,10 +500,10 @@ mod test {
+     #[test]
+     fn assemble_complex_compact() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"1"), 1);
+-        x.insert(2, Bytes::from_static(b"3"), 1);
+-        x.insert(4, Bytes::from_static(b"5"), 1);
+-        x.insert(0, Bytes::from_static(b"123456"), 6);
++        x.insert(0, Bytes::from_static(b"1"), 1).unwrap();
++        x.insert(2, Bytes::from_static(b"3"), 1).unwrap();
++        x.insert(4, Bytes::from_static(b"5"), 1).unwrap();
++        x.insert(0, Bytes::from_static(b"123456"), 6).unwrap();
+         x.defragment();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123456");
+         assert_matches!(next(&mut x, 32), None);
+@@ -476,19 +512,19 @@ mod test {
+     #[test]
+     fn assemble_old() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"1234"), 4);
++        x.insert(0, Bytes::from_static(b"1234"), 4).unwrap();
+         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"1234");
+-        x.insert(0, Bytes::from_static(b"1234"), 4);
++        x.insert(0, Bytes::from_static(b"1234"), 4).unwrap();
+         assert_matches!(next(&mut x, 32), None);
+     }
+ 
+     #[test]
+     fn compact() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"abc"), 4);
+-        x.insert(3, Bytes::from_static(b"def"), 4);
+-        x.insert(9, Bytes::from_static(b"jkl"), 4);
+-        x.insert(12, Bytes::from_static(b"mno"), 4);
++        x.insert(0, Bytes::from_static(b"abc"), 4).unwrap();
++        x.insert(3, Bytes::from_static(b"def"), 4).unwrap();
++        x.insert(9, Bytes::from_static(b"jkl"), 4).unwrap();
++        x.insert(12, Bytes::from_static(b"mno"), 4).unwrap();
+         x.defragment();
+         assert_eq!(
+             next_unordered(&mut x),
+@@ -503,7 +539,7 @@ mod test {
+     #[test]
+     fn defrag_with_missing_prefix() {
+         let mut x = Assembler::new();
+-        x.insert(3, Bytes::from_static(b"def"), 3);
++        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
+         x.defragment();
+         assert_eq!(
+             next_unordered(&mut x),
+@@ -514,17 +550,17 @@ mod test {
+     #[test]
+     fn defrag_read_chunk() {
+         let mut x = Assembler::new();
+-        x.insert(3, Bytes::from_static(b"def"), 4);
+-        x.insert(0, Bytes::from_static(b"abc"), 4);
+-        x.insert(7, Bytes::from_static(b"hij"), 4);
+-        x.insert(11, Bytes::from_static(b"lmn"), 4);
++        x.insert(3, Bytes::from_static(b"def"), 4).unwrap();
++        x.insert(0, Bytes::from_static(b"abc"), 4).unwrap();
++        x.insert(7, Bytes::from_static(b"hij"), 4).unwrap();
++        x.insert(11, Bytes::from_static(b"lmn"), 4).unwrap();
+         x.defragment();
+         assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"abcdef");
+-        x.insert(5, Bytes::from_static(b"fghijklmn"), 9);
++        x.insert(5, Bytes::from_static(b"fghijklmn"), 9).unwrap();
+         assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"ghijklmn");
+-        x.insert(13, Bytes::from_static(b"nopq"), 4);
++        x.insert(13, Bytes::from_static(b"nopq"), 4).unwrap();
+         assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"opq");
+-        x.insert(15, Bytes::from_static(b"pqrs"), 4);
++        x.insert(15, Bytes::from_static(b"pqrs"), 4).unwrap();
+         assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"rs");
+         assert_matches!(x.read(usize::MAX, true), None);
+     }
+@@ -533,13 +569,13 @@ mod test {
+     fn unordered_happy_path() {
+         let mut x = Assembler::new();
+         x.ensure_ordering(false).unwrap();
+-        x.insert(0, Bytes::from_static(b"abc"), 3);
++        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
+         assert_eq!(
+             next_unordered(&mut x),
+             Chunk::new(0, Bytes::from_static(b"abc"))
+         );
+         assert_eq!(x.read(usize::MAX, false), None);
+-        x.insert(3, Bytes::from_static(b"def"), 3);
++        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
+         assert_eq!(
+             next_unordered(&mut x),
+             Chunk::new(3, Bytes::from_static(b"def"))
+@@ -551,15 +587,15 @@ mod test {
+     fn unordered_dedup() {
+         let mut x = Assembler::new();
+         x.ensure_ordering(false).unwrap();
+-        x.insert(3, Bytes::from_static(b"def"), 3);
++        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
+         assert_eq!(
+             next_unordered(&mut x),
+             Chunk::new(3, Bytes::from_static(b"def"))
+         );
+         assert_eq!(x.read(usize::MAX, false), None);
+-        x.insert(0, Bytes::from_static(b"a"), 1);
+-        x.insert(0, Bytes::from_static(b"abcdefghi"), 9);
+-        x.insert(0, Bytes::from_static(b"abcd"), 4);
++        x.insert(0, Bytes::from_static(b"a"), 1).unwrap();
++        x.insert(0, Bytes::from_static(b"abcdefghi"), 9).unwrap();
++        x.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
+         assert_eq!(
+             next_unordered(&mut x),
+             Chunk::new(0, Bytes::from_static(b"a"))
+@@ -573,30 +609,30 @@ mod test {
+             Chunk::new(6, Bytes::from_static(b"ghi"))
+         );
+         assert_eq!(x.read(usize::MAX, false), None);
+-        x.insert(8, Bytes::from_static(b"ijkl"), 4);
++        x.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
+         assert_eq!(
+             next_unordered(&mut x),
+             Chunk::new(9, Bytes::from_static(b"jkl"))
+         );
+         assert_eq!(x.read(usize::MAX, false), None);
+-        x.insert(12, Bytes::from_static(b"mno"), 3);
++        x.insert(12, Bytes::from_static(b"mno"), 3).unwrap();
+         assert_eq!(
+             next_unordered(&mut x),
+             Chunk::new(12, Bytes::from_static(b"mno"))
+         );
+         assert_eq!(x.read(usize::MAX, false), None);
+-        x.insert(2, Bytes::from_static(b"cde"), 3);
++        x.insert(2, Bytes::from_static(b"cde"), 3).unwrap();
+         assert_eq!(x.read(usize::MAX, false), None);
+     }
+ 
+     #[test]
+     fn chunks_dedup() {
+         let mut x = Assembler::new();
+-        x.insert(3, Bytes::from_static(b"def"), 3);
++        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
+         assert_eq!(x.read(usize::MAX, true), None);
+-        x.insert(0, Bytes::from_static(b"a"), 1);
+-        x.insert(1, Bytes::from_static(b"bcdefghi"), 9);
+-        x.insert(0, Bytes::from_static(b"abcd"), 4);
++        x.insert(0, Bytes::from_static(b"a"), 1).unwrap();
++        x.insert(1, Bytes::from_static(b"bcdefghi"), 9).unwrap();
++        x.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
+         assert_eq!(
+             x.read(usize::MAX, true),
+             Some(Chunk::new(0, Bytes::from_static(b"abcd")))
+@@ -606,34 +642,34 @@ mod test {
+             Some(Chunk::new(4, Bytes::from_static(b"efghi")))
+         );
+         assert_eq!(x.read(usize::MAX, true), None);
+-        x.insert(8, Bytes::from_static(b"ijkl"), 4);
++        x.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
+         assert_eq!(
+             x.read(usize::MAX, true),
+             Some(Chunk::new(9, Bytes::from_static(b"jkl")))
+         );
+         assert_eq!(x.read(usize::MAX, true), None);
+-        x.insert(12, Bytes::from_static(b"mno"), 3);
++        x.insert(12, Bytes::from_static(b"mno"), 3).unwrap();
+         assert_eq!(
+             x.read(usize::MAX, true),
+             Some(Chunk::new(12, Bytes::from_static(b"mno")))
+         );
+         assert_eq!(x.read(usize::MAX, true), None);
+-        x.insert(2, Bytes::from_static(b"cde"), 3);
++        x.insert(2, Bytes::from_static(b"cde"), 3).unwrap();
+         assert_eq!(x.read(usize::MAX, true), None);
+     }
+ 
+     #[test]
+     fn ordered_eager_discard() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"abc"), 3);
++        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
+         assert_eq!(x.data.len(), 1);
+         assert_eq!(
+             x.read(usize::MAX, true),
+             Some(Chunk::new(0, Bytes::from_static(b"abc")))
+         );
+-        x.insert(0, Bytes::from_static(b"ab"), 2);
++        x.insert(0, Bytes::from_static(b"ab"), 2).unwrap();
+         assert_eq!(x.data.len(), 0);
+-        x.insert(2, Bytes::from_static(b"cd"), 2);
++        x.insert(2, Bytes::from_static(b"cd"), 2).unwrap();
+         assert_eq!(
+             x.data.peek(),
+             Some(&Buffer::new(3, Bytes::from_static(b"d"), 2))
+@@ -643,8 +679,8 @@ mod test {
+     #[test]
+     fn ordered_insert_unordered_read() {
+         let mut x = Assembler::new();
+-        x.insert(0, Bytes::from_static(b"abc"), 3);
+-        x.insert(0, Bytes::from_static(b"abc"), 3);
++        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
++        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
+         x.ensure_ordering(false).unwrap();
+         assert_eq!(
+             x.read(3, false),
+@@ -653,6 +689,106 @@ mod test {
+         assert_eq!(x.read(3, false), None);
+     }
+ 
++    #[test]
++    fn ordered_lossless_stream_is_not_rejected() {
++        const FRAME_LEN: usize = 32;
++
++        let mut x = Assembler::new();
++        let data = Bytes::from(vec![0; FRAME_LEN]);
++        let mut offset = 0u64;
++        while offset < (2 * COMPACT_THRESHOLD * FRAME_LEN) as u64 {
++            x.insert(offset, data.clone(), FRAME_LEN)
++                .expect("contiguous lossless data must not be rejected");
++            offset += FRAME_LEN as u64;
++        }
++    }
++
++    #[test]
++    fn defrag_respects_max_chunks_at_rounding_boundary() {
++        let mut x = Assembler::new();
++        let data = Bytes::from(vec![0; MIN_RETAINED_CHUNK_SIZE]);
++        let mut offset = 0;
++        // Fill with minimium sized chunks.
++        for _ in 0..MAX_CHUNKS {
++            x.insert(offset, data.clone(), data.len()).unwrap();
++            offset += data.len() as u64;
++        }
++        // Add 1 extra chunk, defragment must coalesce the previous
++        // chunks to stay within MAX_CHUNKS
++        x.insert(offset, Bytes::from_static(b"x"), 1).unwrap();
++        x.defragment();
++        assert!(x.data.len() <= MAX_CHUNKS);
++    }
++
++    #[test]
++    fn bounded_chunks_under_low_over_allocation() {
++        // Gapped frames whose `allocation_size` equals their length hold
++        // `over_allocation` at zero, so that trigger never fires.
++        let mut x = Assembler::new();
++        // Withhold offset 0 so an ordered reader can never drain anything.
++        let mut offset = 1u64;
++        let mut result = Ok(());
++        for _ in 0..(MAX_CHUNKS * 8) {
++            result = x.insert(offset, Bytes::from_static(b"gap"), 3);
++            if result.is_err() {
++                break;
++            }
++            offset += 3 + 1; // 3 data bytes, 1 byte gap
++        }
++        assert_matches!(result, Err(TooManyChunks));
++        assert!(
++            x.data.len() <= COMPACT_THRESHOLD + 1,
++            "chunk count {} exceeded the bound",
++            x.data.len()
++        );
++    }
++
++    #[test]
++    fn bounded_chunks_unordered_overlap_flood() {
++        // Overlapping frames whose tail is already received: the dedup loop pushes
++        // the fresh head byte and leaves `bytes` empty, and `end` never rises, so
++        // the flood costs the peer no flow control.
++        let mut x = Assembler::new();
++        x.ensure_ordering(false).unwrap();
++        let top = 1_000_000u64;
++        x.insert(top, Bytes::from_static(b"ab"), 2).unwrap();
++        for k in 0..(4 * MAX_CHUNKS as u64) {
++            x.insert(top - k - 1, Bytes::from_static(b"ab"), 2).unwrap();
++            assert!(
++                x.data.len() <= COMPACT_THRESHOLD + 1,
++                "chunk count {} exceeded the bound at k={k}",
++                x.data.len()
++            );
++        }
++    }
++
++    #[test]
++    fn bounded_chunks_duplicate_flood() {
++        // Duplicates against a stream already at the cap. Ordered mode does not dedup,
++        // so each one pushes a chunk; they must not be rejected, or compact every frame.
++        let mut x = Assembler::new();
++        // Withhold offset 0 so nothing can be drained.
++        for i in 0..MAX_CHUNKS as u64 {
++            x.insert(1 + i * 4, Bytes::from_static(b"abc"), 3).unwrap();
++        }
++        let mut max_len = x.data.len();
++        for _ in 0..(3 * MAX_CHUNKS) {
++            x.insert(1, Bytes::from_static(b"abc"), 3)
++                .expect("duplicate flood must not be rejected");
++            max_len = max_len.max(x.data.len());
++            assert!(
++                x.data.len() <= COMPACT_THRESHOLD + 1,
++                "chunk count {} exceeded the bound",
++                x.data.len()
++            );
++        }
++        // Compacting on every frame would pin the count at `MAX_CHUNKS`.
++        assert!(
++            max_len > MAX_CHUNKS,
++            "buffer compacted on every frame (max observed len {max_len})"
++        );
++    }
++
+     fn next_unordered(x: &mut Assembler) -> Chunk {
+         x.read(usize::MAX, false).unwrap()
+     }
+diff --git a/src/connection/datagrams.rs b/src/connection/datagrams.rs
+index c8d1091..07fc4e7 100644
+--- a/src/connection/datagrams.rs
++++ b/src/connection/datagrams.rs
+@@ -1,4 +1,4 @@
+-use std::collections::VecDeque;
++use std::{collections::VecDeque, mem::size_of};
+ 
+ use bytes::Bytes;
+ use thiserror::Error;
+@@ -32,27 +32,25 @@ impl Datagrams<'_> {
+         let max = self
+             .max_size()
+             .ok_or(SendDatagramError::UnsupportedByPeer)?;
+-        if data.len() > max {
++        let send_buffer_size = self.conn.config.datagram_send_buffer_size;
++        let Some(max_buffer_payload) = send_buffer_size.checked_sub(size_of::<Datagram>()) else {
++            return Err(SendDatagramError::TooLarge);
++        };
++        if data.len() > Ord::min(max, max_buffer_payload) {
+             return Err(SendDatagramError::TooLarge);
+         }
+         if drop {
+-            while self.conn.datagrams.outgoing_total > self.conn.config.datagram_send_buffer_size {
+-                let prev = self
+-                    .conn
+-                    .datagrams
+-                    .outgoing
+-                    .pop_front()
+-                    .expect("datagrams.outgoing_total desynchronized");
+-                trace!(len = prev.data.len(), "dropping outgoing datagram");
+-                self.conn.datagrams.outgoing_total -= prev.data.len();
+-            }
+-        } else if self.conn.datagrams.outgoing_total + data.len()
+-            > self.conn.config.datagram_send_buffer_size
++            self.conn
++                .datagrams
++                .make_space_for(data.len(), send_buffer_size);
++        } else if !self
++            .conn
++            .datagrams
++            .has_send_buffer_space(data.len(), send_buffer_size)
+         {
+             self.conn.datagrams.send_blocked = true;
+             return Err(SendDatagramError::Blocked(data));
+         }
+-        self.conn.datagrams.outgoing_total += data.len();
+         self.conn.datagrams.outgoing.push_back(Datagram { data });
+         Ok(())
+     }
+@@ -95,18 +93,15 @@ impl Datagrams<'_> {
+         self.conn
+             .config
+             .datagram_send_buffer_size
+-            .saturating_sub(self.conn.datagrams.outgoing_total)
++            .saturating_sub(self.conn.datagrams.outgoing.memory_used())
++            .saturating_sub(size_of::<Datagram>())
+     }
+ }
+ 
+ #[derive(Default)]
+ pub(super) struct DatagramState {
+-    /// Number of bytes of datagrams that have been received by the local transport but not
+-    /// delivered to the application
+-    pub(super) recv_buffered: usize,
+-    pub(super) incoming: VecDeque<Datagram>,
+-    pub(super) outgoing: VecDeque<Datagram>,
+-    pub(super) outgoing_total: usize,
++    pub(super) incoming: DatagramBuffer,
++    pub(super) outgoing: DatagramBuffer,
+     pub(super) send_blocked: bool,
+ }
+ 
+@@ -125,27 +120,50 @@ impl DatagramState {
+             Some(x) => *x,
+         };
+ 
+-        if datagram.data.len() > window {
++        let size_with_overhead = datagram.data.len() + size_of::<Datagram>();
++
++        if size_with_overhead > window {
+             return Err(TransportError::PROTOCOL_VIOLATION("oversized datagram"));
+         }
+ 
+-        let was_empty = self.recv_buffered == 0;
+-        while datagram.data.len() + self.recv_buffered > window {
++        let was_empty = self.incoming.is_empty();
++        while self.incoming.memory_used() + size_with_overhead > window {
+             debug!("dropping stale datagram");
+             self.recv();
+         }
+ 
+-        self.recv_buffered += datagram.data.len();
+         self.incoming.push_back(datagram);
+         Ok(was_empty)
+     }
+ 
++    fn make_space_for(&mut self, datagram_len: usize, send_buffer_size: usize) {
++        while !self.has_send_buffer_space(datagram_len, send_buffer_size) {
++            let Some(prev) = self.outgoing.pop_front() else {
++                break;
++            };
++            trace!(len = prev.data.len(), "dropping outgoing datagram");
++        }
++    }
++
++    fn has_send_buffer_space(&self, datagram_len: usize, send_buffer_size: usize) -> bool {
++        let Some(total) = self
++            .outgoing
++            .memory_used()
++            .checked_add(datagram_len)
++            .and_then(|total| total.checked_add(size_of::<Datagram>()))
++        else {
++            return false;
++        };
++
++        total <= send_buffer_size
++    }
++
+     /// Discard outgoing datagrams with a payload larger than `max_payload` bytes
+     ///
+     /// Used to ensure that reductions in MTU don't get us stuck in a state where we have a datagram
+     /// queued but can't send it.
+     pub(super) fn drop_oversized(&mut self, max_payload: usize) {
+-        self.outgoing.retain(|datagram| {
++        self.outgoing.queue.retain(|datagram| {
+             let result = datagram.data.len() < max_payload;
+             if !result {
+                 trace!(
+@@ -153,7 +171,7 @@ impl DatagramState {
+                     datagram.data.len(),
+                     max_payload
+                 );
+-                self.outgoing_total -= datagram.data.len();
++                self.outgoing.payload_bytes -= datagram.data.len();
+             }
+             result
+         });
+@@ -178,18 +196,121 @@ impl DatagramState {
+ 
+         trace!(len = datagram.data.len(), "DATAGRAM");
+ 
+-        self.outgoing_total -= datagram.data.len();
+         datagram.encode(true, buf);
+         true
+     }
+ 
+     pub(super) fn recv(&mut self) -> Option<Bytes> {
+         let x = self.incoming.pop_front()?.data;
+-        self.recv_buffered -= x.len();
+         Some(x)
+     }
+ }
+ 
++#[derive(Default)]
++pub(super) struct DatagramBuffer {
++    queue: VecDeque<Datagram>,
++    payload_bytes: usize,
++}
++
++impl DatagramBuffer {
++    fn push_back(&mut self, datagram: Datagram) {
++        self.payload_bytes += datagram.data.len();
++        self.queue.push_back(datagram);
++    }
++
++    fn pop_front(&mut self) -> Option<Datagram> {
++        let datagram = self.queue.pop_front()?;
++        self.payload_bytes -= datagram.data.len();
++        Some(datagram)
++    }
++
++    fn push_front(&mut self, datagram: Datagram) {
++        self.payload_bytes += datagram.data.len();
++        self.queue.push_front(datagram);
++    }
++
++    fn memory_used(&self) -> usize {
++        self.payload_bytes
++            .saturating_add(self.queue.len() * size_of::<Datagram>())
++    }
++
++    pub(super) fn can_send_1rtt(&self, max_size: usize) -> bool {
++        self.queue.front().is_some_and(|x| x.size(true) <= max_size)
++    }
++
++    pub(super) fn is_empty(&self) -> bool {
++        self.queue.is_empty()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn make_space_for_accounts_for_new_datagram() {
++        let mut state = DatagramState::default();
++        state.outgoing.push_back(Datagram {
++            data: Bytes::from_static(&[0; 7]),
++        });
++        state.outgoing.push_back(Datagram {
++            data: Bytes::from_static(&[0; 2]),
++        });
++        state.make_space_for(4, 10 + 2 * size_of::<Datagram>());
++
++        assert_eq!(state.outgoing.queue.len(), 1);
++        assert_eq!(state.outgoing.queue[0].data.len(), 2);
++        assert_eq!(state.outgoing.payload_bytes, 2);
++    }
++
++    #[test]
++    fn make_space_for_handles_overflowing_capacity_check() {
++        let mut state = DatagramState::default();
++        state.outgoing.queue.push_back(Datagram {
++            data: Bytes::from_static(&[0]),
++        });
++        state.outgoing.payload_bytes = usize::MAX - 1;
++
++        state.make_space_for(2, usize::MAX);
++
++        assert!(state.outgoing.is_empty());
++        assert_eq!(state.outgoing.payload_bytes, usize::MAX - 2);
++    }
++
++    #[test]
++    fn make_space_for_accounts_for_empty_datagram_metadata() {
++        let mut state = DatagramState::default();
++        for _ in 0..2 {
++            state.outgoing.push_back(Datagram { data: Bytes::new() });
++        }
++        let window = 2 * size_of::<Datagram>();
++
++        assert!(!state.has_send_buffer_space(0, window));
++        state.make_space_for(0, window);
++        assert_eq!(state.outgoing.queue.len(), 1);
++        assert!(state.has_send_buffer_space(0, window));
++        state.outgoing.push_back(Datagram { data: Bytes::new() });
++        assert_eq!(state.outgoing.memory_used(), window);
++    }
++
++    #[test]
++    fn send_buffer_space_handles_metadata_overflow() {
++        assert!(!DatagramState::default().has_send_buffer_space(usize::MAX, usize::MAX));
++    }
++
++    #[test]
++    fn empty_datagram_flood_stays_within_receive_window() {
++        let mut state = DatagramState::default();
++        let window = 8 * size_of::<Datagram>();
++        for _ in 0..1000 {
++            state
++                .received(Datagram { data: Bytes::new() }, &Some(window))
++                .unwrap();
++        }
++        assert_eq!(state.incoming.queue.len(), 8);
++    }
++}
++
+ /// Errors that can arise when sending a datagram
+ #[derive(Debug, Error, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+ pub enum SendDatagramError {
+diff --git a/src/connection/mod.rs b/src/connection/mod.rs
+index 7d59e1f..9c37f53 100644
+--- a/src/connection/mod.rs
++++ b/src/connection/mod.rs
+@@ -838,24 +838,20 @@ impl Connection {
+                 // especially important with ack delay, since the peer might not
+                 // have gotten any other ACK for the data earlier on.
+                 if !self.spaces[space_id].pending_acks.ranges().is_empty() {
+-                    Self::populate_acks(
++                    // Reserve room for CONNECTION_CLOSE even when an Initial token leaves
++                    // little space after the header.
++                    Self::try_populate_acks(
+                         now,
+                         self.receiving_ecn,
+                         &mut SentFrames::default(),
+                         &mut self.spaces[space_id],
+                         buf,
+                         &mut self.stats,
++                        builder.max_size - frame::ConnectionClose::SIZE_BOUND,
+                     );
+                 }
+ 
+-                // Since there only 64 ACK frames there will always be enough space
+-                // to encode the ConnectionClose frame too. However we still have the
+-                // check here to prevent crashes if something changes.
+-                debug_assert!(
+-                    buf.len() + frame::ConnectionClose::SIZE_BOUND < builder.max_size,
+-                    "ACKs should leave space for ConnectionClose"
+-                );
+-                if buf.len() + frame::ConnectionClose::SIZE_BOUND < builder.max_size {
++                if buf.len() + frame::ConnectionClose::SIZE_BOUND <= builder.max_size {
+                     let max_frame_size = builder.max_size - buf.len();
+                     match self.state {
+                         State::Closed(state::Closed { ref reason }) => {
+@@ -2022,7 +2018,8 @@ impl Connection {
+ 
+         space
+             .crypto_stream
+-            .insert(crypto.offset, crypto.data.clone(), payload_len);
++            .insert(crypto.offset, crypto.data.clone(), payload_len)
++            .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in crypto stream buffer"))?;
+         while let Some(chunk) = space.crypto_stream.read(usize::MAX, true) {
+             trace!("consumed {} CRYPTO bytes", chunk.bytes.len());
+             if self.crypto.read_handshake(&chunk.bytes)? {
+@@ -2824,22 +2821,7 @@ impl Connection {
+                     match self.rem_cids.insert(frame) {
+                         Ok(None) => {}
+                         Ok(Some((retired, reset_token))) => {
+-                            let pending_retired =
+-                                &mut self.spaces[SpaceId::Data].pending.retire_cids;
+-                            /// Ensure `pending_retired` cannot grow without bound. Limit is
+-                            /// somewhat arbitrary but very permissive.
+-                            const MAX_PENDING_RETIRED_CIDS: u64 = CidQueue::LEN as u64 * 10;
+-                            // We don't bother counting in-flight frames because those are bounded
+-                            // by congestion control.
+-                            if (pending_retired.len() as u64)
+-                                .saturating_add(retired.end.saturating_sub(retired.start))
+-                                > MAX_PENDING_RETIRED_CIDS
+-                            {
+-                                return Err(TransportError::CONNECTION_ID_LIMIT_ERROR(
+-                                    "queued too many retired CIDs",
+-                                ));
+-                            }
+-                            pending_retired.extend(retired);
++                            self.spaces[SpaceId::Data].pending.retire_cids(retired)?;
+                             self.set_reset_token(reset_token);
+                         }
+                         Err(InsertError::ExceedsLimit) => {
+@@ -2852,8 +2834,7 @@ impl Connection {
+                             // was retired all at once via retire_prior_to.
+                             self.spaces[SpaceId::Data]
+                                 .pending
+-                                .retire_cids
+-                                .push(frame.sequence);
++                                .retire_cids(frame.sequence..frame.sequence.saturating_add(1))?;
+                             continue;
+                         }
+                     };
+@@ -3452,6 +3433,27 @@ impl Connection {
+         stats.frame_tx.acks += 1;
+     }
+ 
++    /// Like `populate_acks`, but leaves the ACK out if it would pass `max_size`
++    fn try_populate_acks(
++        now: Instant,
++        receiving_ecn: bool,
++        sent: &mut SentFrames,
++        space: &mut PacketSpace,
++        buf: &mut Vec<u8>,
++        stats: &mut ConnectionStats,
++        max_size: usize,
++    ) {
++        let no_acks_len = buf.len();
++        let largest_acked = sent.largest_acked;
++        Self::populate_acks(now, receiving_ecn, sent, space, buf, stats);
++        if buf.len() > max_size {
++            // The ACK frame is too large. Remove it.
++            buf.truncate(no_acks_len);
++            sent.largest_acked = largest_acked;
++            stats.frame_tx.acks -= 1;
++        }
++    }
++
+     fn close_common(&mut self) {
+         trace!("connection closed");
+         for &timer in &Timer::VALUES {
+@@ -3697,11 +3699,7 @@ impl Connection {
+                 .as_ref()
+                 .is_some_and(|(_, x)| x.challenge_pending)
+             || !self.path_responses.is_empty()
+-            || self
+-                .datagrams
+-                .outgoing
+-                .front()
+-                .is_some_and(|x| x.size(true) <= max_size)
++            || self.datagrams.outgoing.can_send_1rtt(max_size)
+     }
+ 
+     /// Update counters to account for a packet becoming acknowledged, lost, or abandoned
+@@ -4134,3 +4132,101 @@ mod tests {
+         }
+     }
+ }
++
++#[cfg(all(test, feature = "rustls-ring"))]
++mod retired_cid_tests {
++    use super::*;
++
++    #[test]
++    fn retired_cid_flood_is_bounded() {
++        let mut conn = super::initial_token_tests::client();
++        let limit = CidQueue::LEN as u64 * 10;
++        let mut payload = Vec::new();
++        // One frame advances the window past sequence number 0, then the peer
++        // repeats an already retired one.
++        let frame = |sequence, retire_prior_to| frame::NewConnectionId {
++            sequence,
++            retire_prior_to,
++            id: ConnectionId::new(&[sequence as u8; 8]),
++            reset_token: [0; crate::RESET_TOKEN_SIZE].into(),
++        };
++        frame(1, 1).encode(&mut payload);
++        for _ in 0..limit + 1 {
++            frame(0, 0).encode(&mut payload);
++        }
++        conn.rem_cids = CidQueue::new(ConnectionId::new(&[0; 8]));
++        let packet = Packet {
++            header: Header::Short {
++                spin: false,
++                key_phase: false,
++                dst_cid: ConnectionId::new(&[]),
++                number: PacketNumber::U8(0),
++            },
++            header_data: Bytes::new(),
++            payload: payload.as_slice().into(),
++        };
++        let result = conn.process_payload(Instant::now(), conn.path.remote, 0, packet);
++        assert_eq!(
++            result.map_err(|e| e.code),
++            Err(TransportErrorCode::CONNECTION_ID_LIMIT_ERROR)
++        );
++    }
++}
++
++#[cfg(all(test, feature = "rustls-ring"))]
++mod initial_token_tests {
++    use super::*;
++
++    pub(super) fn client() -> Connection {
++        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
++        let mut roots = rustls::RootCertStore::empty();
++        roots.add(cert.cert.der().clone()).unwrap();
++        let config = crate::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
++        let mut endpoint =
++            crate::Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
++        let (_, conn) = endpoint
++            .connect(Instant::now(), config, "[::1]:4433".parse().unwrap(), "localhost")
++            .unwrap();
++        conn
++    }
++
++    fn set_token(conn: &mut Connection, len: usize) {
++        let ConnectionSide::Client { ref mut token, .. } = conn.side else {
++            unreachable!("a client connection");
++        };
++        *token = vec![0; len].into();
++    }
++
++    #[test]
++    fn oversized_initial_token_closes_the_connection() {
++        for token_len in [1150, 1200, 4000, 65_000] {
++            let mut conn = client();
++            set_token(&mut conn, token_len);
++            let mut buf = Vec::new();
++            assert!(conn.poll_transmit(Instant::now(), 1, &mut buf).is_none());
++            assert!(conn.is_drained(), "token {token_len}");
++        }
++    }
++
++    #[test]
++    fn large_initial_token_leaves_room_for_close() {
++        for token_len in [1000, 1083, 1084, 1085, 1100, 1119] {
++            let mut conn = client();
++            set_token(&mut conn, token_len);
++            let now = Instant::now();
++            let space = &mut conn.spaces[SpaceId::Initial];
++            for pn in (0..32).step_by(2) {
++                space.pending_acks.insert_one(pn, now);
++                space.dedup.insert(pn);
++                space
++                    .pending_acks
++                    .packet_received(now, pn, true, &space.dedup);
++            }
++            conn.close(now, 0u32.into(), Bytes::new());
++            let mut buf = Vec::new();
++            assert!(conn.poll_transmit(now, 1, &mut buf).is_some(), "token {token_len}");
++            assert!(buf.len() <= 1200, "token {token_len}");
++            assert!(!conn.close, "token {token_len}");
++        }
++    }
++}
+diff --git a/src/connection/packet_builder.rs b/src/connection/packet_builder.rs
+index bf56be8..d472b30 100644
+--- a/src/connection/packet_builder.rs
++++ b/src/connection/packet_builder.rs
+@@ -5,7 +5,7 @@ use tracing::{trace, trace_span};
+ use super::{spaces::SentPacket, Connection, SentFrames};
+ use crate::{
+     connection::ConnectionSide,
+-    frame::{self, Close},
++    frame::{self, Close, FrameStruct},
+     packet::{Header, InitialHeader, LongType, PacketNumber, PartialEncode, SpaceId, FIXED_BIT},
+     ConnectionId, Instant, TransportError, TransportErrorCode,
+ };
+@@ -151,7 +151,28 @@ impl PacketBuilder {
+             buffer.len() + (sample_size + 4).saturating_sub(number.len() + tag_len),
+             partial_encode.start + dst_cid.len() + 6,
+         );
+-        let max_size = buffer_capacity - tag_len;
++        let max_size = buffer_capacity.saturating_sub(tag_len);
++        // A peer-provided Initial token can consume the space needed after the header.
++        // Leave room for both a CONNECTION_CLOSE and a CRYPTO frame with data. The
++        // CRYPTO writer uses a strict `< max_size` check, hence the extra byte;
++        // CONNECTION_CLOSE can exactly fill the available space.
++        let required_frame_space = Ord::max(
++            frame::Crypto::SIZE_BOUND + 1,
++            frame::ConnectionClose::SIZE_BOUND,
++        );
++        if space_id == SpaceId::Initial
++            && (max_size < min_size || max_size.saturating_sub(buffer.len()) < required_frame_space)
++        {
++            buffer.truncate(partial_encode.start);
++            // Both Retry and cached address validation tokens originate from the peer.
++            conn.kill(
++                TransportError::PROTOCOL_VIOLATION(
++                    "Initial token leaves insufficient packet space",
++                )
++                .into(),
++            );
++            return None;
++        }
+         debug_assert!(max_size >= min_size);
+ 
+         Some(Self {
+diff --git a/src/connection/spaces.rs b/src/connection/spaces.rs
+index cbda016..dcfe90b 100644
+--- a/src/connection/spaces.rs
++++ b/src/connection/spaces.rs
+@@ -2,7 +2,7 @@ use std::{
+     cmp,
+     collections::{BTreeMap, VecDeque},
+     mem,
+-    ops::{Bound, Index, IndexMut},
++    ops::{Bound, Index, IndexMut, Range},
+ };
+ 
+ use rand::Rng;
+@@ -11,6 +11,7 @@ use tracing::trace;
+ 
+ use super::assembler::Assembler;
+ use crate::{
++    cid_queue::CidQueue,
+     connection::StreamsState, crypto::Keys, frame, packet::SpaceId, range_set::ArrayRangeSet,
+     shared::IssuedCid, Dir, Duration, Instant, SocketAddr, StreamId, TransportError, VarInt,
+ };
+@@ -330,6 +331,19 @@ pub struct Retransmits {
+ }
+ 
+ impl Retransmits {
++    pub(super) fn retire_cids(&mut self, cids: Range<u64>) -> Result<(), TransportError> {
++        // We don't bother counting in-flight frames because those are bounded by congestion control.
++        let num = cids.end.saturating_sub(cids.start);
++        if (self.retire_cids.len() as u64).saturating_add(num) > Self::MAX_PENDING_RETIRED_CIDS {
++            return Err(TransportError::CONNECTION_ID_LIMIT_ERROR(
++                "queued too many retired CIDs",
++            ));
++        }
++
++        self.retire_cids.extend(cids);
++        Ok(())
++    }
++
+     pub(super) fn is_empty(&self, streams: &StreamsState) -> bool {
+         !self.max_data
+             && !self.max_stream_id.into_iter().any(|x| x)
+@@ -347,6 +361,11 @@ impl Retransmits {
+             && !self.observed_addr
+             && self.new_tokens.is_empty()
+     }
++
++    /// Ensure `pending_retired` cannot grow without bound
++    ///
++    /// Limit is somewhat arbitrary but very permissive.
++    const MAX_PENDING_RETIRED_CIDS: u64 = CidQueue::LEN as u64 * 10;
+ }
+ 
+ impl ::std::ops::BitOrAssign for Retransmits {
+diff --git a/src/connection/streams/recv.rs b/src/connection/streams/recv.rs
+index a8dc79b..a157814 100644
+--- a/src/connection/streams/recv.rs
++++ b/src/connection/streams/recv.rs
+@@ -78,7 +78,9 @@ impl Recv {
+         // Don't bother storing data or releasing stream-level flow control credit if the stream's
+         // already stopped
+         if !self.stopped {
+-            self.assembler.insert(frame.offset, frame.data, payload_len);
++            self.assembler
++                .insert(frame.offset, frame.data, payload_len)
++                .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
+         }
+ 
+         Ok((new_bytes, frame.fin && self.stopped))
+diff --git a/src/connection/streams/state.rs b/src/connection/streams/state.rs
+index 90b853b..01b54cf 100644
+--- a/src/connection/streams/state.rs
++++ b/src/connection/streams/state.rs
+@@ -628,6 +628,10 @@ impl StreamsState {
+         }
+         let next = &mut self.next_remote[stream.dir() as usize];
+         if stream.index() >= *next {
++            if stream.index() > self.max_remote[stream.dir() as usize] {
++                tracing::error!("tried to implicitly open more streams than permitted; this is a bug");
++                return;
++            }
+             *next = stream.index() + 1;
+             self.opened[stream.dir() as usize] = true;
+         } else if notify_readable {
+@@ -739,6 +743,13 @@ impl StreamsState {
+             ));
+         }
+ 
++        if id.dir() == Dir::Bi {
++            // Ensure we don't implicitly open more streams than permitted
++            self.validate_receive_id(id).inspect_err(|_| {
++                debug!("received illegal MAX_STREAM_DATA frame");
++            })?;
++        }
++
+         let write_limit = self.write_limit();
+         let max_send_data = self.max_send_data(id);
+         if let Some(ss) = self
+@@ -996,6 +1007,20 @@ mod tests {
+         )
+     }
+ 
++    #[test]
++    fn max_stream_data_over_stream_limit() {
++        let mut server = make(Side::Server);
++        // The limit is 128 streams, so the client may open the streams 0 to 127.
++        let id = StreamId::new(Side::Client, Dir::Bi, 1 << 40);
++        let result = server.received_max_stream_data(id, 1);
++        assert_eq!(
++            result.map_err(|e| e.code),
++            Err(TransportErrorCode::STREAM_LIMIT_ERROR),
++            "next_remote is now {}",
++            server.next_remote[Dir::Bi as usize]
++        );
++    }
++
+     #[test]
+     fn trivial_flow_control() {
+         let mut client = StreamsState::new(
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index 65daf6c..56361ef 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -1804,9 +1804,12 @@ fn datagram_send_recv() {
+ #[test]
+ fn datagram_recv_buffer_overflow() {
+     let _guard = subscribe();
+-    const WINDOW: usize = 100;
++    const PAYLOAD_WINDOW: usize = 100;
++    const METADATA_WINDOW: usize = 2 * std::mem::size_of::<crate::frame::Datagram>();
++    const WINDOW: usize = PAYLOAD_WINDOW + METADATA_WINDOW;
+     let server = ServerConfig {
+         transport: Arc::new(TransportConfig {
++            // Account for exactly two datagrams of metadata space
+             datagram_receive_buffer_size: Some(WINDOW),
+             ..TransportConfig::default()
+         }),
+@@ -1820,9 +1823,9 @@ fn datagram_recv_buffer_overflow() {
+         Some(WINDOW - Datagram::SIZE_BOUND)
+     );
+ 
+-    const DATA1: &[u8] = &[0xAB; (WINDOW / 3) + 1];
+-    const DATA2: &[u8] = &[0xBC; (WINDOW / 3) + 1];
+-    const DATA3: &[u8] = &[0xCD; (WINDOW / 3) + 1];
++    const DATA1: &[u8] = &[0xAB; (PAYLOAD_WINDOW / 3) + 1];
++    const DATA2: &[u8] = &[0xBC; (PAYLOAD_WINDOW / 3) + 1];
++    const DATA3: &[u8] = &[0xCD; (PAYLOAD_WINDOW / 3) + 1];
+     pair.client_datagrams(client_ch)
+         .send(DATA1.into(), true)
+         .unwrap();

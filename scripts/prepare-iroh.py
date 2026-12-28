@@ -3,6 +3,7 @@
 
 No arguments: the Android ABIs, 16-KB aligned, into the Android project.
 `desktop <rust-target> <out-file>`: one Linux or macOS binary for passage-cli.
+`test`: the tests of the patched QUIC crate.
 """
 import hashlib
 import os
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REV = "f82b67aa19b2afad0be02eb91a441d4867dbc722"
 DIGEST = "2c207355486b64130097fc215c32106eabd6ef7cb5e12bd7cdf130b57b19e169"
 IROH = "0.35.0"
+QUIC = "0.13.0"
 # The version line `passage-iroh --version` prints after the program name. The
 # apps read it and compare it with their own copy of this file.
 LABEL = (ROOT / "core/tunnel/iroh-helper.txt").read_text().strip()
@@ -176,15 +178,28 @@ fn report_path(endpoint: &Endpoint, node: iroh::NodeId) {
         if text.count(old) != 1: raise SystemExit("iroh rtt actor code not found: " + old.strip())
         text = text.replace(old, new)
     rtt_actor.write_text(text, encoding="utf-8")
+    # QUIC fixes that no iroh-quinn-proto release for iroh 0.35 has.
+    crate = work / "iroh-quinn-proto.crate"
+    with urllib.request.urlopen("https://static.crates.io/crates/iroh-quinn-proto/iroh-quinn-proto-%s.crate" % QUIC, timeout=60) as response:
+        crate.write_bytes(response.read(4 * 1024 * 1024))
+    if hashlib.sha256(crate.read_bytes()).hexdigest() != "929d5d8fa77d5c304d3ee7cae9aede31f13908bd049f9de8c7c0094ad6f7c535":
+        raise SystemExit("iroh-quinn-proto source checksum mismatch")
+    with tarfile.open(crate) as archive: archive.extractall(vendor, filter="data")
+    quic = vendor / ("iroh-quinn-proto-" + QUIC)
+    # The ceiling keeps git from treating the folder as part of an outer repository.
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", str(ROOT / "scripts/iroh-quinn-proto.patch")],
+                   cwd=quic, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(vendor)), check=True)
     with manifest.open("a") as manifest_file:
-        manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\n')
+        manifest_file.write('\n[patch.crates-io]\niroh = { path = "vendor/iroh-0.35.0" }\niroh-quinn-proto = { path = "vendor/iroh-quinn-proto-%s" }\n' % QUIC)
     shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", source / "Cargo.lock")
     return source
 
 def android():
     outputs = {abi: ROOT / "android/app/src/main/nativeLibs" / abi / "libpassage_iroh.so" for abi in TARGETS}
     stamp = ROOT / "android/app/src/main/nativeLibs/.iroh-build"
-    expected = REV + " relay-only-v8 16384 " + LABEL
+    # Rebuild when the script, the lockfile or a patch file changes.
+    inputs = hashlib.sha256(b"".join((ROOT / "scripts" / name).read_bytes() for name in ("prepare-iroh.py", "iroh.Cargo.lock", "iroh-quinn-proto.patch"))).hexdigest()
+    expected = REV + " 16384 " + LABEL + " " + inputs
     if stamp.exists() and stamp.read_text().strip() == expected and all(aligned(p) for p in outputs.values()):
         return
     ndk = Path(os.environ["ANDROID_HOME"]) / "ndk/27.2.12479018/toolchains/llvm/prebuilt" / ("darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64")
@@ -242,9 +257,21 @@ def desktop(target, output):
         if printed.split(" ", 1)[-1] != LABEL:
             raise SystemExit("helper prints %r, core/tunnel/iroh-helper.txt says %r" % (printed, LABEL))
 
+def test():
+    with tempfile.TemporaryDirectory(prefix="passage-iroh-build-") as temporary:
+        source = prepare(Path(temporary))
+        env = dict(os.environ)
+        env.setdefault("CARGO_TARGET_DIR", str(ROOT / "core/build/iroh-target"))
+        crate = source / "vendor" / ("iroh-quinn-proto-" + QUIC)
+        # Start from the pinned versions; cargo adds the test dependencies.
+        shutil.copyfile(ROOT / "scripts/iroh.Cargo.lock", crate / "Cargo.lock")
+        subprocess.run(["cargo", "test"], cwd=crate, env=env, check=True)
+
 if len(sys.argv) == 4 and sys.argv[1] == "desktop":
     desktop(sys.argv[2], sys.argv[3])
+elif sys.argv[1:] == ["test"]:
+    test()
 elif len(sys.argv) == 1:
     android()
 else:
-    raise SystemExit("usage: prepare-iroh.py [desktop <rust-target> <out-file>]")
+    raise SystemExit("usage: prepare-iroh.py [desktop <rust-target> <out-file> | test]")
