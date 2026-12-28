@@ -735,7 +735,8 @@ type TURNExit struct {
 	keyed    *handshake.Responder   // nil without an exit key
 	answered map[[16]byte]time.Time // handshake requests answered, until they expire
 	// requestWait is how long a session that starts with a request may take
-	// to send it and its first record.
+	// to send it and its first record: as long as the client allows, since
+	// that is about two round trips through the relay.
 	requestWait                           time.Duration
 	required                              bool // only sessions with the exit key are served
 	sessionsV1, sessionsV2, sessionsKeyed atomic.Uint64
@@ -759,12 +760,13 @@ func NewTURNExit(key []byte, exitKeys []handshake.PrivateKey, dial func(string, 
 	if len(key) != 32 || dial == nil {
 		return nil, errors.New("invalid TURN exit configuration")
 	}
-	e := &TURNExit{v2: newTURNExitV2(key), key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}, answered: map[[16]byte]time.Time{}, requestWait: 10 * time.Second}
+	e := &TURNExit{v2: newTURNExitV2(key), key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}, answered: map[[16]byte]time.Time{}, requestWait: handshakeTimeout}
 	if len(exitKeys) > 0 {
 		var err error
 		if e.keyed, err = handshake.NewResponder(key, handshake.TURN, exitKeys...); err != nil {
 			return nil, err
 		}
+		e.v2.keyed = true
 	}
 	return e, nil
 }

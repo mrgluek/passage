@@ -114,9 +114,14 @@ func RestoreSubscriptionStateFrom(cfg Config, file StateFile) (Config, error) {
 	if err = json.Unmarshal(raw, &stored); err != nil {
 		return cfg, err
 	}
-	if _, err = stored.Normalize(); err != nil {
+	usable, err := stored.Normalize()
+	if err != nil {
 		return cfg, err
 	}
+	// Without what this version cannot run, before it could take the place of
+	// an installed route.
+	stored.Routes, stored.Subscriptions = usable.Routes, usable.Subscriptions
+	cfg.Unsupported = append(slices.Clip(cfg.Unsupported), usable.Unsupported...)
 	cfg.Subscriptions = slices.Clone(cfg.Subscriptions)
 	cfg.RouteEdits = maps.Clone(cfg.RouteEdits)
 	cfg.Routes = slices.Clone(cfg.Routes)

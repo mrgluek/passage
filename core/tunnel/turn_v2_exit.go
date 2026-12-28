@@ -48,6 +48,7 @@ type turnExitV2 struct {
 	key, cloakKey []byte // mpath packet key, cloak key
 	recKey        []byte // record-layer key of turn-v2 sessions
 	sealed        sealedKeys
+	keyed         bool // the exit has a key, so clients may use the sealed cloak
 	opt           TURNExitV2Options
 
 	srv    atomic.Pointer[mpath.Server]
@@ -228,11 +229,7 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 		srv.Input(b, addr, func(p []byte) error { _, err := conn.WriteTo(p, addr); return err })
 		return
 	}
-	inner, ok := x.sealed.unwrap(b)
-	sealed := ok
-	if !ok {
-		inner, ok = srtpUnwrap(x.cloakKey, b)
-	}
+	inner, sealed, ok := x.unwrap(b, addr)
 	if !ok || len(inner) == 0 || inner[0] != 3 && inner[0] != 4 {
 		return
 	}
@@ -246,6 +243,37 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 		_, err := conn.WriteTo(cl.c.Wrap(cl.seq.Add(1)-1, p), addr)
 		return err
 	})
+}
+
+// unwrap takes the cloak off a packet from addr and reports which form it had.
+func (x *turnExitV2) unwrap(b []byte, addr net.Addr) (inner []byte, sealed, ok bool) {
+	sealed = x.sealedFirst(addr)
+	for range 2 {
+		if sealed {
+			inner, ok = x.sealed.unwrap(b)
+		} else {
+			inner, ok = srtpUnwrap(x.cloakKey, b)
+		}
+		if ok {
+			return inner, sealed, true
+		}
+		sealed = !sealed
+	}
+	return nil, false, false
+}
+
+// sealedFirst picks the form to try first, the other one costing a wasted
+// check. Only clients of an exit with a key use the sealed form, and not those
+// at an address that has been answered in the plain one only. An exit without
+// a key still opens it, so that such a client is refused at once.
+func (x *turnExitV2) sealedFirst(addr net.Addr) bool {
+	if !x.keyed {
+		return false
+	}
+	name := addr.String()
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.cloaks[exitPeer{name, false}] == nil || x.cloaks[exitPeer{name, true}] != nil
 }
 
 // cloakFor returns the reply framing of one source address. The table is

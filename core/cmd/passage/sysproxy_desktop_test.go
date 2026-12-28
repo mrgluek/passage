@@ -311,6 +311,38 @@ func TestKDEBothRefusals(t *testing.T) {
 	}
 }
 
+// A setting only gsettings has on KDE is named as GNOME's: KDE's own settings
+// do not show it.
+func TestKDERefusalNamesTheGNOMESettings(t *testing.T) {
+	for _, c := range []struct {
+		user      map[string]string
+		mode, url string
+		want      string
+	}{
+		{nil, "manual", "", "browser_gnome_manual"},
+		{nil, "auto", "http://other.example.org/p.pac", "browser_gnome_pac"},
+		{map[string]string{kdeType: "1"}, "manual", "", "browser_refuse_manual"},
+		{map[string]string{kdeType: "3"}, "none", "", "browser_refuse_pac"},
+	} {
+		sp, _, _ := kdeBoth(t, c.user, c.mode, c.url)
+		_, err := enableSystemPAC(sp, testPAC)
+		if got := noticeKey(err); got != c.want {
+			t.Errorf("%+v: %s (%v)", c, got, err)
+		}
+		// The same at a start, over a backup of an earlier run.
+		b := sysBackup{Active: true, Ours: testPAC}
+		_, _, refusal, err := reapplySystemPAC(sp, &b)
+		if got := noticeKey(refusal); err != nil || got != c.want {
+			t.Errorf("%+v at start: %s (%v %v)", c, got, refusal, err)
+		}
+	}
+	// In a GNOME session these are the system settings.
+	sp, _ := gnomeDesktop("manual", "")
+	if _, err := enableSystemPAC(sp, testPAC); noticeKey(err) != "browser_refuse_manual" {
+		t.Error("GNOME:", err)
+	}
+}
+
 // Our address already there, as a failed switch can leave it: restoring must
 // not leave automatic configuration on without an address.
 func TestRestoreWhenOursWasAlreadySet(t *testing.T) {

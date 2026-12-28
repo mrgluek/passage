@@ -27,7 +27,8 @@ const siteReplayMax = 16 << 10 // client bytes kept for a replay
 // while a request of the browser waits has stalled on this way.
 var siteStallWait = 10 * time.Second
 
-// siteLastWayWait bounds the wait for a first reply on the last way.
+// siteLastWayWait bounds the wait for a first reply on the last way of a
+// site on a web port.
 var siteLastWayWait = 60 * time.Second
 
 // A stall marks a way only early in a connection: later quiet periods are
@@ -530,6 +531,10 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 	timerC := timer.C
 	var lastWait <-chan time.Time // the bound on waiting when there is nowhere to switch
 	upEnded := false
+	// An own site may be on any port, where a server may answer late or only
+	// after a long upload: only on the web ports is the wait bounded.
+	_, port, _ := net.SplitHostPort(addr)
+	bounded := !entry.own || port == "80" || port == "443"
 	for {
 		closed := false
 		select {
@@ -630,7 +635,7 @@ func (t *Tunnel) connectSite(c net.Conn, entry *siteEntry, host, addr string, so
 			// Nowhere to switch to, or too much sent to replay: a slow site
 			// is still a site, so keep waiting on this way, for a while.
 			timerC = nil
-			if lastWait == nil {
+			if lastWait == nil && bounded {
 				lastWait = time.After(siteLastWayWait)
 			}
 			continue

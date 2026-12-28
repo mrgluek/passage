@@ -19,7 +19,8 @@
 - Extended diagnostics: a run now takes at most 100 MB instead of 48 MB. With many routes every path is tried up to 1 MB first, then 2 MB and 4 MB follow while the limit lasts, so later routes are measured with larger files too. A run can take longer on a slow network, and is no longer cut off after 20 minutes.
 - A quiet connection that stayed on a slower route after the direct way recovered, keeping an Android phone awake, is now reconnected.
 - Reports: the event history now also records route changes, what keeps the phone awake and which helper was restarted.
-- The `passage-iroh` helper no longer keeps memory for connections that have closed.
+- The `passage-iroh` helper no longer keeps memory for connections that have closed, and has fixes for known security issues in its QUIC library.
+- A saved route that this version cannot run, for example one kept by a newer version, is now left out and noted in the report; the other routes and subscriptions stay.
 - Report: when a connection is closed for getting no reply while data it sent is still queued, the report now says whether any of it was acknowledged since the last check, how many retransmissions there were and how long ago the last acknowledgement came, where the system tells. Route statistics count these closes (`later_unacked`), and those where the queue could not be read (`later_queue_unknown`). What gets closed does not change.
 
 ## 0.9.26

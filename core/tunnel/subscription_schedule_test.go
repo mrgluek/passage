@@ -156,10 +156,12 @@ func TestSubscriptionFirstRefresh(t *testing.T) {
 	}{
 		{"never tried", []Subscription{{RouteIDs: []string{"one"}}}, 0},
 		{"no routes", []Subscription{{LastTry: now.Unix()}}, 0},
-		{"installed", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"one"}}}, time.Minute},
+		{"installed", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"one"}, Schema: subscriptionSchema, ExitFields: true}}, time.Minute},
+		{"stored without the exit fields", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"one"}, Schema: subscriptionSchema}}, 0},
+		{"older schema", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"one"}, Schema: subscriptionSchema - 1, ExitFields: true}}, 0},
 		{"closed", []Subscription{{Closed: true}}, time.Minute},
 		{"missing routes", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"missing"}}}, 0},
-		{"mixed", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"one"}}, {}}, 0},
+		{"mixed", []Subscription{{LastTry: now.Unix(), RouteIDs: []string{"one"}, Schema: subscriptionSchema, ExitFields: true}, {}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var schedule subscriptionSchedule

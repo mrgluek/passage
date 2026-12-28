@@ -108,7 +108,7 @@ func TestExtServicesMediumLifetimesKeepCredentialsLive(t *testing.T) {
 
 func TestGuestLifetimeIsBounded(t *testing.T) {
 	for name, tc := range map[string]struct {
-		ttl      int
+		ttl      int64
 		wantFail bool
 		wantMax  time.Duration
 	}{
