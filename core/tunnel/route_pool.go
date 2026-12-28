@@ -84,6 +84,7 @@ type routePool struct {
 	demotedNet   string           // the network demoted belongs to
 	only         string           // a route type or route:<id>; empty tries all
 	now          func() time.Time // for tests; nil = time.Now
+	badKeys      []string         // ids of routes left out for an exit key that cannot work
 }
 
 func newRoutePool(cfg Config) (soarClient, error) {
@@ -114,7 +115,8 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				continue
 			}
 			if _, err := exitPublicKey(r.ExitPub); err != nil {
-				continue // the codec checks the length only
+				p.badKeys = append(p.badKeys, r.ID) // the codec checks the length only
+				continue
 			}
 		}
 		switch r.Type {

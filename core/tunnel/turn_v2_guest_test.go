@@ -35,7 +35,7 @@ type fakeCallService struct {
 	refuseAt    string // path answered with 429
 	captchaAt   string // path answered 200 with a captcha text
 	forgetAll   bool   // session step rejects every known guest
-	ttl         int
+	ttl         int64
 	onlyOneURLs bool
 	turnURL     string   // overrides the relay list
 	urls        []string // overrides the relay list with several entries

@@ -119,6 +119,9 @@ type Config struct {
 	// LadderURL replaces the subscriptions' test sources with one of the
 	// user's own (passage-cli -ladder-url). It is never stored.
 	LadderURL string `json:"-"`
+	// Unsupported are the ids of the installed routes Normalize left out
+	// because this version cannot run them. Start logs them.
+	Unsupported []string `json:"-"`
 }
 
 // ownSourceLabel names the source of passage-cli -ladder-url.
@@ -239,15 +242,28 @@ func (c Config) Normalize() (Config, error) {
 			return Config{}, errors.New("too many installed routes")
 		}
 		seen := map[string]bool{}
+		routes := make([]links.Route, 0, len(c.Routes))
+		var unsupported []string
 		for _, r := range c.Routes {
 			supported, err := links.ValidateRoute(r)
 			if err != nil {
 				return Config{}, err
 			}
-			if !supported || seen[r.ID] {
-				return Config{}, errors.New("unsupported or duplicate installed route")
+			// A state saved by a newer version may name kinds this one
+			// lacks: the other routes and the subscriptions are kept.
+			if !supported {
+				unsupported = append(unsupported, r.ID)
+				continue
+			}
+			if seen[r.ID] {
+				return Config{}, errors.New("duplicate installed route")
 			}
 			seen[r.ID] = true
+			routes = append(routes, r)
+		}
+		c.Routes = routes
+		if len(unsupported) > 0 {
+			c.leaveOut(unsupported)
 		}
 		c.TunnelIPv6 = false
 		for _, r := range c.Routes {
@@ -348,6 +364,23 @@ func (c Config) Normalize() (Config, error) {
 		c.Listen = "127.0.0.1:0"
 	}
 	return c, nil
+}
+
+// leaveOut records routes that were left out and takes them from their
+// subscriptions. Those are applied again at the next refresh, so a version
+// that can run the routes gets them back.
+func (c *Config) leaveOut(ids []string) {
+	c.Unsupported = append(slices.Clip(c.Unsupported), ids...)
+	c.Subscriptions = slices.Clone(c.Subscriptions)
+	for i := range c.Subscriptions {
+		sub := &c.Subscriptions[i]
+		left := slices.DeleteFunc(slices.Clone(sub.RouteIDs), func(id string) bool { return slices.Contains(ids, id) })
+		if len(left) == len(sub.RouteIDs) {
+			continue
+		}
+		sub.RouteIDs, sub.Schema = left, 0
+		sub.ETag, sub.ETagSource, sub.ETagZ = "", "", false
+	}
 }
 
 // HasTunnel reports whether the config carries a tunnel (a link or My).

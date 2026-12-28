@@ -486,6 +486,9 @@ func Start(cfg Config) (*Tunnel, error) {
 		// A v1 link's soar route joins My in the pool.
 		cfg.Routes = legacyRoutes(cfg)
 	}
+	for _, id := range cfg.Unsupported {
+		t.log.add("route %s: not supported by this version, left out", id)
+	}
 	if len(cfg.Routes) > 0 || cfg.My != "" {
 		t.client, err = newRoutePool(cfg)
 		if err != nil {
@@ -580,6 +583,9 @@ func Start(cfg Config) (*Tunnel, error) {
 	}
 	if pool, ok := t.client.(*routePool); ok {
 		pool.log = t.log
+		for _, id := range pool.badKeys {
+			t.log.add("route %s: its exit key cannot be used, left out", id)
+		}
 		pool.now = t.timeNow
 		pool.memoryConfig = func() Config { return t.cfg }
 		if len(rawConfig.Subscriptions) > 0 {

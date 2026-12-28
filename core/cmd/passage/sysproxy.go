@@ -97,6 +97,22 @@ func (s proxyService) refusal(url string) error {
 	return nil
 }
 
+// refusalOf is s.refusal that also tells where the setting is when the
+// desktop's own settings do not show it: on KDE, gsettings is a second copy.
+func refusalOf(sp systemProxy, s proxyService, url string) error {
+	err := s.refusal(url)
+	if err != nil && s.Name == "gnome" && isKDE(sp) {
+		return &gnomeSettingError{err}
+	}
+	return err
+}
+
+// gnomeSettingError is a refusal for a setting of GNOME in a KDE session.
+type gnomeSettingError struct{ err error }
+
+func (e *gnomeSettingError) Error() string { return e.err.Error() + " (in the GNOME settings)" }
+func (e *gnomeSettingError) Unwrap() error { return e.err }
+
 // sysBackup is saved in passage.ini while the address is ours, so a crash
 // can be undone at the next start.
 type sysBackup struct {
@@ -150,7 +166,7 @@ func enableSystemPAC(sp systemProxy, url string) (sysBackup, error) {
 		return sysBackup{}, errSysUnreadable
 	}
 	for _, s := range st.Services {
-		if err := s.refusal(url); err != nil {
+		if err := refusalOf(sp, s, url); err != nil {
 			return sysBackup{}, err
 		}
 	}
@@ -347,7 +363,7 @@ func reapplySystemPAC(sp systemProxy, b *sysBackup) (set, already int, refusal, 
 	}
 	if isKDE(sp) {
 		for _, s := range st.Services {
-			if r := s.refusal(b.Ours); r != nil {
+			if r := refusalOf(sp, s, b.Ours); r != nil {
 				// The other copy goes back too.
 				if _, err := restoreSystemPAC(sp, *b); err != nil {
 					return 0, 0, nil, err

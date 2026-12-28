@@ -121,7 +121,12 @@ func (a *App) browserViewLocked() browserView {
 
 // noticeKey names the window text for a refusal.
 func noticeKey(err error) string {
+	var gnome *gnomeSettingError
 	switch {
+	case errors.As(err, &gnome) && errors.Is(err, errSysForeignPAC):
+		return "browser_gnome_pac"
+	case errors.As(err, &gnome) && errors.Is(err, errSysManualProxy):
+		return "browser_gnome_manual"
 	case errors.Is(err, errSysForeignPAC):
 		return "browser_refuse_pac"
 	case errors.Is(err, errSysManualProxy):

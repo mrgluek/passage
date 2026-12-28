@@ -40,7 +40,9 @@ func (s *subscriptionSchedule) first(cfg Config, jitter func(time.Duration) time
 		for _, id := range sub.RouteIDs {
 			hasRoutes = hasRoutes || installed[id]
 		}
-		if sub.LastTry == 0 || !hasRoutes {
+		// A copy an older version stored lacks the fields this one reads,
+		// the exit keys among them.
+		if sub.LastTry == 0 || !hasRoutes || !sub.current() {
 			return 0
 		}
 	}

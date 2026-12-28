@@ -521,10 +521,11 @@ func TestRoutePoolExitKeys(t *testing.T) {
 		}
 		session.close()
 	}
-	// And Normalize refuses to install what cannot run.
+	// And Normalize installs nothing that cannot run.
 	for _, r := range cfg.Routes[7:] {
-		if _, err := (Config{Routes: []links.Route{r}}).Normalize(); err == nil {
-			t.Errorf("%s: installed", r.ID)
+		got, err := (Config{Routes: []links.Route{r}}).Normalize()
+		if err != nil || len(got.Routes) != 0 || !slices.Equal(got.Unsupported, []string{r.ID}) {
+			t.Errorf("%s: installed %v %v", r.ID, got.Routes, err)
 		}
 	}
 }
