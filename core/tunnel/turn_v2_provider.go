@@ -479,6 +479,12 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 	return nil, errors.New("unknown relay provider")
 }
 
+// isTURNV2 reports whether r runs over the multipath relay transport: turn-v2,
+// or turn-v3, which is the same with a required exit key.
+func isTURNV2(r links.Route) bool {
+	return r.Type == "turn" && (r.Wire == "turn-v2" || r.Wire == "turn-v3")
+}
+
 // needsTrustedAuthor reports a turn-v2 route that only the trusted author's
 // signed subscription may install: any entry of a kind other than the plain
 // static and secret ones (a provider script, a site to contact, or a kind
@@ -486,7 +492,7 @@ func newTURNProvider(e links.ProviderEntry, opt TURNV2Options) (Provider, error)
 // an allow list: a build that predates a kind must not store it from an
 // unsigned link, because a later build would run it.
 func needsTrustedAuthor(r links.Route) bool {
-	if r.Type != "turn" || r.Wire != "turn-v2" {
+	if !isTURNV2(r) {
 		return false
 	}
 	p, err := links.Params[links.TURNV2Params](r)

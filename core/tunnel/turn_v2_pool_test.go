@@ -167,7 +167,7 @@ func TestTURNV2LocalBoundDoesNotCoolTheRoute(t *testing.T) {
 
 // A forged cloaked packet from many addresses leaves no per-address state.
 func TestTURNExitV2ForgedPacketsLeaveNoCloakState(t *testing.T) {
-	exit, err := NewTURNExit(wssTestKey, func(string, uint16) (net.Conn, byte) { return nil, 1 })
+	exit, err := NewTURNExit(wssTestKey, nil, func(string, uint16) (net.Conn, byte) { return nil, 1 })
 	if err != nil {
 		t.Fatal(err)
 	}

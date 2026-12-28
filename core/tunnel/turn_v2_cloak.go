@@ -1,6 +1,8 @@
 package tunnel
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,8 +12,8 @@ import (
 )
 
 // Cloak frames the turn-v2 packets of one relay path: it wraps each packet in
-// a fixed header and authenticates it. Implementations must be safe for
-// concurrent use.
+// a fixed header and authenticates it; the sealed form, of routes with an exit
+// key, also encrypts it. Implementations must be safe for concurrent use.
 type Cloak interface {
 	// Wrap frames b; seq counts the packets of the sending path.
 	Wrap(seq uint32, b []byte) []byte
@@ -28,6 +30,9 @@ const (
 	srtpTrailer        = 10
 	// srtpOverhead is what one framed packet adds, without padding.
 	srtpOverhead = srtpHeader + srtpLenPrefix + srtpTrailer
+	// The sealed form has a longer tag.
+	sealedTag      = 16
+	sealedOverhead = srtpHeader + srtpLenPrefix + sealedTag
 	// The last packet of a group gets 1..srtpPadMax padding bytes, and no
 	// framed packet grows past srtpMaxFramed.
 	srtpPadMax    = 48
@@ -87,6 +92,13 @@ func srtpTag(key, framed []byte) []byte {
 }
 
 func (c *srtpCloak) Wrap(seq uint32, b []byte) []byte {
+	out := c.frame(uint16(seq), b, srtpTrailer)
+	return append(out, srtpTag(c.key, out)...)
+}
+
+// frame returns the header, the length, the packet and the padding of one
+// packet, with room for a tag of tagLen bytes.
+func (c *srtpCloak) frame(seq uint16, b []byte, tagLen int) []byte {
 	c.mu.Lock()
 	if c.left == 0 {
 		c.left = srtpGroupMin + c.intn(srtpGroupMax-srtpGroupMin+1)
@@ -103,12 +115,12 @@ func (c *srtpCloak) Wrap(seq uint32, b []byte) []byte {
 		pad = 1 + c.intn(srtpPadMax)
 	}
 	c.mu.Unlock()
-	if room := srtpMaxFramed - srtpOverhead - len(b); pad > room {
+	if room := srtpMaxFramed - srtpHeader - srtpLenPrefix - tagLen - len(b); pad > room {
 		pad = max(room, 0)
 	}
-	out := make([]byte, srtpHeader, srtpHeader+srtpLenPrefix+len(b)+pad+srtpTrailer)
+	out := make([]byte, srtpHeader, srtpHeader+srtpLenPrefix+len(b)+pad+tagLen)
 	out[0], out[1] = srtpFirstByte, pt
-	binary.BigEndian.PutUint16(out[2:], uint16(seq))
+	binary.BigEndian.PutUint16(out[2:], seq)
 	binary.BigEndian.PutUint32(out[4:], ts)
 	copy(out[8:], c.ssrc[:])
 	out = binary.BigEndian.AppendUint16(out, uint16(len(b)))
@@ -117,7 +129,7 @@ func (c *srtpCloak) Wrap(seq uint32, b []byte) []byte {
 		out = append(out, make([]byte, pad)...)
 		c.fill(out[len(out)-pad:])
 	}
-	return append(out, srtpTag(c.key, out)...)
+	return out
 }
 func (c *srtpCloak) Unwrap(b []byte) ([]byte, bool) { return srtpUnwrap(c.key, b) }
 
@@ -130,12 +142,80 @@ func srtpUnwrap(key, b []byte) ([]byte, bool) {
 	if !hmac.Equal(srtpTag(key, b[:n]), b[n:]) {
 		return nil, false
 	}
-	body := b[srtpHeader+srtpLenPrefix : n]
-	l := int(binary.BigEndian.Uint16(b[srtpHeader:]))
-	if l == 0 || l > len(body) {
+	return framedPacket(b[srtpHeader:n])
+}
+
+// framedPacket returns the packet of a body: its length, the packet, padding.
+func framedPacket(body []byte) ([]byte, bool) {
+	l := int(binary.BigEndian.Uint16(body))
+	if body = body[srtpLenPrefix:]; l == 0 || l > len(body) {
 		return nil, false
 	}
 	return body[:l], true
+}
+
+// sealedCloak numbers and groups packets like srtpCloak, but only the header
+// stays readable:
+//
+//	header(12) || AES-256-CTR(length(2) || packet || padding) || tag(16)
+//	tag = HMAC-SHA256(mac key, header || length || packet || padding)[:16]
+//
+// The tag is also the counter block, so a packet opens without any state and a
+// counter block repeats only with the same packet.
+type sealedCloak struct {
+	head  *srtpCloak
+	keys  sealedKeys
+	first uint16 // where the sequence numbers start
+}
+
+// sealedKeys come from the route key; they are the same in both directions.
+type sealedKeys struct {
+	mac   []byte
+	block cipher.Block
+}
+
+func newSealedKeys(routeKey []byte) sealedKeys {
+	block, err := aes.NewCipher(wssKey(routeKey, nil, "turn-v2 sealed enc"))
+	if err != nil {
+		panic(err)
+	}
+	return sealedKeys{mac: wssKey(routeKey, nil, "turn-v2 sealed mac"), block: block}
+}
+
+func newSealedCloak(keys sealedKeys) *sealedCloak {
+	var b [2]byte
+	rand.Read(b[:])
+	return &sealedCloak{head: newSRTPCloak(nil), keys: keys, first: binary.BigEndian.Uint16(b[:])}
+}
+
+func (k sealedKeys) tag(plain []byte) []byte {
+	m := hmac.New(sha256.New, k.mac)
+	m.Write(plain)
+	return m.Sum(nil)[:sealedTag]
+}
+
+func (c *sealedCloak) Wrap(seq uint32, b []byte) []byte {
+	out := c.head.frame(c.first+uint16(seq), b, sealedTag)
+	tag := c.keys.tag(out)
+	cipher.NewCTR(c.keys.block, tag).XORKeyStream(out[srtpHeader:], out[srtpHeader:])
+	return append(out, tag...)
+}
+
+func (c *sealedCloak) Unwrap(b []byte) ([]byte, bool) { return c.keys.unwrap(b) }
+
+// unwrap leaves b as it is and needs no state, like srtpUnwrap.
+func (k sealedKeys) unwrap(b []byte) ([]byte, bool) {
+	if len(b) <= sealedOverhead || b[0] != srtpFirstByte || b[1]&0x7f != srtpPayload {
+		return nil, false
+	}
+	n := len(b) - sealedTag
+	plain := make([]byte, n)
+	copy(plain, b[:srtpHeader])
+	cipher.NewCTR(k.block, b[n:]).XORKeyStream(plain[srtpHeader:], b[srtpHeader:n])
+	if !hmac.Equal(k.tag(plain), b[n:]) {
+		return nil, false
+	}
+	return framedPacket(plain[srtpHeader:])
 }
 
 // noCloak sends packets as they are.
@@ -144,11 +224,15 @@ type noCloak struct{}
 func (noCloak) Wrap(_ uint32, b []byte) []byte { return b }
 func (noCloak) Unwrap(b []byte) ([]byte, bool) { return b, len(b) > 0 }
 
-// newCloak returns the cloak a route asks for; "" means the default.
-func newCloak(name string, key []byte) (Cloak, error) {
+// newCloak returns the cloak a route asks for; "" means the default. A route
+// with an exit key takes its sealed form.
+func newCloak(name string, routeKey []byte, sealed bool) (Cloak, error) {
 	switch name {
 	case "", "srtp":
-		return newSRTPCloak(key), nil
+		if sealed {
+			return newSealedCloak(newSealedKeys(routeKey)), nil
+		}
+		return newSRTPCloak(wssKey(routeKey, nil, "turn-v2 cloak")), nil
 	case "none":
 		return noCloak{}, nil
 	}

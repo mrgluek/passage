@@ -118,7 +118,7 @@ func TestSubscriptionDirectStagger(t *testing.T) {
 				sub := &cfg.Subscriptions[0]
 				if test.unchanged {
 					// Only the first source gets the saved tag; the others answer with a file.
-					sub.Revision, sub.ETag, sub.ETagSource, sub.Schema = 1, "saved", sub.Sources[0], subscriptionSchema
+					sub.Revision, sub.ETag, sub.ETagSource, sub.Schema, sub.ExitFields = 1, "saved", sub.Sources[0], subscriptionSchema, true
 				}
 				synctest.Test(t, func(t *testing.T) {
 					first := "one.example.org"
@@ -198,7 +198,7 @@ func TestSubscriptionStaleDirectDoesNotCancelTunnel(t *testing.T) {
 	withMissingZ(t, func(t *testing.T) {
 		cfg, raw, newer := subscriptionTestConfigNewer(t, "http://stale.example.org", "http://fresh.example.org")
 		sub := &cfg.Subscriptions[0]
-		sub.Revision, sub.Schema = 1, subscriptionSchema
+		sub.Revision, sub.Schema, sub.ExitFields = 1, subscriptionSchema, true
 		synctest.Test(t, func(t *testing.T) {
 			ref := SubscriptionRefresher{directDial: subscriptionTestDial(func(_ context.Context, req *http.Request) *http.Response {
 				if req.Host == "stale.example.org" {

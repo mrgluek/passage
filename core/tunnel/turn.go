@@ -22,6 +22,7 @@ import (
 	"time"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 )
 
 const turnCookie uint32 = 0x2112a442
@@ -629,12 +630,17 @@ func (a *turnARQ) run() {
 	}
 }
 
-func NewTURNClient(p links.TURNParams) (*WSSClient, error) {
+// NewTURNClient takes the exit_pub of the route like every client constructor.
+// turn-v1 cannot use one, so it must be nil.
+func NewTURNClient(p links.TURNParams, exitKey links.ExitKey) (*WSSClient, error) {
+	if exitKey != nil {
+		return nil, errors.New("turn-v1 does not support an exit key")
+	}
 	r := links.Route{ID: "turn", Type: "turn", Wire: "turn-v1", Params: map[string]any{"relay": p.Relay, "exit": p.Exit, "key": p.Key, "secret": p.Secret, "username": p.Username, "credential": p.Credential, "dial_ip": p.DialIP, "sni": p.SNI}}
 	if _, err := links.ValidateRoute(r); err != nil {
 		return nil, err
 	}
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key})
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://example.org/", Key: p.Key}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -726,25 +732,62 @@ func (c *WSSClient) dialTURNSession(ctx context.Context) (*wssSession, error) {
 type TURNExit struct {
 	v2       *turnExitV2
 	key      []byte
-	dial     func(string, uint16) (net.Conn, byte)
-	mu       sync.Mutex
-	sessions map[string]*turnExitSession
-	used     map[string]time.Time
-	conn     net.PacketConn
-	conns    []net.PacketConn // ServeV2 sockets
-	closed   bool
+	keyed    *handshake.Responder   // nil without an exit key
+	answered map[[16]byte]time.Time // handshake requests answered, until they expire
+	// requestWait is how long a session that starts with a request may take
+	// to send it and its first record.
+	requestWait                           time.Duration
+	required                              bool // only sessions with the exit key are served
+	sessionsV1, sessionsV2, sessionsKeyed atomic.Uint64
+	dial                                  func(string, uint16) (net.Conn, byte)
+	mu                                    sync.Mutex
+	sessions                              map[string]*turnExitSession
+	used                                  map[string]time.Time
+	conn                                  net.PacketConn
+	conns                                 []net.PacketConn // ServeV2 sockets
+	closed                                bool
 }
 type turnExitSession struct {
 	arq  *turnARQ
 	addr net.Addr
 }
 
-func NewTURNExit(key []byte, dial func(string, uint16) (net.Conn, byte)) (*TURNExit, error) {
+// NewTURNExit takes the exit's own keys: none, one, or two while a key is
+// being replaced. turn-v2 clients with and without an exit key are served; turn-v1
+// has no use for one.
+func NewTURNExit(key []byte, exitKeys []handshake.PrivateKey, dial func(string, uint16) (net.Conn, byte)) (*TURNExit, error) {
 	if len(key) != 32 || dial == nil {
 		return nil, errors.New("invalid TURN exit configuration")
 	}
-	return &TURNExit{v2: newTURNExitV2(key), key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}}, nil
+	e := &TURNExit{v2: newTURNExitV2(key), key: wssKey(key, nil, "turn-v1"), dial: dial, sessions: map[string]*turnExitSession{}, used: map[string]time.Time{}, answered: map[[16]byte]time.Time{}, requestWait: 10 * time.Second}
+	if len(exitKeys) > 0 {
+		var err error
+		if e.keyed, err = handshake.NewResponder(key, handshake.TURN, exitKeys...); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
 }
+
+// TURNExitSessions counts the sessions a TURN exit has started, by protocol:
+// turn-v1, turn-v2 without the exit key and turn-v2 with it.
+type TURNExitSessions struct{ V1, V2, V2Keyed uint64 }
+
+// Sessions returns the counts since the exit was made.
+func (e *TURNExit) Sessions() TURNExitSessions {
+	return TURNExitSessions{V1: e.sessionsV1.Load(), V2: e.sessionsV2.Load(), V2Keyed: e.sessionsKeyed.Load()}
+}
+
+// RequireExitKey refuses clients that do not use the exit key, turn-v1 ones
+// included. Call it before Serve.
+func (e *TURNExit) RequireExitKey() error {
+	if e.keyed == nil {
+		return errNoExitKey
+	}
+	e.required = true
+	return nil
+}
+
 func (e *TURNExit) Close() error {
 	e.mu.Lock()
 	e.closed = true
@@ -769,7 +812,7 @@ func (e *TURNExit) Close() error {
 }
 
 // turnMaxPacket bounds what the exit reads: a turn-v2 packet (at most 1179
-// bytes) carries the cloak's 24 (plus up to 48 of padding) on top.
+// bytes) carries the cloak's 24 or 30 (plus up to 48 of padding) on top.
 const turnMaxPacket = 1300
 
 // Serve reads turn-v1 and turn-v2 packets from conn until it fails.
@@ -814,7 +857,7 @@ func (e *TURNExit) read(conn net.PacketConn, v1 bool) error {
 		b = b[:n]
 		if e.v2.handles(b) {
 			e.v2.packet(b, addr, conn)
-		} else if v1 && n <= 1200 {
+		} else if v1 && !e.required && n <= 1200 {
 			e.packet(b, addr)
 		}
 	}
@@ -865,6 +908,7 @@ func (e *TURNExit) packet(b []byte, addr net.Addr) {
 		}
 		e.sessions[id] = entry
 		e.used[id] = sent.Add(5 * time.Minute)
+		e.sessionsV1.Add(1)
 		a.cleanup = func() { e.mu.Lock(); delete(e.sessions, id); e.mu.Unlock() }
 		go a.run()
 		go e.session(a)
@@ -880,15 +924,22 @@ func (e *TURNExit) session(a *turnARQ) { e.records(a.conn, a.close, e.key, a.non
 // records runs the record layer of one session over conn; closer ends the
 // transport when the session ends.
 func (e *TURNExit) records(conn net.Conn, closer func(), key, nonce []byte, streams int) {
-	defer closer()
-	salt := make([]byte, 16)
+	salt := make([]byte, wssSalt)
 	rand.Read(salt)
 	rec := &wssRecords{conn: conn, open: wssAEAD(wssKey(key, nonce, "c2s")), seal: wssAEAD(wssKey(key, slices.Concat(nonce, salt), "s2c"))}
+	e.serveRecords(rec, closer, salt, streams, nil)
+}
+
+// serveRecords sends first, then runs the session over rec. heard, unless nil,
+// is called once the client's first record is in.
+func (e *TURNExit) serveRecords(rec *wssRecords, closer func(), first []byte, streams int, heard func()) {
+	defer closer()
+	conn := rec.conn
 	s := newWSSSession(context.Background(), nil, rec, streams, e.dial, nil)
 	stop := context.AfterFunc(s.life, closer)
 	defer stop()
 	defer s.fail(net.ErrClosed)
-	if _, err := conn.Write(salt); err != nil {
+	if _, err := conn.Write(first); err != nil {
 		return
 	}
 	if err := s.send(frameHello, 0, []byte{byte(streams >> 8), byte(streams)}); err != nil {
@@ -898,6 +949,10 @@ func (e *TURNExit) records(conn net.Conn, closer func(), key, nonce []byte, stre
 		frame, err := rec.read()
 		if err != nil {
 			return err
+		}
+		if heard != nil {
+			heard()
+			heard = nil
 		}
 		return s.handle(frame)
 	})

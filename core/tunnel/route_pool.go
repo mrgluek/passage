@@ -108,6 +108,15 @@ func newRoutePool(cfg Config) (soarClient, error) {
 		var client soarClient
 		var server routeServer
 		lazy := false
+		// A route that names an exit key never runs without it.
+		if links.HasExitFields(r) || links.RequiresExitKey(r) {
+			if ok, err := links.ValidateRoute(r); !ok || err != nil {
+				continue
+			}
+			if _, err := exitPublicKey(r.ExitPub); err != nil {
+				continue // the codec checks the length only
+			}
+		}
 		switch r.Type {
 		case "my":
 			c, err := newMyClient(cfg.My)
@@ -133,12 +142,12 @@ func newRoutePool(cfg Config) (soarClient, error) {
 			probe := newIPv6Probe(hasIPv6Route)
 			client = newLazySoar(soar.Config{Zone: params.Zone, ServerKey: ed25519.PublicKey(params.Key), Resolvers: resolvers, TCP: "auto", SafeQName: cmp.Or(cfg.SafeQName, soarSafeQName), MaxPathWindow: soarPathWindow, ListenPacket: soarListenPacket(probe), DialTCP: soarDialTCP(probe), StreamOnly: isDoT, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		case "turn":
-			if r.Wire == "turn-v2" {
+			if isTURNV2(r) {
 				params, err := links.Params[links.TURNV2Params](r)
 				if err != nil {
 					continue // an unusable optional route must not take the others down
 				}
-				c, err := NewTURNV2Client(params, TURNV2Options{Dir: cfg.PrivateDir, guests: guests, Network: networkKey(cfg), Log: func(s string) {
+				c, err := NewTURNV2Client(params, r.ExitPub, TURNV2Options{Dir: cfg.PrivateDir, guests: guests, Network: networkKey(cfg), Log: func(s string) {
 					if p.log != nil {
 						p.log.add("relay route %s: %s", r.ID, s)
 					}
@@ -159,27 +168,27 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				p.Close()
 				return nil, err
 			}
-			c, err := NewTURNClient(params)
+			c, err := NewTURNClient(params, r.ExitPub)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
 			client = c
-			server = turnServer(params, c)
+			server = turnServer(params, r.ExitPub, c)
 		case "http":
 			params, err := links.Params[links.HTTPParams](r)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
-			c, err := NewHTTPClient(params)
+			c, err := NewHTTPClient(params, r.ExitPub)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
 			c.setResolvers(cfg.Effective())
 			client = c
-			server = httpServer(params, c)
+			server = httpServer(params, r.ExitPub, c)
 		case "wss":
 			if supported, err := links.ValidateRoute(r); err != nil || !supported {
 				p.Close()
@@ -193,14 +202,14 @@ func newRoutePool(cfg Config) (soarClient, error) {
 				p.Close()
 				return nil, err
 			}
-			c, err := NewWSSClient(params)
+			c, err := NewWSSClient(params, r.ExitPub)
 			if err != nil {
 				p.Close()
 				return nil, err
 			}
 			c.setResolvers(cfg.Effective())
 			client = c
-			server = wssServer(params, c)
+			server = wssServer(params, r.ExitPub, c)
 		case "iroh":
 			restarted := "iroh helper " + r.ID
 			client = &irohClient{route: r, binary: cfg.IrohBinary, dir: cfg.PrivateDir, dns: cfg.SystemResolvers,
@@ -783,6 +792,8 @@ type RouteState struct {
 	IrohPath *IrohPathStats `json:"iroh_path,omitempty"`
 	// Paths is set for a turn-v2 route.
 	Paths *TURNPathStats `json:"paths,omitempty"`
+	// ExitKey is set when the route's sessions require the exit's own key.
+	ExitKey bool `json:"exit_key,omitempty"`
 }
 
 func (p *routePool) states() []RouteState {
@@ -824,8 +835,11 @@ func (p *routePool) states() []RouteState {
 			out[i].Direct = ic.route.Direct
 			out[i].IrohPath = ic.paths.snapshot(out[i].ID)
 		}
-		if wc, ok := c.(*WSSClient); ok && wc.turnV2 != nil {
-			out[i].Paths = wc.turnV2.snapshot(out[i].ID, now)
+		if wc, ok := c.(*WSSClient); ok {
+			out[i].ExitKey = wc.exit != nil
+			if wc.turnV2 != nil {
+				out[i].Paths = wc.turnV2.snapshot(out[i].ID, now)
+			}
 		}
 	}
 	return out

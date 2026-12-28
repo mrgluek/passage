@@ -228,7 +228,7 @@ func TestTURNExitV2Listener(t *testing.T) {
 	}
 	// turn-v1 on that listener goes nowhere.
 	p := env.params
-	v1, err := NewTURNClient(links.TURNParams{Relay: p.Providers[0].Relays[0], Exit: p.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: p.Providers[0].DialIP})
+	v1, err := NewTURNClient(links.TURNParams{Relay: p.Providers[0].Relays[0], Exit: p.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: p.Providers[0].DialIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestTURNExitV2Listener(t *testing.T) {
 	// The same client works against an exit that serves turn-v1 (positive control).
 	main := v2Fixture(t, v2Opts{})
 	mp := main.params
-	ok, err := NewTURNClient(links.TURNParams{Relay: mp.Providers[0].Relays[0], Exit: mp.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: mp.Providers[0].DialIP})
+	ok, err := NewTURNClient(links.TURNParams{Relay: mp.Providers[0].Relays[0], Exit: mp.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: mp.Providers[0].DialIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

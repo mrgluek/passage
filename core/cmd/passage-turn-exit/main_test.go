@@ -21,3 +21,10 @@ func TestStatusLineHasPathDistribution(t *testing.T) {
 		t.Error("empty stats not formatted")
 	}
 }
+
+func TestSessionsLine(t *testing.T) {
+	got := sessionsLine(tunnel.TURNExitSessions{V1: 1, V2: 2, V2Keyed: 3})
+	if got != "sessions turn-v1=1 turn-v2=2 turn-v2-keyed=3" {
+		t.Fatalf("%q", got)
+	}
+}

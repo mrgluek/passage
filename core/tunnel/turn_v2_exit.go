@@ -1,11 +1,13 @@
 package tunnel
 
 import (
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
@@ -45,17 +47,24 @@ var TURNExitV2PathBuckets = mpath.PathBuckets
 type turnExitV2 struct {
 	key, cloakKey []byte // mpath packet key, cloak key
 	recKey        []byte // record-layer key of turn-v2 sessions
+	sealed        sealedKeys
 	opt           TURNExitV2Options
 
 	srv    atomic.Pointer[mpath.Server]
 	mu     sync.Mutex // guards closed and cloaks
 	closed bool
-	cloaks map[string]*exitCloak // reply framing per source address, bounded
+	cloaks map[exitPeer]*exitCloak // reply framing per source address, bounded
+}
+
+// exitPeer is a source address and the form of the cloak it uses.
+type exitPeer struct {
+	addr   string
+	sealed bool
 }
 
 // exitCloak frames the replies to one source address.
 type exitCloak struct {
-	c    *srtpCloak
+	c    Cloak
 	seq  atomic.Uint32
 	used atomic.Int64 // unix seconds
 }
@@ -63,7 +72,7 @@ type exitCloak struct {
 const exitCloakCap = 4096
 
 func newTURNExitV2(key []byte) *turnExitV2 {
-	return &turnExitV2{recKey: wssKey(key, nil, "turn-v2"), key: wssKey(key, nil, "turn-v2 mpath"), cloakKey: wssKey(key, nil, "turn-v2 cloak"), cloaks: map[string]*exitCloak{}}
+	return &turnExitV2{recKey: wssKey(key, nil, "turn-v2"), key: wssKey(key, nil, "turn-v2 mpath"), cloakKey: wssKey(key, nil, "turn-v2 cloak"), sealed: newSealedKeys(key), cloaks: map[exitPeer]*exitCloak{}}
 }
 
 // SetV2Options sets the turn-v2 limits. Call it before Serve.
@@ -105,11 +114,92 @@ func (x *turnExitV2) start(e *TURNExit) error {
 			if err != nil {
 				return
 			}
-			id := c.Session()
-			go e.records(c, func() { c.Close() }, x.recKey, id[:], turnV2Streams)
+			go e.multipathSession(c, x.recKey)
 		}
 	}()
 	return nil
+}
+
+// multipathSession serves one turn-v2 session with the protocol its hello
+// named. The other one is never tried.
+func (e *TURNExit) multipathSession(c *mpath.Conn, recKey []byte) {
+	closer := func() { c.Close() }
+	id := c.Session()
+	if !c.Keyed() {
+		if e.required {
+			closer()
+			return
+		}
+		e.sessionsV2.Add(1)
+		e.records(c, closer, recKey, id[:], turnV2Streams)
+		return
+	}
+	c.SetReadDeadline(time.Now().Add(e.requestWait))
+	rec, response, err := e.answer(c, id[:])
+	if err != nil {
+		closer()
+		return
+	}
+	e.sessionsKeyed.Add(1)
+	e.serveRecords(rec, closer, response, turnV2Streams, func() { c.SetReadDeadline(time.Time{}) })
+}
+
+// answer reads the handshake request at the start of the stream of session id
+// and returns the keyed records and the response to send ahead of them.
+func (e *TURNExit) answer(conn net.Conn, id []byte) (*wssRecords, []byte, error) {
+	if e.keyed == nil {
+		return nil, nil, errors.New("no exit key")
+	}
+	raw, err := handshake.ReadRequest(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	requestID, err := handshake.RequestID(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if e.wasAnswered(requestID) { // before it costs a key agreement
+		return nil, nil, errRepeatedRequest
+	}
+	request, err := e.keyed.Accept(raw, id, time.Now())
+	if err != nil {
+		return nil, nil, err
+	}
+	if !e.remember(request) {
+		return nil, nil, errRepeatedRequest
+	}
+	response, keys, err := request.Reply()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &wssRecords{conn: conn, open: wssAEAD(keys.ClientToExit[:]), seal: wssAEAD(keys.ExitToClient[:])}, response, nil
+}
+
+var errRepeatedRequest = errors.New("repeated request")
+
+func (e *TURNExit) wasAnswered(id [16]byte) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.answered[id]
+	return ok
+}
+
+// remember adds a request to the table, or reports false when it is there
+// already or the table is full.
+func (e *TURNExit) remember(request *handshake.Request) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	for id, expires := range e.answered {
+		if now.After(expires) {
+			delete(e.answered, id)
+		}
+	}
+	if _, ok := e.answered[request.ID]; ok || len(e.answered) >= 4096 {
+		return false
+	}
+	e.answered[request.ID] = request.Expires
+	return true
 }
 
 func (x *turnExitV2) close() {
@@ -138,7 +228,11 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 		srv.Input(b, addr, func(p []byte) error { _, err := conn.WriteTo(p, addr); return err })
 		return
 	}
-	inner, ok := srtpUnwrap(x.cloakKey, b)
+	inner, ok := x.sealed.unwrap(b)
+	sealed := ok
+	if !ok {
+		inner, ok = srtpUnwrap(x.cloakKey, b)
+	}
 	if !ok || len(inner) == 0 || inner[0] != 3 && inner[0] != 4 {
 		return
 	}
@@ -148,7 +242,7 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 	var cl *exitCloak
 	var once sync.Once
 	srv.Input(inner, addr, func(p []byte) error {
-		once.Do(func() { cl = x.cloakFor(addr) })
+		once.Do(func() { cl = x.cloakFor(addr, sealed) })
 		_, err := conn.WriteTo(cl.c.Wrap(cl.seq.Add(1)-1, p), addr)
 		return err
 	})
@@ -156,8 +250,8 @@ func (x *turnExitV2) packet(b []byte, addr net.Addr, conn net.PacketConn) {
 
 // cloakFor returns the reply framing of one source address. The table is
 // bounded: stale entries go first, then an arbitrary one.
-func (x *turnExitV2) cloakFor(addr net.Addr) *exitCloak {
-	key := addr.String()
+func (x *turnExitV2) cloakFor(addr net.Addr, sealed bool) *exitCloak {
+	key := exitPeer{addr.String(), sealed}
 	now := time.Now().Unix()
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -177,6 +271,9 @@ func (x *turnExitV2) cloakFor(addr net.Addr) *exitCloak {
 			}
 		}
 		cl = &exitCloak{c: newSRTPCloak(x.cloakKey)}
+		if sealed {
+			cl.c = newSealedCloak(x.sealed)
+		}
 		x.cloaks[key] = cl
 	}
 	cl.used.Store(now)

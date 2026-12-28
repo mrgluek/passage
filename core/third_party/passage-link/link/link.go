@@ -69,8 +69,13 @@ type Route struct {
 	// not a use value or a param: older apps ignore an unknown route key and
 	// keep the route as a reserve route, while an unknown use value or
 	// parameter makes them skip the route.
-	Normal bool           `json:"normal,omitempty" cbor:"normal,omitempty"`
-	Params map[string]any `json:"params" cbor:"params"`
+	Normal bool `json:"normal,omitempty" cbor:"normal,omitempty"`
+	// ExitPub is the exit's public key and ExitSuite the algorithm suite the
+	// exit speaks with it. Both are route keys, not params, for the same
+	// reason as above. See HasExitFields.
+	ExitPub   ExitKey        `json:"exit_pub,omitzero" cbor:"exit_pub,omitzero"`
+	ExitSuite Suite          `json:"exit_suite,omitempty" cbor:"exit_suite,omitempty"`
+	Params    map[string]any `json:"params" cbor:"params"`
 }
 type Bundle struct {
 	Sources    []string `json:"sources,omitempty" cbor:"sources,omitempty"`
@@ -565,6 +570,16 @@ func ValidateRoute(r Route) (bool, error) {
 	}
 	if r.Use != "" && r.Use != "reserve" {
 		return false, nil
+	}
+	if (HasExitFields(r) || RequiresExitKey(r)) && !validExitFields(r) {
+		return false, nil
+	}
+	if older := exitWires[r.Type+"/"+r.Wire]; older != "" {
+		// As with turn-v2: what this version cannot read is skipped, never an
+		// error that would drop the bundle.
+		r.Wire = older
+		ok, err := ValidateRoute(r)
+		return ok && err == nil, nil
 	}
 	switch r.Type + "/" + r.Wire {
 	case "turn/turn-v1":

@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,17 +42,19 @@ const (
 )
 
 // NewHTTPClient carries encrypted streams through bodyless HTTPS GET requests.
-func NewHTTPClient(params links.HTTPParams) (*WSSClient, error) {
+// It takes the exit_pub of the route, nil for a route without one.
+func NewHTTPClient(params links.HTTPParams, exitKey links.ExitKey) (*WSSClient, error) {
 	r := links.Route{ID: "http", Type: "http", Wire: "http-v1", Params: map[string]any{"endpoint": params.Endpoint, "key": params.Key, "dial_ip": params.DialIP, "sni": params.SNI}}
 	if _, err := links.ValidateRoute(r); err != nil {
 		return nil, err
 	}
-	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://" + params.Endpoint[len("https://"):], Key: params.Key})
+	c, err := NewWSSClient(links.WSSParams{Endpoint: "wss://" + params.Endpoint[len("https://"):], Key: params.Key}, exitKey)
 	if err != nil {
 		return nil, err
 	}
 	c.params.Endpoint = params.Endpoint
-	// Separate authentication and record keys from wss-v1.
+	// Without an exit key, separate authentication and record keys from wss-v1.
+	// The keyed handshake separates transports itself and uses routeKey.
 	c.params.Key = wssKey(params.Key, nil, "http-v1")
 	c.httpMode = true
 	c.httpSilence = httpSilence
@@ -139,7 +143,11 @@ func (c *WSSClient) dialHTTPSession(ctx context.Context) (*wssSession, error) {
 	}
 }
 func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
-	token, nonce := wssToken(c.params.Key, time.Now())
+	rec := &wssRecords{}
+	token, prepare, err := c.authenticate(handshake.HTTP, rec)
+	if err != nil {
+		return nil, err
+	}
 	life, cancel := context.WithCancel(c.life)
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
@@ -160,7 +168,8 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 		return nil, err
 	}
 	local, bridge := net.Pipe()
-	s := newWSSSession(c.life, nil, &wssRecords{conn: local, seal: wssAEAD(wssKey(c.params.Key, nonce, "c2s"))}, 1, nil, c.forget)
+	rec.conn = local
+	s := newWSSSession(c.life, nil, rec, 1, nil, c.forget)
 	s.wire = wire
 	stopSession := context.AfterFunc(s.life, cancel)
 	go func() {
@@ -221,14 +230,7 @@ func (c *WSSClient) openHTTPSession(ctx context.Context) (*wssSession, error) {
 			}()
 		}
 	}()
-	go s.run(func() error {
-		salt := make([]byte, wssSalt)
-		if _, err := io.ReadFull(s.rec.conn, salt); err != nil {
-			return err
-		}
-		s.rec.open = wssAEAD(wssKey(c.params.Key, slices.Concat(nonce, salt), "s2c"))
-		return nil
-	})
+	go s.run(prepare)
 	select {
 	case <-s.ready:
 		if !stop() { // the deadline cancelled the session just now
@@ -277,16 +279,20 @@ func httpDownload(body io.Reader, dst io.Writer, alive func()) error {
 	}
 }
 
-// HTTPExit serves http-v1. Dial must enforce the deployment's destination policy.
+// HTTPExit serves http-v1, and http-v2 when it has an exit key. Dial must
+// enforce the deployment's destination policy.
 // It returns status 1 for a policy refusal and 2 for a connection failure.
 type HTTPExit struct {
-	key      []byte
-	path     string
-	dial     func(string, uint16) (net.Conn, byte)
-	mu       sync.Mutex
-	sessions map[string]*httpExitSession
-	used     map[string]time.Time
-	closed   bool
+	key                          []byte
+	keyed                        *handshake.Responder // nil without an exit key
+	required                     bool                 // only sessions with the exit key are served
+	sessionsPlain, sessionsKeyed atomic.Uint64
+	path                         string
+	dial                         func(string, uint16) (net.Conn, byte)
+	mu                           sync.Mutex
+	sessions                     map[string]*httpExitSession
+	used                         map[string]time.Time
+	closed                       bool
 }
 type httpExitSession struct {
 	conn    net.Conn
@@ -297,13 +303,69 @@ type httpExitSession struct {
 	cancel  context.CancelFunc
 }
 
-func NewHTTPExit(key []byte, path string, dial func(string, uint16) (net.Conn, byte)) (*HTTPExit, error) {
+// NewHTTPExit takes the exit's own keys: none, one, or two while a key is
+// being replaced. Clients of routes without an exit key are served either way.
+func NewHTTPExit(key []byte, path string, exitKeys []handshake.PrivateKey, dial func(string, uint16) (net.Conn, byte)) (*HTTPExit, error) {
 	u, err := url.Parse(path)
 	if len(key) != 32 || dial == nil || err != nil || len(path) < 2 || path[0] != '/' || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "" || u.ForceQuery {
 		return nil, errors.New("invalid HTTP exit configuration")
 	}
-	return &HTTPExit{key: wssKey(key, nil, "http-v1"), path: path, dial: dial, sessions: map[string]*httpExitSession{}, used: map[string]time.Time{}}, nil
+	e := &HTTPExit{key: wssKey(key, nil, "http-v1"), path: path, dial: dial, sessions: map[string]*httpExitSession{}, used: map[string]time.Time{}}
+	if len(exitKeys) > 0 {
+		if e.keyed, err = handshake.NewResponder(key, handshake.HTTP, exitKeys...); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
 }
+
+const (
+	httpExitSessions = 128
+	httpExitTokens   = 4096 // tokens remembered at once
+)
+
+// refusedLocked reports whether no session can start with token: it was used,
+// there is no room, or the exit is closed.
+func (e *HTTPExit) refusedLocked(token string) bool {
+	if _, used := e.used[token]; used || e.closed || len(e.sessions) >= httpExitSessions {
+		return true
+	}
+	if len(e.used) >= httpExitTokens {
+		e.expireLocked()
+	}
+	return len(e.used) >= httpExitTokens
+}
+
+func (e *HTTPExit) expireLocked() {
+	now := time.Now()
+	for token, until := range e.used {
+		if now.After(until) {
+			delete(e.used, token)
+		}
+	}
+}
+
+// HTTPExitSessions counts the sessions an HTTP exit has started, without and
+// with its exit key.
+type HTTPExitSessions struct{ Plain, Keyed uint64 }
+
+// Sessions returns the counts since the exit was made.
+func (e *HTTPExit) Sessions() HTTPExitSessions {
+	return HTTPExitSessions{Plain: e.sessionsPlain.Load(), Keyed: e.sessionsKeyed.Load()}
+}
+
+// RequireExitKey refuses clients that do not use the exit key. Call it before
+// the exit serves.
+func (e *HTTPExit) RequireExitKey() error {
+	if e.keyed == nil {
+		return errNoExitKey
+	}
+	e.required = true
+	return nil
+}
+
+var errNoExitKey = errors.New("no exit key to require")
+
 func (e *HTTPExit) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -331,25 +393,43 @@ func (e *HTTPExit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || len(raw) != 40 || base64.RawURLEncoding.EncodeToString(raw) != token {
+	if err != nil || base64.RawURLEncoding.EncodeToString(raw) != token {
 		http.NotFound(w, r)
 		return
 	}
-	sent := time.Unix(int64(binary.BigEndian.Uint64(raw[16:24])), 0)
-	mac := hmac.New(sha256.New, wssKey(e.key, nil, "auth"))
-	mac.Write(raw[:24])
-	if time.Since(sent).Abs() > 5*time.Minute || !hmac.Equal(mac.Sum(nil)[:wssTag], raw[24:]) {
+	var request *handshake.Request // nil: the token of a route without an exit key
+	var expires time.Time          // until when the token has to be remembered
+	switch {
+	case len(raw) == 40 && !e.required:
+		sent := time.Unix(int64(binary.BigEndian.Uint64(raw[16:24])), 0)
+		expires = sent.Add(5 * time.Minute)
+		mac := hmac.New(sha256.New, wssKey(e.key, nil, "auth"))
+		mac.Write(raw[:24])
+		if time.Since(sent).Abs() > 5*time.Minute || !hmac.Equal(mac.Sum(nil)[:wssTag], raw[24:]) {
+			http.NotFound(w, r)
+			return
+		}
+	case e.keyed != nil:
+		// What would be refused anyway is dropped before the key agreement.
+		e.mu.Lock()
+		refused := e.refusedLocked(token)
+		e.mu.Unlock()
+		if refused {
+			http.NotFound(w, r)
+			return
+		}
+		if request, err = e.keyed.Accept(raw, nil, time.Now()); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		expires = request.Expires
+	default:
 		http.NotFound(w, r)
 		return
 	}
 	e.mu.Lock()
-	for k, t := range e.used {
-		if time.Now().After(t) {
-			delete(e.used, k)
-		}
-	}
-	_, replay := e.used[token]
-	if e.closed || replay || len(e.sessions) >= 128 || len(e.used) >= 4096 {
+	e.expireLocked()
+	if e.refusedLocked(token) {
 		e.mu.Unlock()
 		http.NotFound(w, r)
 		return
@@ -358,8 +438,13 @@ func (e *HTTPExit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	local, bridge := net.Pipe()
 	entry := &httpExitSession{conn: bridge, cancel: cancel}
 	e.sessions[token] = entry
-	e.used[token] = sent.Add(5 * time.Minute)
+	e.used[token] = expires
 	e.mu.Unlock()
+	if request == nil {
+		e.sessionsPlain.Add(1)
+	} else {
+		e.sessionsKeyed.Add(1)
+	}
 	defer func() {
 		cancel()
 		local.Close()
@@ -368,14 +453,26 @@ func (e *HTTPExit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(e.sessions, token)
 		e.mu.Unlock()
 	}()
-	salt := make([]byte, wssSalt)
-	rand.Read(salt)
-	nonce := raw[:16]
-	rec := &wssRecords{conn: local, open: wssAEAD(wssKey(e.key, nonce, "c2s")), seal: wssAEAD(wssKey(e.key, slices.Concat(nonce, salt), "s2c"))}
+	rec := &wssRecords{conn: local}
+	var first []byte // sent ahead of the first record
+	if request == nil {
+		first = make([]byte, wssSalt)
+		rand.Read(first)
+		nonce := raw[:16]
+		rec.open, rec.seal = wssAEAD(wssKey(e.key, nonce, "c2s")), wssAEAD(wssKey(e.key, slices.Concat(nonce, first), "s2c"))
+	} else {
+		response, keys, err := request.Reply()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		first = response
+		rec.open, rec.seal = wssAEAD(keys.ClientToExit[:]), wssAEAD(keys.ExitToClient[:])
+	}
 	s := newWSSSession(life, nil, rec, 32, e.dial, nil)
 	defer s.fail(net.ErrClosed)
 	go func() {
-		if _, err := local.Write(salt); err != nil {
+		if _, err := local.Write(first); err != nil {
 			s.fail(err)
 			return
 		}

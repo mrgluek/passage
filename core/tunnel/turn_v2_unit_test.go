@@ -143,7 +143,7 @@ func TestSRTPCloakLengthPrefix(t *testing.T) {
 
 func TestCloakSelection(t *testing.T) {
 	for _, name := range []string{"", "srtp", "none"} {
-		c, err := newCloak(name, make([]byte, 32))
+		c, err := newCloak(name, make([]byte, 32), false)
 		if err != nil {
 			t.Fatal(name, err)
 		}
@@ -152,10 +152,10 @@ func TestCloakSelection(t *testing.T) {
 			t.Fatal(name, "round trip")
 		}
 	}
-	if c, _ := newCloak("none", nil); !bytes.Equal(c.Wrap(0, []byte("x")), []byte("x")) {
+	if c, _ := newCloak("none", nil, false); !bytes.Equal(c.Wrap(0, []byte("x")), []byte("x")) {
 		t.Fatal("none changed the packet")
 	}
-	if _, err := newCloak("dtls", nil); err == nil {
+	if _, err := newCloak("dtls", nil, false); err == nil {
 		t.Fatal("unknown cloak accepted")
 	}
 }

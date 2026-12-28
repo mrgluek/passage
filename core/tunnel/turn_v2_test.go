@@ -15,6 +15,7 @@ import (
 	"time"
 
 	links "github.com/mrgluek/passage-link/link"
+	"github.com/mrgluek/passage/core/internal/handshake"
 	"github.com/mrgluek/passage/core/internal/mpath"
 )
 
@@ -37,6 +38,11 @@ type v2Opts struct {
 	dir       string
 	exit      TURNExitV2Options
 	v2Only    bool // the exit serves turn-v2 on a second socket and nothing else
+	exitKeys  []handshake.PrivateKey
+	clientOf  links.ExitKey        // the exit_pub of the client's route
+	fake      func(net.PacketConn) // serves the socket instead of an exit
+	wait      time.Duration        // the exit's requestWait; zero keeps it
+	require   bool                 // the exit refuses clients without the exit key
 }
 
 type v2Env struct {
@@ -92,7 +98,7 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 			}()
 		}
 	}()
-	exit, err := NewTURNExit(wssTestKey, func(host string, port uint16) (net.Conn, byte) {
+	exit, err := NewTURNExit(wssTestKey, o.exitKeys, func(host string, port uint16) (net.Conn, byte) {
 		to := target
 		switch {
 		case host == "mail.example.org" && port == 443:
@@ -115,9 +121,20 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 		t.Fatal(err)
 	}
 	exit.SetV2Options(o.exit)
-	if o.v2Only {
+	if o.require {
+		if err := exit.RequireExitKey(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if o.wait > 0 {
+		exit.requestWait = o.wait
+	}
+	switch {
+	case o.fake != nil:
+		go o.fake(socket)
+	case o.v2Only:
 		go exit.ServeV2(socket)
-	} else {
+	default:
 		go exit.Serve(socket)
 	}
 	t.Cleanup(func() { exit.Close(); socket.Close() })
@@ -163,7 +180,7 @@ func v2Fixture(t *testing.T, o v2Opts) *v2Env {
 			Relays: uris, DialIP: dialIP, Paths: uint8(max(pv.paths, 1)), RateKB: uint16(pv.rateKB)})
 		env.srvs = append(env.srvs, srv)
 	}
-	client, err := NewTURNV2Client(p, TURNV2Options{Log: o.log, Dir: o.dir})
+	client, err := NewTURNV2Client(p, o.clientOf, TURNV2Options{Log: o.log, Dir: o.dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +286,7 @@ func TestTURNV2EndToEnd(t *testing.T) {
 
 func TestTURNV2AndV1ShareOneExit(t *testing.T) {
 	v2 := v2Fixture(t, v2Opts{})
-	v1, err := NewTURNClient(links.TURNParams{Relay: v2.params.Providers[0].Relays[0], Exit: v2.params.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: v2.params.Providers[0].DialIP})
+	v1, err := NewTURNClient(links.TURNParams{Relay: v2.params.Providers[0].Relays[0], Exit: v2.params.Exit, Key: wssTestKey, Secret: turnTestSecret, DialIP: v2.params.Providers[0].DialIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +479,7 @@ func TestTURNV2RejectedCredentialsAreFetchedOnce(t *testing.T) {
 	// Rejected twice in a row: the dial fails and does not loop.
 	alwaysBad.Store(true)
 	env.client.Close()
-	c2, err := NewTURNV2Client(env.params, TURNV2Options{})
+	c2, err := NewTURNV2Client(env.params, nil, TURNV2Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +569,7 @@ func signedV2Hello(t *testing.T, exit *TURNExit) []byte {
 }
 
 func TestTURNExitV2Admission(t *testing.T) {
-	exit, err := NewTURNExit(wssTestKey, func(string, uint16) (net.Conn, byte) { return nil, 1 })
+	exit, err := NewTURNExit(wssTestKey, nil, func(string, uint16) (net.Conn, byte) { return nil, 1 })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +777,7 @@ func TestTURNV2SharesTheTotalBetweenEntries(t *testing.T) {
 	for i := range env.params.Providers {
 		env.params.Providers[i].Paths = 0
 	}
-	c, err := NewTURNV2Client(env.params, TURNV2Options{})
+	c, err := NewTURNV2Client(env.params, nil, TURNV2Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +788,7 @@ func TestTURNV2SharesTheTotalBetweenEntries(t *testing.T) {
 	// One entry without a count gets the whole default total.
 	one := env.params
 	one.Providers, one.Paths = one.Providers[:1], 0
-	c1, err := NewTURNV2Client(one, TURNV2Options{})
+	c1, err := NewTURNV2Client(one, nil, TURNV2Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

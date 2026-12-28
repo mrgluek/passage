@@ -56,7 +56,11 @@ type Subscription struct {
 	// Schema is the state format that applied this copy. A lower value means an
 	// older app stored it, so the next refresh applies the same revision again
 	// and picks up fields that app did not know.
-	Schema     int    `json:"schema,omitempty"`
+	Schema int `json:"schema,omitempty"`
+	// ExitFields says the copy was applied by a release that keeps the exit
+	// fields of routes. An older one drops them when it writes the state, but
+	// keeps Schema; it drops this mark too.
+	ExitFields bool   `json:"exit_fields,omitempty"`
 	ETag       string `json:"etag,omitempty"`
 	ETagSource string `json:"etag_source,omitempty"`
 	// ETagZ says the tag belongs to the compressed file, not the first-format one.
@@ -199,7 +203,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 		// of it (the compressed one lists everything, the first-format one may
 		// be cut). Never the other way round, and never a closing file.
 		stored := cfg.Subscriptions[index]
-		again := stored.Schema < subscriptionSchema
+		again := !stored.current()
 		if z {
 			again = again || !stored.AppliedZ
 		} else {
@@ -308,6 +312,7 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 	}
 	sub.Revision = bundle.Revision
 	sub.Schema = subscriptionSchema
+	sub.ExitFields = true
 	sub.AppliedZ = z
 	sub.IssuedAt = bundle.IssuedAt
 	// The signed file carries the current name, so the owner can rename a
@@ -359,7 +364,12 @@ func ApplySubFileZ(cfg Config, sub Subscription, bundle links.Bundle, z bool) (C
 
 // subscriptionSchema grows when a release starts reading a new field of the
 // signed file, so copies stored by older releases are applied again.
-const subscriptionSchema = 8
+const subscriptionSchema = 9
+
+// current reports whether the stored copy has all this release reads. An older
+// release that rewrites the state keeps Schema and drops the fields it does not
+// know, ExitFields among them, so both are asked, whoever read the state.
+func (s Subscription) current() bool { return s.Schema >= subscriptionSchema && s.ExitFields }
 
 // SubscribeLink is the explicit activation step after an invite preview.
 func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, error) {
@@ -390,6 +400,7 @@ func SubscribeLink(cfg Config, text string, replaceSigner bool) (ImportResult, e
 			sub.RouteIDs = slices.Clone(old.RouteIDs)
 		} else {
 			sub.Revision, sub.RouteIDs, sub.Schema, sub.AppliedZ = old.Revision, slices.Clone(old.RouteIDs), old.Schema, old.AppliedZ
+			sub.ExitFields = old.ExitFields
 			sub.Collided = slices.Clone(old.Collided)
 			sub.IssuedAt = old.IssuedAt
 			sub.LastOK, sub.LastTry, sub.LastError = old.LastOK, old.LastTry, old.LastError

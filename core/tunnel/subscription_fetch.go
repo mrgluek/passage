@@ -565,7 +565,7 @@ func fetchSubscriptionWithStats(ctx context.Context, sub Subscription, source st
 			revision, usable = file.usable(sub)
 		}
 		switch {
-		case usable && (revision > sub.Revision || sub.Schema < subscriptionSchema || !sub.AppliedZ):
+		case usable && (revision > sub.Revision || !sub.current() || !sub.AppliedZ):
 			// New content, or the same revision that was applied from the
 			// first-format file (or by an older app) and is applied from this one.
 			stats.z = true
@@ -696,7 +696,7 @@ func fetchSubscriptionFile(attempt context.Context, client *http.Client, sub Sub
 		stats.failure = "http"
 		return fail("http")
 	}
-	if tag == "" && sub.ETag != "" && sub.ETagSource == source && sub.ETagZ == z && sub.Schema >= subscriptionSchema && (!z || sub.AppliedZ) {
+	if tag == "" && sub.ETag != "" && sub.ETagSource == source && sub.ETagZ == z && sub.current() && (!z || sub.AppliedZ) {
 		tag = sub.ETag
 	}
 	conditional := tag != ""

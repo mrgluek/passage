@@ -84,6 +84,9 @@ type Config struct {
 	Key []byte
 	// Session is the session id; random when zero. A rejoin reuses it.
 	Session [16]byte
+	// Keyed (client only) tells the exit, in every hello, that the stream
+	// starts with a handshake request. The exit reads it with Conn.Keyed.
+	Keyed bool
 
 	// Dial opens one more path (client only). It is called one at a time.
 	// A returned Path may also implement Rater to announce its own pacing rate.
@@ -136,10 +139,10 @@ const (
 	// maxPayload bounds the data bytes of one packet. Worst case on a relay
 	// over IPv6, in bytes: payload 1040 + fixed header 39 + 8 sack ranges 64
 	// + hello fields 20 + tag 16 = 1179 per mpath packet. The packet frame
-	// adds 24, ChannelData framing 4, IPv6 and UDP headers 48: 1255 on the
-	// wire, under the 1280 IPv6 minimum MTU. A Send indication (about 36
+	// adds up to 30, ChannelData framing 4, IPv6 and UDP headers 48: 1261 on
+	// the wire, under the 1280 IPv6 minimum MTU. A Send indication (about 36
 	// bytes instead of 4) does not fit a full packet: 1228 + 36 + 48 is 1312,
-	// so only ChannelData framing is used. Keep any frame overhead at 24
+	// so only ChannelData framing is used. Keep any frame overhead at 30
 	// bytes or less; the cloak's padding on the last packet is capped so a
 	// framed packet stays within 1228.
 	maxPayload = 1040
