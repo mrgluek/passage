@@ -3,7 +3,7 @@
 package main
 
 // The system proxy settings of GNOME (gsettings) and KDE (kioslaverc), used
-// by the Linux app. Only the automatic configuration is changed, as on
+// by the Linux app. On KDE both are set: Firefox reads gsettings there too. Only the automatic configuration is changed, as on
 // Windows and macOS. Nothing here is Linux only, so the tests run on macOS too.
 
 import (
@@ -40,6 +40,9 @@ type desktopProxy struct {
 
 func (p *desktopProxy) Available() bool { return p.backends[p.current] != nil }
 
+// KDE: the settings are two copies of one, kioslaverc and gsettings.
+func (p *desktopProxy) KDE() bool { return p.current == "kde" }
+
 func (p *desktopProxy) backend(name string) (desktopBackend, error) {
 	if b := p.backends[name]; b != nil {
 		return b, nil
@@ -58,6 +61,17 @@ func (p *desktopProxy) Read() (proxyState, error) {
 	}
 	s.Name = p.current
 	st.Services, st.Policy = []proxyService{s}, locked
+	if g := p.backends["gnome"]; p.KDE() && g != nil {
+		s, locked, err := g.read()
+		switch {
+		case err != nil:
+			st.Unread++
+		// Locked and unused: nothing to set, and no reason to refuse KDE's.
+		case locked == "" || s.AutoConfigOn || s.ProxyEnable:
+			s.Name = "gnome"
+			st.Services = append(st.Services, s)
+		}
+	}
 	return st, nil
 }
 

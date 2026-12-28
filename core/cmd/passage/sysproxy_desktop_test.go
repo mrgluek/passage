@@ -254,6 +254,189 @@ func TestKDERefusals(t *testing.T) {
 	}
 }
 
+// kdeBoth is a KDE session with gsettings installed.
+func kdeBoth(t *testing.T, user map[string]string, mode, url string) (*desktopProxy, *fakeKDE, *fakeGsettings) {
+	sp, k, _ := kdeDesktop(t, user)
+	g := &fakeGsettings{values: map[string]string{"mode": mode, "autoconfig-url": url}}
+	sp.backends["gnome"] = gnomeProxy{g.run}
+	return sp, k, g
+}
+
+func TestKDEBothSwitch(t *testing.T) {
+	user := map[string]string{kdeType: "0", kdeScript: "http://kde.example.org/p.pac"}
+	sp, k, g := kdeBoth(t, user, "none", "http://gtk.example.org/p.pac")
+	b, err := enableSystemPAC(sp, testPAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.user[kdeType] != "2" || k.user[kdeScript] != testPAC || g.values["mode"] != "auto" || g.values["autoconfig-url"] != testPAC {
+		t.Fatal(k.user, g.values)
+	}
+	if ok, err := sp.HasPAC(testPAC, []string{"kde", "gnome"}); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err := restoreSystemPAC(sp, b); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(k.user, user) || g.values["mode"] != "none" || g.values["autoconfig-url"] != "http://gtk.example.org/p.pac" {
+		t.Fatal("not as before:", k.user, g.values)
+	}
+}
+
+func TestKDEBothRefusals(t *testing.T) {
+	for _, c := range []struct {
+		user      map[string]string
+		mode, url string
+		want      error
+	}{
+		{map[string]string{kdeType: "1"}, "none", "", errSysManualProxy},
+		{nil, "manual", "", errSysManualProxy},
+		{nil, "auto", "http://other.example.org/p.pac", errSysForeignPAC},
+		{map[string]string{kdeType: "3"}, "none", "", errSysForeignPAC},
+	} {
+		sp, k, g := kdeBoth(t, c.user, c.mode, c.url)
+		before, gbefore := maps.Clone(k.user), maps.Clone(g.values)
+		if _, err := enableSystemPAC(sp, testPAC); !errors.Is(err, c.want) {
+			t.Errorf("%+v: %v", c, err)
+		}
+		if !maps.Equal(before, k.user) || !maps.Equal(gbefore, g.values) {
+			t.Errorf("%+v changed: %v %v", c, k.user, g.values)
+		}
+	}
+	// A write to the second copy that fails puts the first back.
+	sp, k, g := kdeBoth(t, nil, "none", "")
+	g.fail = "mode"
+	if _, err := enableSystemPAC(sp, testPAC); err == nil || len(k.user) != 0 || g.values["mode"] != "none" {
+		t.Fatal(err, k.user, g.values)
+	}
+}
+
+// Our address already there, as a failed switch can leave it: restoring must
+// not leave automatic configuration on without an address.
+func TestRestoreWhenOursWasAlreadySet(t *testing.T) {
+	for _, kind := range []string{kdeTypePAC, kdeTypeNone} {
+		mode := map[string]string{kdeTypePAC: "auto", kdeTypeNone: "none"}[kind]
+		sp, k, g := kdeBoth(t, map[string]string{kdeType: kind, kdeScript: testPAC}, mode, testPAC)
+		b, err := enableSystemPAC(sp, testPAC)
+		if err != nil {
+			t.Fatal(kind, err)
+		}
+		if _, err := restoreSystemPAC(sp, b); err != nil {
+			t.Fatal(kind, err)
+		}
+		if len(k.user) != 0 || g.values["mode"] != "none" || g.values["autoconfig-url"] != "" {
+			t.Fatal(kind, k.user, g.values)
+		}
+	}
+}
+
+// Locked gsettings nobody uses are left out; one that holds a proxy refuses.
+func TestKDEWithLockedGsettings(t *testing.T) {
+	sp, k, g := kdeBoth(t, nil, "none", "")
+	g.readonly = true
+	b, err := enableSystemPAC(sp, testPAC)
+	if err != nil || len(b.Services) != 1 || k.user[kdeType] != "2" || g.values["mode"] != "none" {
+		t.Fatal(err, b.Services, k.user, g.values)
+	}
+	sp, k, g = kdeBoth(t, nil, "manual", "")
+	g.readonly = true
+	if _, err := enableSystemPAC(sp, testPAC); !errors.Is(err, errSysManualProxy) || len(k.user) != 0 {
+		t.Fatal(err, k.user)
+	}
+}
+
+// One copy changed by hand: the watcher sees it, and only the other goes back.
+func TestKDEOneCopyChanged(t *testing.T) {
+	for _, changeKDE := range []bool{true, false} {
+		sp, k, g := kdeBoth(t, nil, "none", "before")
+		b, err := enableSystemPAC(sp, testPAC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changeKDE {
+			k.user[kdeType] = "1"
+			k.write()
+		} else {
+			g.values["mode"] = "manual"
+		}
+		if ok, err := sp.HasPAC(testPAC, []string{"kde", "gnome"}); ok || err != nil {
+			t.Fatal(changeKDE, ok, err)
+		}
+		if _, err := restoreSystemPAC(sp, b); err != nil {
+			t.Fatal(err)
+		}
+		// The changed one keeps the user's mode; our address is taken out of it.
+		wantKDE, wantMode := "1", "none"
+		if !changeKDE {
+			wantKDE, wantMode = "", "manual"
+		}
+		if k.user[kdeType] != wantKDE || k.user[kdeScript] != "" || g.values["mode"] != wantMode || g.values["autoconfig-url"] != "before" {
+			t.Fatal(changeKDE, k.user, g.values)
+		}
+	}
+}
+
+// The app over both: kill and restart, a change made while it was stopped,
+// and a backup of a build that set KDE only.
+func TestAppKDEBoth(t *testing.T) {
+	dir := t.TempDir()
+	sp, k, g := kdeBoth(t, nil, "none", "before")
+	start := func() *App {
+		a := newApp(dir, "test", "", "en", &fakePlatform{})
+		a.sysProxy, a.portFree = sp, func(int) bool { return true }
+		return a
+	}
+	ours := func() bool { return k.user[kdeType] == "2" && g.values["mode"] == "auto" }
+	before := func() bool {
+		return len(k.user) == 0 && g.values["mode"] == "none" && g.values["autoconfig-url"] == "before"
+	}
+
+	a := start()
+	if err := a.setSystemPAC(true); err != nil || !ours() {
+		t.Fatal(err, k.user, g.values)
+	}
+	if v := a.view().Browser; !v.On || !v.KDE {
+		t.Fatalf("%+v", v)
+	}
+	a = start() // killed
+	a.applySystemPACAtStart()
+	if !ours() {
+		t.Fatal(k.user, g.values)
+	}
+	a.restoreOnQuit(quitRestoreLimit)
+	if !before() {
+		t.Fatal("after a kill and a quit:", k.user, g.values)
+	}
+
+	// Killed, then one copy changed by hand: the next start sets neither.
+	a = start()
+	a.applySystemPACAtStart()
+	g.values["mode"] = "manual"
+	a = start()
+	a.applySystemPACAtStart()
+	if a.settings.SystemPAC || a.settings.SysBackup.Active || len(k.user) != 0 || g.values["mode"] != "manual" || g.values["autoconfig-url"] != "before" {
+		t.Fatal(a.settings.SysBackup, k.user, g.values)
+	}
+	g.values["mode"] = "none"
+
+	// A backup with KDE only gains gsettings at the next start.
+	kde := sp.backends["gnome"]
+	delete(sp.backends, "gnome")
+	a = start()
+	if err := a.setSystemPAC(true); err != nil || len(a.settings.SysBackup.Services) != 1 {
+		t.Fatal(err, a.settings.SysBackup)
+	}
+	sp.backends["gnome"] = kde
+	a = start()
+	a.applySystemPACAtStart()
+	if !ours() || len(a.settings.SysBackup.Services) != 2 {
+		t.Fatal(a.settings.SysBackup, k.user, g.values)
+	}
+	if err := a.setSystemPAC(false); err != nil || !before() {
+		t.Fatal(err, k.user, g.values)
+	}
+}
+
 // A backup is restored on the desktop it was made on, whatever runs now.
 // A write that fails, or is given up on after it went through, leaves the
 // settings as they were.

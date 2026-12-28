@@ -315,7 +315,11 @@ opening a browser; it answers only on `127.0.0.1` and only to your own user.
 and KDE show **Add Passage as the system proxy** under Browsers. It sets the
 desktop's automatic configuration (PAC) address and puts your previous
 settings back when you clear it, quit, or uninstall. A proxy or address you
-already have is left alone, as are settings you change afterwards. After a
+already have is left alone, as are settings you change afterwards. On KDE it
+sets GNOME's settings (`gsettings`) too, where installed, because Firefox
+reads those; restart a Firefox that was already running. If it still does not
+use Passage, enter the address the window shows in Firefox's network
+settings. Konqueror does not support automatic configuration. After a
 crash or a reboot the next start restores or sets it again; if Passage does
 not start at sign-in, a small sign-in entry restores the settings instead.
 On other desktops set the proxy in each app, or the auto-config address in

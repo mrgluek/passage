@@ -25,6 +25,7 @@ type browserView struct {
 	Confirmed bool   `json:"confirmed"`
 	Notice    string `json:"notice,omitempty"` // why the switch was refused
 	WSL       bool   `json:"wsl,omitempty"`    // show the WSL restart note under the switch
+	KDE       bool   `json:"kde,omitempty"`    // show the KDE browser note under the switch
 	// OwnOnly: every listed site is the user's, so the text names no link.
 	OwnOnly bool `json:"own_only,omitempty"`
 }
@@ -106,6 +107,7 @@ func (a *App) browserViewLocked() browserView {
 		a.wslOnce.Do(func() { a.wslSeen = a.wslFn() })
 		v.WSL = a.wslSeen
 	}
+	v.KDE = v.System && isKDE(a.sysProxy)
 	v.On = a.settings.SysBackup.Active
 	v.Confirmed = a.settings.BrowserConfirmed
 	if a.sysNotice != "" {

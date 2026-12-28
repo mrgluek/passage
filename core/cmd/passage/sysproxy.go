@@ -67,12 +67,20 @@ type (
 	}
 	// switchable says whether this desktop has a setting Passage may change.
 	switchable interface{ Available() bool }
+	// kdeSession says whether the services are two copies of KDE's one
+	// setting, which are set together or not at all.
+	kdeSession interface{ KDE() bool }
 )
 
 // systemSwitch: the window offers the system proxy switch.
 func systemSwitch(sp systemProxy) bool {
 	s, ok := sp.(switchable)
 	return sp != nil && (!ok || s.Available())
+}
+
+func isKDE(sp systemProxy) bool {
+	k, ok := sp.(kdeSession)
+	return ok && k.KDE()
 }
 
 // ours: the service uses url now.
@@ -175,9 +183,22 @@ func extendSystemPAC(sp systemProxy, b *sysBackup) (added, skipped int, err erro
 			fresh = append(fresh, s)
 		}
 	}
+	if isKDE(sp) && slices.ContainsFunc(st.Services, func(s proxyService) bool { return s.refusal(b.Ours) != nil }) {
+		return 0, skipped, nil
+	}
 	n := len(b.Services)
 	err = addServices(sp, proxyState{Services: fresh}, b)
 	return len(b.Services) - n, skipped, err
+}
+
+// backupOf is what s had before Passage. Our own address there is left by an
+// earlier run: the state before it had neither it nor the mode that used it.
+func backupOf(s proxyService, ours string) serviceBackup {
+	sb := serviceBackup{Name: s.Name, PrevURL: s.AutoConfigURL, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode}
+	if sb.PrevURL == ours {
+		sb.PrevURL, sb.Mode = "", ""
+	}
+	return sb
 }
 
 // addServices sets url on each service in st that does not use it yet and
@@ -185,11 +206,7 @@ func extendSystemPAC(sp systemProxy, b *sysBackup) (added, skipped int, err erro
 // A service whose write fails is put back and not recorded.
 func addServices(sp systemProxy, st proxyState, b *sysBackup) error {
 	for _, s := range st.Services {
-		prev := s.AutoConfigURL
-		if prev == b.Ours {
-			prev = "" // left by an earlier run: the state before it had none
-		}
-		sb := serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode}
+		sb := backupOf(s, b.Ours)
 		if !s.ours(b.Ours) {
 			if err := sp.SetAutoConfig(s.Name, b.Ours, true); err != nil {
 				// The write may have gone through in part, or in full.
@@ -328,6 +345,18 @@ func reapplySystemPAC(sp systemProxy, b *sysBackup) (set, already int, refusal, 
 	if len(st.Services) == 0 && st.Unread > 0 {
 		return 0, 0, nil, errSysUnreadable
 	}
+	if isKDE(sp) {
+		for _, s := range st.Services {
+			if r := s.refusal(b.Ours); r != nil {
+				// The other copy goes back too.
+				if _, err := restoreSystemPAC(sp, *b); err != nil {
+					return 0, 0, nil, err
+				}
+				b.Services = nil
+				return 0, 0, r, nil
+			}
+		}
+	}
 	refused := map[string]bool{}
 	for _, s := range st.Services {
 		switch r := s.refusal(b.Ours); {
@@ -343,11 +372,7 @@ func reapplySystemPAC(sp systemProxy, b *sysBackup) (set, already int, refusal, 
 				return set, already, refusal, err
 			}
 			if !b.has(s.Name) {
-				prev := s.AutoConfigURL
-				if prev == b.Ours {
-					prev = ""
-				}
-				b.Services = append(b.Services, serviceBackup{Name: s.Name, PrevURL: prev, ProxyEnable: s.ProxyEnable, ProxyServer: s.ProxyServer, AutoDetect: s.AutoDetect, Mode: s.Mode})
+				b.Services = append(b.Services, backupOf(s, b.Ours))
 			}
 			set++
 		}

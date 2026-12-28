@@ -968,6 +968,7 @@ function browserSetup(pane, b, keepOpen = () => {}) {
     label.append(toggle, t("browser_system")); pane.append(label);
     para(t("browser_system_help"));
     if (b.wsl) para(t("browser_wsl"));
+    if (b.kde) para(t("browser_kde"));
     if (b.notice) para(b.notice, true);
   }
   para(t(b.system ? "browser_manual_system" : "browser_manual_only"));
