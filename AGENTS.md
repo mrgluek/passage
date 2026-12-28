@@ -53,6 +53,9 @@ go vet ./tunnel ./update ./internal/... ./cmd/passage-cli ./cmd/passage ./cmd/pa
 go test -race ./...
 ```
 
+The iroh helper is patched by `scripts/prepare-iroh.py`; `python3
+scripts/prepare-iroh.py test` runs the tests of the patched QUIC crate.
+
 Shared libraries for `arm64-v8a`, `armeabi-v7a` and `x86_64`, into
 `android/app/src/main/nativeLibs/`:
 
