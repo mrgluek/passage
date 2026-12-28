@@ -2,6 +2,7 @@
 
 ## 0.9.27
 
+- Stronger encryption for sessions through relay, WebSocket and HTTP routes whose subscription gives the exit's own public key. Routes without a key work as before. Exits make a key with `genkey`; update an exit before its routes name one.
 - Windows: the `passage-iroh` helper no longer needs the Visual C++ Redistributable. Without it the helper did not start, and the routes that use it failed.
 - When the helper does not start, Passage and its report now say why, with a short code and what to try.
 - Settings, under Smart direct: add your own sites (up to 256) to open directly, with tuning, never through the proxy routes. A site your subscription covers, in its site or app lists, goes as the subscription says, and your list marks it. In `passage-cli`: `-own-sites`.
