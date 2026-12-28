@@ -106,6 +106,19 @@ func newAppSet(groups []AppGroup) *appSet {
 	return s
 }
 
+// names reports whether a rule names host or a parent domain of it, on any port.
+func (s *appSet) names(host string) bool {
+	for host != "" {
+		for _, r := range s.rules {
+			if _, ok := r.names[host]; ok {
+				return true
+			}
+		}
+		_, host, _ = strings.Cut(host, ".")
+	}
+	return false
+}
+
 // match finds the rule covering a CONNECT destination: an IP literal inside a
 // listed range on a listed port, or a name equal to or under a listed name.
 func (s *appSet) match(addr string) *appRule {

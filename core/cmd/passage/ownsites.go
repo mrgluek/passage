@@ -34,6 +34,8 @@ func (a *App) ownSiteViewsLocked(running bool, status []tunnel.OwnSiteStatus) []
 		switch {
 		case r.Listed:
 			out[i].Note = a.t.F("own_site_listed")
+		case r.Apps:
+			out[i].Note = a.t.F("own_site_apps")
 		case last[r.Num] != "":
 			out[i].Note = a.t.F("own_site_" + last[r.Num])
 		case running:

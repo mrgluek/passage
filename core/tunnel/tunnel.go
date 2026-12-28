@@ -839,16 +839,17 @@ func (t *Tunnel) groupForLocked(addr string) *group {
 	}
 }
 
-// listedSiteLocked is the site-list entry for a SOCKS destination by name on
-// port 80 or 443, unless an app group claims it. IPs, other ports and
-// unlisted names give nil. Caller holds t.mu.
+// listedSiteLocked is the site-list entry for a SOCKS destination by name,
+// unless an app group claims it: a subscription's site on port 80 or 443, one
+// of the user's own sites on any port. IPs and unlisted names give nil.
+// Caller holds t.mu.
 func (t *Tunnel) listedSiteLocked(addr string) (*siteEntry, string) {
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || port != "443" && port != "80" || kindOf(addr) != kindRelay {
+	if err != nil || kindOf(addr) != kindRelay {
 		return nil, ""
 	}
 	entry := t.sites.match(host)
-	if entry == nil || t.appGroupLocked(addr) != nil {
+	if entry == nil || !entry.own && port != "443" && port != "80" || t.appGroupLocked(addr) != nil {
 		return nil, ""
 	}
 	return entry, host
@@ -1273,8 +1274,9 @@ func (t *Tunnel) connectWith(c net.Conn, addr, iso string, socks bool, forward .
 		t.pending--
 	}
 	if socks && len(forward) == 0 && !(iso != "" && t.only == "my") {
-		// A listed name on a web port goes the site way: no group, no probe,
-		// no stall statistic. Telegram (IP only) and app groups come first.
+		// A listed name on a web port, or an own site on any port, goes the
+		// site way: no group, no probe, no stall statistic. Telegram (IP
+		// only) and app groups come first.
 		// Isolated connections pinned to the my route never leave it.
 		if entry, host := t.listedSiteLocked(addr); entry != nil {
 			t.mu.Unlock()

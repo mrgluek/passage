@@ -17,7 +17,7 @@
 // -log-file writes the log to a file (auto: passage.log in the state
 // directory), rotated by size; -quiet and -verbose set the terminal's detail.
 // -own-sites example.org,example.net adds your own sites, opened directly or
-// with tuning, never through a route.
+// with tuning, never through a route, unless the subscription covers them.
 // -smart=false turns tuned direct connections off; -reset-strategies forgets what was
 // learned about strategies on this network and exits (stop the proxy first,
 // use the same -operator and -system-dns).
@@ -95,7 +95,7 @@ func main() {
 	extended := flag.Bool("extended", false, "extended diagnostics (implies -test), when a subscription gives test sources: also download files of growing size, directly from every source and through each route from the first; about 8 MB for each, at most 100 MB per run; the cost and progress go to stderr, Ctrl-C stops it")
 	ladderURL := flag.String("ladder-url", "", "with -extended: an https address of test files, used as the only source instead of the subscription's")
 	smart := flag.Bool("smart", true, "tuned direct connections for listed sites (default on); -smart=false turns them off: sites the list marks smart use plain direct, sites it allows on the proxy use direct and the route pool, and apps get no tuned route")
-	ownSites := flag.String("own-sites", "", "comma-separated sites of your own (at most 256), with their subdomains: opened directly, with tuning unless -smart=false, never through a route; a site the subscription lists follows the subscription")
+	ownSites := flag.String("own-sites", "", "comma-separated sites of your own (at most 256), with their subdomains: opened directly on every port, with tuning unless -smart=false, never through a route; what the subscription covers (its site or app lists) follows the subscription, and with -pass-separator every connection takes the -my proxy")
 	resetStrategies := flag.Bool("reset-strategies", false, "forget the strategy ratings and the remembered strategy of this network, and exit; stop the running proxy first and give the same -operator and -system-dns flags, or another network is reset")
 	showVersion := flag.Bool("version", false, "print the versions of Passage, soar, dumbpipe-over-chatmail and iroh, and exit")
 	flag.Parse()

@@ -12,9 +12,10 @@ import (
 )
 
 // The user's own sites (Config.OwnSites) go directly or through a smart
-// strategy, never through a route: exits refuse names they were not given.
-// A site the subscription lists follows the subscription. Reports and logs
-// name an own site by its place in the user's list only.
+// strategy on every port, never through a route: exits refuse names they were
+// not given. What a subscription covers follows the subscription instead: a
+// site in its site list, or a host and port in one of its app lists. Reports
+// and logs name an own site by its place in the user's list only.
 
 // MaxOwnSites bounds the user's own list.
 const MaxOwnSites = 256
@@ -208,8 +209,12 @@ type OwnSiteRow struct {
 	Num  int    `json:"num"` // the number reports use
 	Host string `json:"host"`
 	Name string `json:"name"` // the host as people read it
-	// Listed: a subscription covers the host and decides how it opens.
+	// Listed: a subscription's site list covers the host and decides how it
+	// opens.
 	Listed bool `json:"listed,omitempty"`
+	// Apps: only a subscription's app list names the host or a parent of it,
+	// and decides for the ports it lists.
+	Apps bool `json:"apps,omitempty"`
 }
 
 // OwnSiteRows lists the own sites in the user's order.
@@ -219,9 +224,11 @@ func (c Config) OwnSiteRows() []OwnSiteRow {
 		return nil
 	}
 	listed := newSiteSet(c.siteGroupsInOrder())
+	apps := newAppSet(c.AppGroups())
 	out := make([]OwnSiteRow, len(own))
 	for i, h := range own {
 		out[i] = OwnSiteRow{Num: i + 1, Host: h, Name: OwnSiteName(h), Listed: listed.match(h) != nil}
+		out[i].Apps = !out[i].Listed && apps.names(h)
 	}
 	return out
 }
