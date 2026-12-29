@@ -124,6 +124,9 @@ func (a *App) checkedLocked(offer *update.Offer, err error) {
 		newer = offer.Version
 	}
 	a.settings.Watch.Checked(a.now(), newer)
+	if newer != "" {
+		a.seenUpdateLocked(newer)
+	}
 	a.saveSettings()
 }
 

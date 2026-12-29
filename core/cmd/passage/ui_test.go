@@ -36,11 +36,24 @@ func TestExtendedSwitchIsHiddenByDefault(t *testing.T) {
 	}
 }
 
+// A new language reaches the header without leaving Settings.
+func TestLanguageSwitchRenamesHeader(t *testing.T) {
+	_, after, ok := strings.Cut(indexHTML, "function renderLang() {")
+	body, _, _ := strings.Cut(after, "\n}")
+	if !ok || !strings.Contains(body, `$("title").textContent = t("settings");`) {
+		t.Error("the header is not renamed on a language switch")
+	}
+}
+
 // The update buttons keep a gap in every window, and instructions for an
 // update by hand are not repeated as an error.
 func TestUpdateCards(t *testing.T) {
 	for _, part := range []string{
-		"#updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }",
+		"#updateSettings > div { display: flex; flex-wrap: wrap; column-gap: 8px; }",
+		// The second switch depends on the first and keeps its saved value.
+		`const box = $("autoInstall"), usable = autoInstallState === "ok" && $("autoUpdate").checked;`,
+		`box.checked = usable && autoInstall;`,
+		`setHidden("autoInstallRow", !autoInstallState);`,
 		`"installing", "manual"].includes(u.state)`,
 		`else if (u.state === "manual") status.textContent = u.error;`,
 		`reason.textContent = u.state === "manual" ? ""`,

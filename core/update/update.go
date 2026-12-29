@@ -373,6 +373,17 @@ func (c *Client) Download(ctx context.Context, offer *Offer, dest string, progre
 	if len(offer.Sources) == 0 {
 		return errors.New("no source")
 	}
+	// A file kept from an earlier run is not fetched again if it still matches.
+	if f, err := os.Open(dest); err == nil {
+		err = verify(f, offer.File)
+		f.Close()
+		if err == nil {
+			if progress != nil {
+				progress(offer.File.Size, offer.File.Size)
+			}
+			return nil
+		}
+	}
 	part := dest + ".part"
 	f, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
