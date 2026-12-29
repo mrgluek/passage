@@ -36,6 +36,15 @@ func TestExtendedSwitchIsHiddenByDefault(t *testing.T) {
 	}
 }
 
+// A new language reaches the header without leaving Settings.
+func TestLanguageSwitchRenamesHeader(t *testing.T) {
+	_, after, ok := strings.Cut(indexHTML, "function renderLang() {")
+	body, _, _ := strings.Cut(after, "\n}")
+	if !ok || !strings.Contains(body, `$("title").textContent = t("settings");`) {
+		t.Error("the header is not renamed on a language switch")
+	}
+}
+
 // The update buttons keep a gap in every window, and instructions for an
 // update by hand are not repeated as an error.
 func TestUpdateCards(t *testing.T) {

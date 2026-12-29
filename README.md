@@ -249,7 +249,7 @@ start, the previous one comes back.
 The Windows zip copy can also do this by itself: turn on **Download and update
 automatically** under **Check daily while the proxy runs** (off by default).
 Passage then downloads and installs a new version only while the computer is
-idle: no keyboard or mouse input for 15 minutes or the screen locked, no
+idle: no keyboard or mouse input for 8 minutes or the screen locked, no
 full-screen app or presentation, little traffic through the proxy for 5
 minutes, no network test running, the Passage window closed, and at least 48
 hours after the version was first seen. It restarts in the background, so open
@@ -257,7 +257,7 @@ connections through the proxy are interrupted briefly and, with the system
 proxy switch on, programs connect directly during those seconds. A version
 that did not start is not installed automatically again. The switch needs a
 folder Passage can write to; a Scoop install, macOS and Linux do not have it.
-On a computer that is never idle, or goes to sleep before those 15 minutes
+On a computer that is never idle, or goes to sleep before those 8 minutes
 without locking first, Passage only reminds you as before.
 
 On macOS 13 or later, unpack `passage-<version>-darwin-arm64.zip` for Apple

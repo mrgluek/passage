@@ -3,6 +3,7 @@
 ## 0.9.28
 
 - Windows (zip copy): optional automatic updates, off by default. Turn on **Download and update automatically** in Settings and Passage installs a new version while the computer is idle, at least 48 hours after it first saw it, and restarts in the background. A version that does not start is rolled back and not installed automatically again. After an update the previous files are kept for at least a day.
+- Settings: the header changes with the language at once, not only after you leave Settings.
 
 ## 0.9.27
 

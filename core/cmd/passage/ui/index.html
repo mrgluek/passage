@@ -1397,6 +1397,7 @@ function renderLang() {
     else d.onclick = () => call("setLanguage", val).then(() => call("init")).then(i => {
       applyStrings(i);
       shownHome = shownRoutes = "";
+      $("title").textContent = t("settings"); // the control is on this page
       showSettings();
       return refresh();
     }).then(renderLang, fail);

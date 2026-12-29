@@ -23,6 +23,10 @@ func openGate() installGate {
 }
 
 func TestInstallConditions(t *testing.T) {
+	// A laptop on battery often sleeps after 10 minutes: leave time to install.
+	if autoInputIdle != 8*time.Minute || autoInputIdle > 10*time.Minute-time.Minute {
+		t.Fatal(autoInputIdle)
+	}
 	if got := installBlocker(openGate()); got != "" {
 		t.Fatalf("blocked: %s", got)
 	}

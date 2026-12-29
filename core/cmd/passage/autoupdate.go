@@ -12,7 +12,7 @@ import (
 // Silent install: the update is downloaded and installed while nobody uses the
 // computer. Every doubt postpones it; the reminders go on as without it.
 const (
-	autoInputIdle    = 15 * time.Minute
+	autoInputIdle    = 8 * time.Minute // below the usual 10 minutes to sleep
 	autoQuietWindow  = 5 * time.Minute
 	autoQuietBytes   = 1 << 20                  // through the proxy in that window
 	autoSampleGap    = time.Minute              // a longer pause (sleep) starts the window again
