@@ -71,9 +71,15 @@ input[type=text]::placeholder, textarea::placeholder { color: var(--hint); opaci
 h2 { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 .hint { color: var(--muted); font-size: 13px; margin: 2px 0; white-space: pre-line; }
 #statusCard .hint:not(#sReason) { margin-top: 10px; }
-#updateStatus { margin: 8px 0 0; }
-#updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-#updateSettings > div button { margin: 0; }
+#updateSettings { padding-bottom: 16px; }
+#updateSettings #updateCheck { margin: 12px 0 0; }
+#updateStatus { margin: 14px 0 0; }
+#updateSettings > div { display: flex; flex-wrap: wrap; column-gap: 8px; }
+#updateSettings > div button { flex: 1; margin: 12px 0 0; padding: 9px 14px; }
+#updateSettings label.check { margin: 18px 0 0; }
+#updateSettings label.check + label.check { margin-top: 14px; }
+#updateSettings label.check.off { opacity: .5; cursor: default; }
+#updateHelp { margin: 14px 0 0; }
 .manual { user-select: text; overflow-wrap: anywhere; }
 #updateDetail { overflow-wrap: anywhere; user-select: text; }
 #homeUpdateProgress { width: 100%; margin-top: 8px; }
@@ -344,7 +350,7 @@ a { color: var(--accent); cursor: pointer; text-decoration: underline; }
   <h2 data-t="browser_title"></h2>
   <div id="browserSettings"></div>
   </section>
-  <section class="card hidden" id="updateSettings"><h2 data-t="updates"></h2><button id="updateCheck" data-t="update_check"></button><p id="updateStatus" aria-live="polite"></p><p id="updateDetail" class="hint hidden"></p><progress id="updateProgress" class="hidden"></progress><div><button id="updateDownload" data-t="update_download"></button><button id="updateCancel" data-t="cancel"></button><button id="updateInstall" data-t="update_install"></button></div><label class="check"><input type="checkbox" id="autoUpdate"><span data-t="update_auto"></span></label><p class="hint" data-t="update_help"></p></section>
+  <section class="card hidden" id="updateSettings"><h2 data-t="updates"></h2><button class="wide" id="updateCheck" data-t="update_check"></button><p id="updateStatus" aria-live="polite"></p><p id="updateDetail" class="hint hidden"></p><progress id="updateProgress" class="hidden"></progress><div><button id="updateDownload" data-t="update_download"></button><button id="updateCancel" data-t="cancel"></button><button id="updateInstall" data-t="update_install"></button></div><label class="check"><input type="checkbox" id="autoUpdate"><span data-t="update_auto"></span></label><label class="check hidden" id="autoInstallRow"><input type="checkbox" id="autoInstall"><span data-t="update_auto_install"></span></label><p class="hint" id="updateHelp"></p></section>
   <section class="card"><h2 data-t="language_label"></h2><div class="segments" id="langSeg"></div></section>
   <section class="card">
   <h2 data-t="startup_label"></h2>
@@ -1108,11 +1114,26 @@ function showLink(open) {
     $("changeLink").classList.toggle("hidden", unfold);
   }, fail);
 }
+// The second update switch works only with the first one on; its saved value
+// is kept while it cannot be used.
+let autoInstall = false, autoInstallState = "";
+function renderAutoInstall() {
+  const box = $("autoInstall"), usable = autoInstallState === "ok" && $("autoUpdate").checked;
+  setHidden("autoInstallRow", !autoInstallState);
+  box.disabled = !usable;
+  box.checked = usable && autoInstall;
+  $("autoInstallRow").classList.toggle("off", !usable);
+  $("updateHelp").textContent = t(autoInstallState === "readonly" ? "update_auto_readonly"
+    : box.checked ? "update_help_auto" : "update_help");
+}
 function showSettings() {
   call("whatsappPorts").then(refresh, fail);
   renderLang();
   call("settings").then(s => {
     $("autoUpdate").checked = s.auto_update;
+    autoInstall = s.auto_install;
+    autoInstallState = s.auto_install_state;
+    renderAutoInstall();
     $("auth").checked = s.auth;
     $("smart").checked = s.smart;
     $("autostart").checked = s.autostart;
@@ -1136,7 +1157,15 @@ function page(name) {
   scrollTo(0, 0);
 }
 
-$("autoUpdate").onchange = () => call("setAutoUpdate", $("autoUpdate").checked).catch(fail);
+$("autoUpdate").onchange = () => {
+  renderAutoInstall();
+  call("setAutoUpdate", $("autoUpdate").checked).catch(fail);
+};
+$("autoInstall").onchange = () => {
+  autoInstall = $("autoInstall").checked;
+  renderAutoInstall();
+  call("setAutoInstall", autoInstall).catch(fail);
+};
 for (const method of ["updateCheck", "updateDownload", "updateCancel"]) $(method).onclick = () => call(method).then(refresh, fail);
 async function confirmUpdateInstall() {
   if (!await modal(t("update_install"), t("update_restart"), t("update_install"), t("cancel"))) return;

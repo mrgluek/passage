@@ -123,11 +123,17 @@ func nextUpdate(now time.Time) time.Time {
 
 func (a *App) updateTick(now time.Time) {
 	a.mu.Lock()
-	due := updateDue(now, a.runningSince, a.settings.NextUpdate, a.settings.AutoUpdate && a.updatesEnabled(), a.settings.Running && a.tun != nil)
+	next := a.settings.NextUpdate
+	if _, ok := a.silent(); ok && a.autoCheckLocked() {
+		next = time.Time{}
+	}
+	due := updateDue(now, a.runningSince, next, a.settings.AutoUpdate && a.updatesEnabled(), a.settings.Running && a.tun != nil)
 	if due && a.updater.cancel == nil && a.updater.state != "installing" {
+		a.autoChecked = true
 		a.beginCheckLocked(now)
 	}
 	a.mu.Unlock()
+	a.autoTick()
 }
 
 func (a *App) updateClientLocked() updateTransport {
@@ -294,7 +300,15 @@ func (a *App) cancelUpdate() {
 	}
 }
 
-func (a *App) installUpdate() error {
+func (a *App) installUpdate() error { return a.install(false) }
+
+// install replaces the program with the downloaded release; silent when
+// nobody asked just now.
+func (a *App) install(silent bool) error {
+	sp, canSilent := a.silent()
+	if silent && !canSilent {
+		return errors.New("not supported here")
+	}
 	a.mu.Lock()
 	if !a.updatesEnabled() || a.updater.archive == "" || a.updater.offer == nil || a.updater.cancel != nil || a.updater.state == "installing" {
 		a.mu.Unlock()
@@ -302,17 +316,42 @@ func (a *App) installUpdate() error {
 	}
 	archive, version, file := a.updater.archive, a.updater.offer.Version, a.updater.offer.File
 	a.updater.state, a.updater.err, a.updater.detail, a.updater.checkFailed = "installing", "", "", false
+	if canSilent {
+		// Kept over the restart: whether the new version ran.
+		a.settings.PendingUpdate, a.settings.PendingSilent = version, silent
+		if err := a.settings.save(a.path(iniName)); err != nil && silent {
+			a.settings.PendingUpdate, a.settings.PendingSilent = "", false
+			a.updater.state, a.autoAfter = "ready", a.now().Add(autoFailedRetry)
+			a.mu.Unlock()
+			return err
+		}
+	}
+	if silent {
+		a.event("update: installing %s while the computer is idle", version)
+	}
 	a.mu.Unlock()
 	a.changed()
 	go func() {
 		err := verifyUpdateArchive(archive, file)
 		verified := err == nil
-		if err == nil {
+		switch {
+		case err != nil:
+		case silent:
+			err = sp.applyUpdateSilently(archive, version)
+		default:
 			err = a.os.applyUpdate(archive, version)
 		}
 		if err != nil {
 			a.mu.Lock()
 			a.updater.state, a.updater.err = "error", err.Error()
+			if canSilent {
+				a.settings.PendingUpdate, a.settings.PendingSilent = "", false
+				a.saveSettings()
+			}
+			if silent {
+				a.event("update not installed: %v", err)
+				a.autoAfter = a.now().Add(autoFailedRetry)
+			}
 			var manual manualInstall
 			if errors.As(err, &manual) {
 				a.updater.state, a.updater.manual = "manual", manual.text

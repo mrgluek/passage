@@ -236,15 +236,44 @@ func rollbackUpdate(programDir string) error {
 			}
 		}
 	}
+	if lastErr == nil {
+		retryRemove(filepath.Join(programDir, keptMarker))
+	}
 	return lastErr
 }
 
-// cleanLeftovers removes *.old files and .passage-update-* temp directories
-// left behind by a previous update or crash.
-func cleanLeftovers(programDir string) error {
+// keptMarker dates the *.old files of the last update: a rename keeps the
+// old modification time.
+const keptMarker = ".passage-update-kept"
+
+func keepBackups(programDir string, now time.Time) {
+	path := filepath.Join(programDir, keptMarker)
+	if os.WriteFile(path, nil, 0600) == nil {
+		os.Chtimes(path, now, now)
+	}
+}
+
+// sinceInstall is the age of the last update's backups.
+func sinceInstall(programDir string, now time.Time) time.Duration {
+	fi, err := os.Stat(filepath.Join(programDir, keptMarker))
+	if err != nil {
+		return autoNoInstall
+	}
+	return now.Sub(fi.ModTime())
+}
+
+func removeBackups(programDir string) {
 	for file := range knownWindowsFiles {
-		backup := filepath.Join(programDir, file+".old")
-		retryRemove(backup)
+		retryRemove(filepath.Join(programDir, file+".old"))
+	}
+	retryRemove(filepath.Join(programDir, keptMarker))
+}
+
+// cleanLeftovers removes .passage-update-* temp directories left behind by a
+// previous update or crash, and *.old files older than autoInstallGap.
+func cleanLeftovers(programDir string) error {
+	if age := sinceInstall(programDir, time.Now()); age < 0 || age >= autoInstallGap {
+		removeBackups(programDir)
 	}
 	entries, err := os.ReadDir(programDir)
 	if err != nil {

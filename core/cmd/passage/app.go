@@ -115,6 +115,11 @@ type App struct {
 	lastTick               time.Time
 	updateFailed           bool // an update check since the start failed
 	downloadAfterCheck     bool
+	traffic                trafficWindow
+	testing                int       // network tests and reports running
+	autoChecked            bool      // checked in this run
+	autoBusy               bool      // a silent install is being decided
+	autoAfter              time.Time // no silent install before this
 	downloads              func() string
 	reveal                 func(name string, args ...string) error
 }
@@ -749,6 +754,9 @@ func (a *App) viewLocked() (view, bool) {
 	if a.subscriptionNotice != "" {
 		v.SubscriptionNotice = a.subscriptionNotice
 	}
+	if note := a.updateNoteLocked(); note != "" {
+		v.SubscriptionNotice = strings.TrimSuffix(note+"\n"+v.SubscriptionNotice, "\n")
+	}
 	v.Browser = a.browserViewLocked()
 	v.Tabs = homeTabs(v.Browser.Sites > 0)
 	v.ConnectDone = connectDone(v.AppSeen, v.Browser.Sites > 0, v.Browser.On, v.Browser.Confirmed)
@@ -1070,6 +1078,14 @@ func (a *App) report() string {
 // what that test found, in the window's language.
 func (a *App) reportWith(run *tunnel.ExtendedRun) (report string, extended []string) {
 	a.mu.Lock()
+	a.testing++
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.testing--
+		a.mu.Unlock()
+	}()
+	a.mu.Lock()
 	t := a.tun
 	text := a.t
 	irohPath := a.iroh
@@ -1248,6 +1264,7 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 	case "dismissSubscriptionNotice":
 		a.mu.Lock()
 		a.settings.RoutesNotice = ""
+		a.settings.UpdateNote = ""
 		a.subscriptionNotice = ""
 		a.saveSettings()
 		a.mu.Unlock()
@@ -1286,12 +1303,19 @@ func (a *App) call(method string, arg json.RawMessage) (any, error) {
 		a.settings.AutoUpdate = flag()
 		a.saveSettings()
 		a.mu.Unlock()
+	case "setAutoInstall":
+		a.mu.Lock()
+		a.settings.AutoInstall = flag()
+		a.saveSettings()
+		a.mu.Unlock()
 	case "settings":
 		a.mu.Lock()
 		auth, my, autoUpdate, smartOff := a.settings.Auth, a.settings.My, a.settings.AutoUpdate, a.settings.SmartOff
+		autoInstall := a.settings.AutoInstall
 		a.mu.Unlock()
 		return map[string]any{"auth": auth, "my": my, "autostart": a.os.autostart(),
-			"auto_update": autoUpdate, "smart": !smartOff, "about": a.aboutRows()}, nil
+			"auto_update": autoUpdate, "auto_install": autoInstall, "auto_install_state": a.autoInstallState(),
+			"smart": !smartOff, "about": a.aboutRows()}, nil
 	case "setSmart":
 		a.setSmart(flag())
 	case "addOwnSite":

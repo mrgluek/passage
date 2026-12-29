@@ -40,7 +40,11 @@ func TestExtendedSwitchIsHiddenByDefault(t *testing.T) {
 // update by hand are not repeated as an error.
 func TestUpdateCards(t *testing.T) {
 	for _, part := range []string{
-		"#updateSettings > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }",
+		"#updateSettings > div { display: flex; flex-wrap: wrap; column-gap: 8px; }",
+		// The second switch depends on the first and keeps its saved value.
+		`const box = $("autoInstall"), usable = autoInstallState === "ok" && $("autoUpdate").checked;`,
+		`box.checked = usable && autoInstall;`,
+		`setHidden("autoInstallRow", !autoInstallState);`,
 		`"installing", "manual"].includes(u.state)`,
 		`else if (u.state === "manual") status.textContent = u.error;`,
 		`reason.textContent = u.state === "manual" ? ""`,

@@ -49,6 +49,19 @@ type Settings struct {
 	AutoUpdate        bool
 	NextUpdate        time.Time
 	DismissedUpdate   string
+	// AutoInstall downloads and installs updates while the computer is idle;
+	// it works only with AutoUpdate on.
+	AutoInstall bool
+	// SeenUpdate is the newest version offered, first at SeenAt.
+	SeenUpdate string
+	SeenAt     time.Time
+	// PendingUpdate is the version being installed, until it has run.
+	PendingUpdate string
+	PendingSilent bool
+	// FailedUpdates did not start (comma-separated): not installed by itself again.
+	FailedUpdates string
+	// UpdateNote is shown until closed: "updated:<version>" or "failed:<version>".
+	UpdateNote string
 	// Watch is what the update reminder remembers across restarts.
 	Watch stale.Update
 	// AutostartDismissed hides the home screen offer to start at sign-in.
@@ -217,6 +230,20 @@ func loadSettings(path string) (Settings, bool, error) {
 			s.RoutesNotice = v
 		case "next_update":
 			s.NextUpdate, _ = time.Parse(time.RFC3339, v)
+		case "auto_install":
+			s.AutoInstall = v == "true" || v == "1"
+		case "update_seen":
+			s.SeenUpdate = v
+		case "update_seen_at":
+			s.SeenAt, _ = time.Parse(time.RFC3339, v)
+		case "update_pending":
+			s.PendingUpdate = v
+		case "update_pending_silent":
+			s.PendingSilent = v == "true" || v == "1"
+		case "update_failed":
+			s.FailedUpdates = v
+		case "update_note":
+			s.UpdateNote = v
 		case "dismissed_update":
 			s.DismissedUpdate = v
 		case "update_watch":
@@ -357,6 +384,15 @@ smart_off=%t
 	if watch, err := json.Marshal(s.Watch); err == nil {
 		text += "update_watch=" + string(watch) + "\n"
 	}
+	for _, kv := range [][2]string{
+		{"auto_install", flagText(s.AutoInstall)}, {"update_seen", s.SeenUpdate}, {"update_seen_at", timeText(s.SeenAt)},
+		{"update_pending", s.PendingUpdate}, {"update_pending_silent", flagText(s.PendingSilent)},
+		{"update_failed", s.FailedUpdates}, {"update_note", s.UpdateNote},
+	} {
+		if kv[1] != "" {
+			text += kv[0] + "=" + kv[1] + "\n"
+		}
+	}
 	if s.plainPass {
 		text += "pass=" + s.Pass + "\n"
 	}
@@ -464,4 +500,19 @@ func writable(dir string) bool {
 	f.Close()
 	os.Remove(f.Name())
 	return true
+}
+
+// flagText and timeText write nothing for the default.
+func flagText(on bool) string {
+	if on {
+		return "true"
+	}
+	return ""
+}
+
+func timeText(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339)
 }

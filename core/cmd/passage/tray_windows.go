@@ -31,13 +31,18 @@ const webviewDownload = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 func runDesktop(dir string, autostart bool) {
 	health := os.Getenv(updateHealthEnv)
 	os.Unsetenv(updateHealthEnv)
+	needsProxy := os.Getenv(updateProxyEnv) != ""
+	os.Unsetenv(updateProxyEnv)
+	rollback := os.Getenv(updateFailedEnv)
+	os.Unsetenv(updateFailedEnv)
 	t := tr(table(language(uiLanguage())))
 	if insideArchive(dir, os.TempDir()) {
 		messageBox(t.F("inside_archive"), windows.MB_OK|windows.MB_ICONWARNING)
 		return
 	}
-	if err := registerPassageScheme(); err != nil {
-		showError(err.Error())
+	schemeErr := registerPassageScheme()
+	if schemeErr != nil && !autostart {
+		showError(schemeErr.Error())
 	}
 	event, first := firstInstance(startupLink)
 	if !first {
@@ -52,7 +57,12 @@ func runDesktop(dir string, autostart bool) {
 	}
 	a := newApp(dir, version, irohHelper(), language(uiLanguage()), winPlatform{})
 	winApp = a
+	if schemeErr != nil && autostart {
+		a.event("passage links not registered: %v", schemeErr)
+	}
+	a.settleUpdate(health != "", rollback)
 	d := &desktop{app: a, dir: dir}
+	winDesktop.Store(d)
 	if startupLink != "" {
 		d.imports = append(d.imports, startupLink)
 	}
@@ -70,7 +80,7 @@ func runDesktop(dir string, autostart bool) {
 		d.update()
 		go func() { a.run(ctx); close(done) }()
 		if health != "" {
-			go confirmUpdate(ctx, health, programDir)
+			go confirmUpdate(ctx, a, health, programDir, needsProxy)
 		}
 		// Waits in slices: a pending wait would keep the event's name alive
 		// past shutdown and turn away an updated Passage as a second start.
@@ -208,6 +218,12 @@ func (d *desktop) openWindow() {
 	}
 	d.opening = true
 	go d.runWindow()
+}
+
+func (d *desktop) windowOpen() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.view != nil || d.opening
 }
 
 // closeWindow ends the window and waits for it, so the next process can open
