@@ -136,19 +136,33 @@ func readyApp(t *testing.T) (*App, *silentTestPlatform) {
 	return a, p
 }
 
-func installed(p *silentTestPlatform) string {
-	select {
-	case v := <-p.silent:
-		return v
-	case <-time.After(200 * time.Millisecond):
-		return ""
+// installed is the version a.autoTick installed, or "" once no install is under
+// way. The install runs in the background and a slow disk can delay it a lot.
+func installed(t *testing.T, a *App, p *silentTestPlatform) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		busy := a.autoBusy || a.updater.state == "installing"
+		a.mu.Unlock()
+		select {
+		case v := <-p.silent:
+			return v
+		default:
+		}
+		if !busy {
+			return ""
+		}
+		time.Sleep(time.Millisecond)
 	}
+	t.Fatal("install still under way", a.log.text(10))
+	return ""
 }
 
 func TestSilentInstall(t *testing.T) {
 	a, p := readyApp(t)
 	a.autoTick()
-	if installed(p) != "2.0.0" {
+	if installed(t, a, p) != "2.0.0" {
 		t.Fatal("not installed", a.view().Update, a.log.text(10))
 	}
 	s, _, err := loadSettings(a.path(iniName))
@@ -183,7 +197,7 @@ func TestSilentInstallIsHeldBack(t *testing.T) {
 			a, p := readyApp(t)
 			change(a, p)
 			a.autoTick()
-			if v := installed(p); v != "" {
+			if v := installed(t, a, p); v != "" {
 				t.Fatal("installed", v)
 			}
 		})
@@ -194,7 +208,7 @@ func TestSilentInstallFailureWaits(t *testing.T) {
 	a, p := readyApp(t)
 	p.failure = errors.New("locked file")
 	a.autoTick()
-	if installed(p) != "2.0.0" {
+	if installed(t, a, p) != "2.0.0" {
 		t.Fatal("not tried")
 	}
 	waitUpdate(t, a, "error")
@@ -203,7 +217,7 @@ func TestSilentInstallFailureWaits(t *testing.T) {
 	pending := a.settings.PendingUpdate
 	a.mu.Unlock()
 	a.autoTick()
-	if v := installed(p); v != "" || pending != "" {
+	if v := installed(t, a, p); v != "" || pending != "" {
 		t.Fatal("tried again at once", v, pending)
 	}
 }
@@ -224,7 +238,7 @@ func TestAutoDownloadOnlyWhenAway(t *testing.T) {
 func TestRolledBackVersionIsNotRetried(t *testing.T) {
 	a, p := readyApp(t)
 	a.autoTick()
-	if installed(p) != "2.0.0" {
+	if installed(t, a, p) != "2.0.0" {
 		t.Fatal("not installed")
 	}
 	// The old version starts again.
@@ -243,7 +257,7 @@ func TestRolledBackVersionIsNotRetried(t *testing.T) {
 	again.updater.offer, again.updater.archive, again.updater.state = a.updater.offer, a.updater.archive, "ready"
 	again.traffic = a.traffic
 	again.autoTick()
-	if v := installed(p); v != "" || again.autoCheckLocked() {
+	if v := installed(t, again, p); v != "" || again.autoCheckLocked() {
 		t.Fatal("retried", v)
 	}
 	if _, err := again.call("dismissSubscriptionNotice", nil); err != nil {
